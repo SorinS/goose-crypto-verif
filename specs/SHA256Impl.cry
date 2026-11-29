@@ -1,0 +1,72 @@
+/*
+ * gslib's SHA-256 compression (crypto/bignum/sha256.goose, sha256_blocks1
+ * with constant rotation counts) written the way the Goose code computes
+ * it: Ch and Maj in their reduced forms, K[t] + W[t] added before the
+ * round, the additions grouped as gslib groups them, and rotations as
+ * goose's runtime writes them (a shift pair under a mask). Its terms match
+ * the C's one for one, so the C proof is about structure, not algebra;
+ * that it equals FIPS 180-4's compression is proved separately
+ * (proofs/sha256.saw, `impl_is_fips`).
+ */
+module SHA256Impl where
+
+import SHA256Compress (K, State, Block, compress)
+
+// gs_rotr32: (x >> s) | (x << (-s & 31)), s = n & 31.
+rotr : [32] -> [32] -> [32]
+rotr x n = (x >> s) || (x << ((0 - s) && 31)) where s = n && 31
+
+S0 x = (rotr x 2 ^ rotr x 13) ^ rotr x 22
+S1 x = (rotr x 6 ^ rotr x 11) ^ rotr x 25
+s0 x = (rotr x 7 ^ rotr x 18) ^ (x >> 3)
+s1 x = (rotr x 17 ^ rotr x 19) ^ (x >> 10)
+
+// sha256_sched: W[t] = W[t - 16] + ((s0 W[t - 15] + W[t - 7]) + s1 W[t - 2]).
+scheduleImpl : Block -> [64][32]
+scheduleImpl blk = take W where
+    W : [inf][32]
+    W = (split (join blk) : [16][32]) #
+        [ w16 + ((s0 w15 + w7) + s1 w2)
+        | w16 <- W | w15 <- drop`{1} W | w7 <- drop`{9} W | w2 <- drop`{14} W ]
+
+// sha256_round with kw = K[t] + W[t]; the names rotate, so as a state
+// vector the new a is the round's h and the new e its d.
+roundImpl : State -> [32] -> State
+roundImpl [a, b, c, d, e, f, g, h] kw = [h', a, b, c, d', e, f, g] where
+    t  = (h + kw) + (g ^ (e && (f ^ g)))
+    d' = (d + t) + S1 e
+    h' = (t + S1 e) + (S0 a + (b ^ ((a ^ b) && (b ^ c))))
+
+compressImpl : State -> Block -> State
+compressImpl H blk = zipWith (+) H (vs ! 0) where
+    vs = [H] # [ roundImpl v (k + w) | v <- vs | k <- K | w <- scheduleImpl blk ]
+
+compressBlocksImpl : {n} (fin n) => State -> [n]Block -> State
+compressBlocksImpl H blks = foldl compressImpl H blks
+
+// What proofs/sha256.saw proves (`impl_is_fips`); here for :check.
+implIsFips : State -> Block -> Bit
+property implIsFips H blk = compressImpl H blk == compress H blk
+
+// verif_sha256_round's array (harness/sha256_parts.goose): [a, b, c, d, e,
+// f, g, h, kw, xbc]; d, h and the last (now a ^ b) change.
+roundPart : [10][32] -> [10][32]
+roundPart [a, b, c, d, e, f, g, h, kw, xbc] = [a, b, c, d', e, f, g, h', kw, a ^ b] where
+    t  = (h + kw) + (g ^ (e && (f ^ g)))
+    d' = (d + t) + S1 e
+    h' = (t + S1 e) + (S0 a + (b ^ ((a ^ b) && xbc)))
+
+// verif_sha256_sched's array: [w0, w1, w9, w14]; w0 becomes the new word.
+schedPart : [4][32] -> [4][32]
+schedPart [w0, w1, w9, w14] = [w0 + ((s0 w1 + w9) + s1 w14), w1, w9, w14]
+
+// verif_sha256_8's array: [a..h, x0, x1, kw0..kw7]. sha256_8 names the
+// variables in rotated order each round, so after eight the names are
+// back where they started; x1 holds the last round's a ^ b.
+rounds8Part : [18][32] -> [18][32]
+rounds8Part s = st # [x0', x1'] # kws where
+    kws = drop`{10} s
+    vs = [take`{8} s] # [ roundImpl v kw | v <- vs | kw <- kws ]
+    st = vs ! 0
+    x0' = (vs @ 6) @ 0 ^ (vs @ 6) @ 1
+    x1' = (vs @ 7) @ 0 ^ (vs @ 7) @ 1

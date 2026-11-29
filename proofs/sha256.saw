@@ -1,0 +1,36 @@
+// gslib's SHA-256 software compression (bignum.sha256) against the
+// compression function of FIPS 180-4 (specs/SHA256Compress.cry).
+
+// Identical terms on the two sides become one node, so a C that computes
+// what its mirror spec computes, the same way, leaves the solver nothing.
+enable_what4_hash_consing;
+
+import "../specs/SHA256Compress.cry";
+import "../specs/SHA256Impl.cry";
+
+m <- llvm_load_module "../build/sha256.bc";
+
+// The round constants live in goose's globals struct, which goose_init
+// fills; the proof puts them there.
+let with_constants = do {
+    llvm_alloc_global "gs_globals_main";
+    llvm_points_to (llvm_field (llvm_field (llvm_global "gs_globals_main") "bignum_SHA256_K_g6") "e")
+                   (llvm_term {{ K }});
+};
+
+// blocks1_g(st, data, len): n blocks of data into the state at st.
+let blocks_spec n = do {
+    with_constants;
+    st <- llvm_fresh_var "st" (llvm_array 8 (llvm_int 32));
+    st_p <- llvm_alloc (llvm_array 8 (llvm_int 32));
+    llvm_points_to st_p (llvm_term st);
+    data <- llvm_fresh_var "data" (llvm_array (eval_int {{ `n * 64 : [64] }}) (llvm_int 8));
+    data_p <- llvm_alloc_readonly (llvm_array (eval_int {{ `n * 64 : [64] }}) (llvm_int 8));
+    llvm_points_to data_p (llvm_term data);
+
+    llvm_execute_func [st_p, data_p, llvm_term {{ `n * 64 : [64] }}];
+
+    llvm_points_to st_p (llvm_term {{ compressBlocksImpl`{n} st (split data) }});
+};
+
+blocks1_one <- llvm_verify m "blocks1_g" [] true (blocks_spec 1) (w4_unint_z3 []);
