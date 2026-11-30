@@ -12,21 +12,25 @@
 #    parser has no operand bundles. Dropping an assumption can only make a
 #    proof harder, never let a wrong one through.
 #
-# GOOSE names the compiler (default: goose on PATH), GOOSE_FLAGS adds
-# options to it (--no-inline-fns, from the draft goose patch, keeps each
-# inline fn a function of its own, so that a proof can use it as an
-# override), LLVM the LLVM 20 bin directory (default: Homebrew's llvm@20).
+# GOOSE names the compiler: by default goose-verif.git's bin/goose beside
+# this repository (goose with the --no-inline-fns patch), else goose on
+# PATH. GOOSE_FLAGS are its options (default --no-inline-fns, which keeps
+# each inline fn a function of its own, so that a proof can use it as an
+# override). LLVM names the LLVM 20 bin directory (default: Homebrew's
+# llvm@20).
 set -eu
 
 name=${1:?usage: scripts/bitcode.sh NAME (harness/NAME.goose)}
 root=$(cd "$(dirname "$0")/.." && pwd)
-goose=${GOOSE:-goose}
+verif_goose="$root/../goose-verif.git/bin/goose"
+if [ -z "${GOOSE:-}" ] && [ -x "$verif_goose" ]; then goose=$verif_goose; else goose=${GOOSE:-goose}; fi
+flags=${GOOSE_FLAGS---no-inline-fns}
 llvm=${LLVM:-/opt/homebrew/opt/llvm@20/bin}
 out="$root/build"
 mkdir -p "$out"
 
 "$goose" version > "$out/$name.goose-version"
-"$goose" ${GOOSE_FLAGS:-} --standalone --header "$out/$name.h" -o "$out/$name.c" "$root/harness/$name.goose"
+"$goose" $flags --standalone --header "$out/$name.h" -o "$out/$name.c" "$root/harness/$name.goose"
 "$llvm/clang" -g -O0 -emit-llvm -c "$out/$name.c" -o "$out/$name.raw.bc"
 "$llvm/llvm-dis" "$out/$name.raw.bc" -o "$out/$name.raw.ll"
 grep -v 'call void @llvm.assume(i1 true) \[ "' "$out/$name.raw.ll" > "$out/$name.ll"

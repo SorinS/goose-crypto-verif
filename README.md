@@ -37,19 +37,17 @@ Work in progress: SHA-256's software compression first.
   [its releases](https://github.com/GaloisInc/saw-script/releases), not in
   Homebrew).
 
-The proofs need a goose with the draft patch `verif-no_inline.patch`
-(in the goose patches collection, beside its PR description), which adds
-`--no-inline-fns`: every `inline fn` is compiled as a function of its own
-(marked noinline), so that a proof can use it as an override. It is tested
-(goose's suite, 705 fixtures with identical output, gslib's bignum suite
-with the flag on), not proved to preserve meaning.
+The proofs need goose with the draft patch `verif-no_inline.patch`, which
+adds `--no-inline-fns`: every `inline fn` is compiled as a function of its
+own (marked noinline), so that a proof can use it as an override. It is
+tested (goose's suite, 705 fixtures with identical output, gslib's bignum
+suite with the flag on), not proved to preserve meaning. The patched
+compiler lives beside this repository in `goose-verif.git` (goose's
+`verif` branch, the patch in its `patches/`), as `bin/goose`, which
+`scripts/bitcode.sh` uses by default, with `--no-inline-fns`.
 
 ```sh
-git clone https://github.com/SorinS/goose.git goose-noinline
-cd goose-noinline && git am /path/to/verif-no_inline.patch
-# build it as goose's README says (CMake), into build/goose
-cd /path/to/gslib-verif
-GOOSE=/path/to/goose-noinline/build/goose GOOSE_FLAGS=--no-inline-fns scripts/bitcode.sh sha256
+scripts/bitcode.sh sha256        # or GOOSE=/path/to/goose GOOSE_FLAGS=... scripts/bitcode.sh sha256
 cd proofs
 CRYPTOLPATH=../specs/cryptol-specs:../specs saw sha256.saw
 ```
