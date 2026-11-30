@@ -12,8 +12,10 @@
 #    parser has no operand bundles. Dropping an assumption can only make a
 #    proof harder, never let a wrong one through.
 #
-# GOOSE names the compiler (default: goose on PATH), LLVM the LLVM 20 bin
-# directory (default: Homebrew's llvm@20).
+# GOOSE names the compiler (default: goose on PATH), GOOSE_FLAGS adds
+# options to it (--no-inline-fns, from the draft goose patch, keeps each
+# inline fn a function of its own, so that a proof can use it as an
+# override), LLVM the LLVM 20 bin directory (default: Homebrew's llvm@20).
 set -eu
 
 name=${1:?usage: scripts/bitcode.sh NAME (harness/NAME.goose)}
@@ -24,7 +26,7 @@ out="$root/build"
 mkdir -p "$out"
 
 "$goose" version > "$out/$name.goose-version"
-"$goose" --standalone --header "$out/$name.h" -o "$out/$name.c" "$root/harness/$name.goose"
+"$goose" ${GOOSE_FLAGS:-} --standalone --header "$out/$name.h" -o "$out/$name.c" "$root/harness/$name.goose"
 "$llvm/clang" -g -O0 -emit-llvm -c "$out/$name.c" -o "$out/$name.raw.bc"
 "$llvm/llvm-dis" "$out/$name.raw.bc" -o "$out/$name.raw.ll"
 grep -v 'call void @llvm.assume(i1 true) \[ "' "$out/$name.raw.ll" > "$out/$name.ll"
