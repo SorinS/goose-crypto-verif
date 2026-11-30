@@ -54,6 +54,7 @@ an override:
 |---|---|---|---|
 | ChaCha20 | `chacha_qr`, `chacha_dround`, `chacha20_block`, `chacha20_blocks4` | cryptol-specs' RFC ChaCha20 (`qround`, `cdround`, `stream`) | 4 s |
 | SHA-256 | `sha256_round`, `_8`, `_16`, `_sched`, `sha256_blocks1` (1 and 2 blocks), the harness's `blocks1` | `SHA256Impl.cry`, itself proved equal to FIPS 180-4's compression (`SHA256Compress.cry`) round by round | 7 s |
+| ML-KEM | `mlkem_canon`, `_compress`, `_decompress` (d = 4, 5, 10, 11), `_pack`, `_unpack` (and d = 12), `mlkem_encode12`, `_decode12`, `_compress_poly`, `_decompress_poly` | `MLKEMPoly.cry`'s bit-vector forms, each proved equal to its FIPS 203 function | 4 min |
 
 Each proof also shows that the function cannot reach the runtime's
 failures (bounds, asserts) on the inputs it covers.
@@ -63,13 +64,23 @@ What is checked rather than proved:
 - `SHA256Compress.cry` against cryptol-specs' SHA-256 (random messages of
   0 to 55 bytes, one padded block): the transcription of FIPS 180-4 is
   mine, cryptol-specs keeps its compression private.
-- `ChaCha20Words.blockWordsAreCore` is proved (abc); `blocks4IsStream` is
-  proved in `proofs/chacha20.saw`.
+- ML-KEM: the C is proved against the bit-vector forms, and each form
+  against its FIPS 203 function, a coefficient at a time for Compress and
+  Decompress (on [0, q) and every d-bit value). That the polynomial
+  functions are then FIPS 203's (`ByteEncode_d (Compress_d f)` with f's
+  coefficients mod q) follows by applying those lemmas pointwise; the step
+  is not yet mechanized.
 
-Not covered yet: the SIMD and CPU-instruction paths (`sha256_blocks4`, the
-C shim's kernels), and ML-KEM's C (its specs are done:
-`MLKEMPoly.cry`'s bit-vector forms are proved equal to FIPS 203's
-functions).
+Where gslib differs from FIPS 203 on purpose, the proofs say so:
+`mlkem_decode12` returns the 12-bit values unreduced (FIPS 203's
+ByteDecode_12 reduces them mod q; gslib checks the encapsulation key's
+coefficients separately), so its spec is the unreduced values, and
+`decode12IsByteDecode12` proves that reducing them gives FIPS's.
+
+Not covered yet: ML-KEM's NTT, inverse NTT and base multiplication
+(Montgomery and Barrett arithmetic against the spec's arithmetic mod q),
+the KEM above them, and the SIMD and CPU-instruction paths
+(`sha256_blocks4`, the C shim's kernels).
 
 Proving a whole function in one piece does not finish (SHA-256's 64
 rounds, ChaCha20's 20, and SAW's own ChaCha20 example too): SAW 1.6 hands

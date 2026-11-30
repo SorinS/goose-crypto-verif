@@ -1,0 +1,123 @@
+// gslib's ML-KEM encodings and compression (bignum.mlkem) against the
+// bit-vector forms in specs/MLKEMPoly.cry, which are proved equal to
+// FIPS 203's ByteEncode, ByteDecode, Compress and Decompress there. The
+// helpers (canon, compress, decompress, pack, unpack) are proved first,
+// once for each d they are used with, and stand in for their calls in the
+// proofs of the polynomial functions.
+//
+// Needs bitcode built with --no-inline-fns (the draft goose patch):
+//   GOOSE_FLAGS=--no-inline-fns scripts/bitcode.sh mlkem
+
+import "../specs/MLKEMPoly.cry";
+
+m <- llvm_load_module "../build/mlkem.bc";
+
+let i8 = llvm_int 8;
+let i16 = llvm_int 16;
+let i64 = llvm_int 64;
+
+// An array of n values of type ty, by pointer; goose's C may hand out
+// 1-byte-aligned pointers, so the proofs assume no more.
+let array_in name n ty = do {
+    x <- llvm_fresh_var name (llvm_array n ty);
+    p <- llvm_alloc_readonly_aligned 1 (llvm_array n ty);
+    llvm_points_to p (llvm_term x);
+    return (x, p);
+};
+let array_out n ty = llvm_alloc_aligned 1 (llvm_array n ty);
+
+// Coefficients in (-q, q), the range the polynomial functions take.
+let centered f = llvm_precond {{ all (\x -> x >$ -3329 /\ x <$ 3329) f }};
+
+// mlkem_canon(x): x mod q in [0, q), for x in (-q, q). The range is part
+// of the spec, so that callers keep it with canon uninterpreted.
+let canon_spec = do {
+    x <- llvm_fresh_var "x" i16;
+    llvm_precond {{ x >$ -3329 /\ x <$ 3329 }};
+    llvm_execute_func [llvm_term x];
+    llvm_return (llvm_term {{ canon x }});
+    llvm_postcond {{ canon x < 3329 }};
+};
+
+// mlkem_compress(x, d) for x in [0, q).
+let compress_spec d = do {
+    x <- llvm_fresh_var "x" i16;
+    llvm_precond {{ x < 3329 }};
+    llvm_execute_func [llvm_term x, llvm_term {{ `d : [64] }}];
+    llvm_return (llvm_term {{ zext (compressBV`{d} x) : [16] }});
+};
+
+// mlkem_decompress(y, d) for y below 2^d.
+let decompress_spec d = do {
+    y <- llvm_fresh_var "y" i16;
+    llvm_precond {{ y < 2 ^^ `d }};
+    llvm_execute_func [llvm_term y, llvm_term {{ `d : [64] }}];
+    llvm_return (llvm_term {{ decompressBV`{d} (drop y) }});
+};
+
+// mlkem_pack(out, v, d): ByteEncode_d of 256 values below 2^d.
+let pack_spec d = do {
+    out_p <- array_out (eval_int {{ 32 * `d : [64] }}) i8;
+    (v, v_p) <- array_in "v" 256 i16;
+    llvm_precond {{ all (\x -> x < 2 ^^ `d) v }};
+    llvm_execute_func [out_p, llvm_term {{ 32 * `d : [64] }}, v_p, llvm_term {{ `d : [64] }}];
+    llvm_points_to out_p (llvm_term {{ encodeBV`{d} (map drop v) }});
+};
+
+// mlkem_unpack(v, b, d): ByteDecode_d.
+let unpack_spec d = do {
+    v_p <- array_out 256 i16;
+    (b, b_p) <- array_in "b" (eval_int {{ 32 * `d : [64] }}) i8;
+    llvm_execute_func [v_p, b_p, llvm_term {{ 32 * `d : [64] }}, llvm_term {{ `d : [64] }}];
+    llvm_points_to v_p (llvm_term {{ map zext (decodeBV`{d} b) : [256][16] }});
+};
+
+// encode12(out, f): the 12-bit encoding of f's coefficients mod q.
+let encode12_spec = do {
+    out_p <- array_out 384 i8;
+    (f, f_p) <- array_in "f" 256 i16;
+    centered f;
+    llvm_execute_func [out_p, llvm_term {{ 384 : [64] }}, f_p, llvm_term {{ 256 : [64] }}];
+    llvm_points_to out_p (llvm_term {{ encodeBV`{12} [ drop (canon x) | x <- f ] }});
+};
+
+// decode12(f, b): the 12-bit values of b, as they are (not reduced).
+let decode12_spec = do {
+    f_p <- array_out 256 i16;
+    (b, b_p) <- array_in "b" 384 i8;
+    llvm_execute_func [f_p, llvm_term {{ 256 : [64] }}, b_p, llvm_term {{ 384 : [64] }}];
+    llvm_points_to f_p (llvm_term {{ map zext (decodeBV`{12} b) : [256][16] }});
+};
+
+// compress_poly(out, f, d): Compress_d, then ByteEncode_d.
+let compress_poly_spec d = do {
+    out_p <- array_out (eval_int {{ 32 * `d : [64] }}) i8;
+    (f, f_p) <- array_in "f" 256 i16;
+    centered f;
+    llvm_execute_func [out_p, llvm_term {{ 32 * `d : [64] }}, f_p, llvm_term {{ 256 : [64] }},
+                       llvm_term {{ `d : [64] }}];
+    llvm_points_to out_p (llvm_term {{ encodeBV`{d} [ compressBV`{d} (canon x) | x <- f ] }});
+};
+
+// decompress_poly(f, b, d): ByteDecode_d, then Decompress_d.
+let decompress_poly_spec d = do {
+    f_p <- array_out 256 i16;
+    (b, b_p) <- array_in "b" (eval_int {{ 32 * `d : [64] }}) i8;
+    llvm_execute_func [f_p, llvm_term {{ 256 : [64] }}, b_p, llvm_term {{ 32 * `d : [64] }},
+                       llvm_term {{ `d : [64] }}];
+    llvm_points_to f_p (llvm_term {{ map decompressBV`{d} (decodeBV`{d} b) }});
+};
+
+canon <- llvm_verify m "bignum_mlkem_canon_g6" [] true canon_spec (w4_unint_z3 []);
+compress    <- for [4, 5, 10, 11] (\d -> llvm_verify m "bignum_mlkem_compress_g6" [] true (compress_spec d) (w4_unint_z3 []));
+decompress  <- for [4, 5, 10, 11] (\d -> llvm_verify m "bignum_mlkem_decompress_g6" [] true (decompress_spec d) (w4_unint_z3 []));
+pack        <- for [4, 5, 10, 11, 12] (\d -> llvm_verify m "bignum_mlkem_pack_g6" [] true (pack_spec d) (w4_unint_z3 []));
+unpack      <- for [4, 5, 10, 11, 12] (\d -> llvm_verify m "bignum_mlkem_unpack_g6" [] true (unpack_spec d) (w4_unint_z3 []));
+
+llvm_verify m "encode12_g" (concat [canon] pack) true encode12_spec (w4_unint_z3 ["canon", "encodeBV"]);
+llvm_verify m "decode12_g" unpack true decode12_spec (w4_unint_z3 ["decodeBV"]);
+for [4, 5, 10, 11] (\d -> llvm_verify m "compress_poly_g" (concat (concat [canon] compress) pack) true
+    (compress_poly_spec d) (w4_unint_z3 ["canon", "compressBV", "encodeBV"]));
+for [4, 5, 10, 11] (\d -> llvm_verify m "decompress_poly_g" (concat decompress unpack) true
+    (decompress_poly_spec d) (w4_unint_z3 ["decompressBV", "decodeBV"]));
+print "Proved: ML-KEM encodings and compression";
