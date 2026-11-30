@@ -37,21 +37,36 @@ Sigma1 x = (x >>> 6) ^ (x >>> 11) ^ (x >>> 25)
 sigma0 x = (x >>> 7) ^ (x >>> 18) ^ (x >> 3)
 sigma1 x = (x >>> 17) ^ (x >>> 19) ^ (x >> 10)
 
-// §6.2.2 step 1: the message schedule, the block's words big-endian.
+// §6.2.2 step 1: the message schedule, the block's words big-endian;
+// W[t] from W[t - 16], W[t - 15], W[t - 7] and W[t - 2].
+schedFips : [32] -> [32] -> [32] -> [32] -> [32]
+schedFips w16 w15 w7 w2 = sigma1 w2 + w7 + sigma0 w15 + w16
+
 schedule : Block -> [64][32]
 schedule blk = take W where
     W : [inf][32]
     W = (split (join blk) : [16][32]) #
-        [ sigma1 w2 + w7 + sigma0 w15 + w16
+        [ schedFips w16 w15 w7 w2
         | w16 <- W | w15 <- drop`{1} W | w7 <- drop`{9} W | w2 <- drop`{14} W ]
+
+// Step 3, one round: the new a (T1 + T2) and the new e (d + T1); the other
+// six words move along.
+fipsA : State -> [32] -> [32] -> [32]
+fipsA [a, b, c, d, e, f, g, h] k w = t1 + t2 where
+    t1 = h + Sigma1 e + Ch e f g + k + w
+    t2 = Sigma0 a + Maj a b c
+
+fipsE : State -> [32] -> [32] -> [32]
+fipsE [a, b, c, d, e, f, g, h] k w = d + t1 where
+    t1 = h + Sigma1 e + Ch e f g + k + w
+
+roundFips : State -> [32] -> [32] -> State
+roundFips v k w = [fipsA v k w, v @ 0, v @ 1, v @ 2, fipsE v k w, v @ 4, v @ 5, v @ 6]
 
 // Steps 2 to 4.
 compress : State -> Block -> State
 compress H blk = zipWith (+) H (vs ! 0) where
-    vs = [H] # [ round v k w | v <- vs | k <- K | w <- schedule blk ]
-    round [a, b, c, d, e, f, g, h] k w = [t1 + t2, a, b, c, d + t1, e, f, g] where
-        t1 = h + Sigma1 e + Ch e f g + k + w
-        t2 = Sigma0 a + Maj a b c
+    vs = [H] # [ roundFips v k w | v <- vs | k <- K | w <- schedule blk ]
 
 // Several blocks in turn.
 compressBlocks : {n} (fin n) => State -> [n]Block -> State

@@ -1,14 +1,42 @@
 // gslib's SHA-256 software compression (bignum.sha256) against the
-// compression function of FIPS 180-4 (specs/SHA256Compress.cry).
-
-// Identical terms on the two sides become one node, so a C that computes
-// what its mirror spec computes, the same way, leaves the solver nothing.
-enable_what4_hash_consing;
+// compression function of FIPS 180-4 (specs/SHA256Compress.cry), one
+// function at a time: each C function is proved against its piece of
+// specs/SHA256Impl.cry with the functions it calls replaced by their
+// proofs (overrides) and those pieces uninterpreted, so the solver sees
+// only how they are put together. Then SHA256Impl's compression is proved
+// to be FIPS 180-4's, from a round and a schedule step proved to be.
+//
+// Needs bitcode built with --no-inline-fns (the draft goose patch), which
+// keeps gslib's inline fns (the round, the schedule step, ...) functions:
+//   GOOSE_FLAGS=--no-inline-fns scripts/bitcode.sh sha256
 
 import "../specs/SHA256Compress.cry";
 import "../specs/SHA256Impl.cry";
 
 m <- llvm_load_module "../build/sha256.bc";
+
+let i8 = llvm_int 8;
+let i32 = llvm_int 32;
+
+// A u32 passed by reference: a fresh value behind its own pointer (an
+// override can match only values that sit directly behind pointers).
+// goose's C gives locals and struct copies 1-byte alignment, so that is
+// all a pointer may assume.
+let word name = do {
+    x <- llvm_fresh_var name i32;
+    p <- llvm_alloc_aligned 1 i32;
+    llvm_points_to p (llvm_term x);
+    return (x, p);
+};
+
+// The rotation counts, a ShaRot passed by pointer (a copy, on arm64).
+let rot = do {
+    p <- llvm_alloc_readonly_aligned 1 (llvm_alias "struct.bignum_ShaRot_g6");
+    llvm_points_to p (llvm_struct_value [ llvm_term {{ 6 : [32] }}, llvm_term {{ 11 : [32] }}
+                                        , llvm_term {{ 25 : [32] }}, llvm_term {{ 2 : [32] }}
+                                        , llvm_term {{ 13 : [32] }}, llvm_term {{ 22 : [32] }} ]);
+    return p;
+};
 
 // The round constants live in goose's globals struct, which goose_init
 // fills; the proof puts them there.
@@ -18,19 +46,190 @@ let with_constants = do {
                    (llvm_term {{ K }});
 };
 
-// blocks1_g(st, data, len): n blocks of data into the state at st.
-let blocks_spec n = do {
+// sha256_round(a, b, c, &d, e, f, g, &h, kw, &xab, xbc, r): d and h get
+// the new e and the new a, xab gets a ^ b. xbc must be b ^ c (the last
+// round's a ^ b), as every caller arranges.
+let round_spec = do {
+    a <- llvm_fresh_var "a" i32;
+    b <- llvm_fresh_var "b" i32;
+    c <- llvm_fresh_var "c" i32;
+    (d, dp) <- word "d";
+    e <- llvm_fresh_var "e" i32;
+    f <- llvm_fresh_var "f" i32;
+    g <- llvm_fresh_var "g" i32;
+    (h, hp) <- word "h";
+    kw <- llvm_fresh_var "kw" i32;
+    xabp <- llvm_alloc_aligned 1 i32;
+    xbc <- llvm_fresh_var "xbc" i32;
+    llvm_precond {{ xbc == b ^ c }};
+    rp <- rot;
+    llvm_execute_func [ llvm_term a, llvm_term b, llvm_term c, dp, llvm_term e, llvm_term f
+                      , llvm_term g, hp, llvm_term kw, xabp, llvm_term xbc, rp ];
+    let v = {{ [a, b, c, d, e, f, g, h] }};
+    llvm_points_to dp (llvm_term {{ newE v kw }});
+    llvm_points_to hp (llvm_term {{ newA v kw }});
+    llvm_points_to xabp (llvm_term {{ a ^ b }});
+};
+
+// sha256_8(&a, ..., &h, &x0, &x1, r, k0, ..., k7): eight rounds. x1 holds
+// b ^ c on entry; x0 is written before it is read.
+let eight_spec = do {
+    (a, ap) <- word "a";
+    (b, bp) <- word "b";
+    (c, cp) <- word "c";
+    (d, dp) <- word "d";
+    (e, ep) <- word "e";
+    (f, fp) <- word "f";
+    (g, gp) <- word "g";
+    (h, hp) <- word "h";
+    x0p <- llvm_alloc_aligned 1 i32;
+    (x1, x1p) <- word "x1";
+    llvm_precond {{ x1 == b ^ c }};
+    rp <- rot;
+    k0 <- llvm_fresh_var "k0" i32;
+    k1 <- llvm_fresh_var "k1" i32;
+    k2 <- llvm_fresh_var "k2" i32;
+    k3 <- llvm_fresh_var "k3" i32;
+    k4 <- llvm_fresh_var "k4" i32;
+    k5 <- llvm_fresh_var "k5" i32;
+    k6 <- llvm_fresh_var "k6" i32;
+    k7 <- llvm_fresh_var "k7" i32;
+    llvm_execute_func [ ap, bp, cp, dp, ep, fp, gp, hp, x0p, x1p, rp, llvm_term k0, llvm_term k1, llvm_term k2, llvm_term k3, llvm_term k4, llvm_term k5, llvm_term k6, llvm_term k7 ];
+    let r = {{ eight [a, b, c, d, e, f, g, h] [k0, k1, k2, k3, k4, k5, k6, k7] }};
+    llvm_points_to ap (llvm_term {{ r @ 0 }});
+    llvm_points_to bp (llvm_term {{ r @ 1 }});
+    llvm_points_to cp (llvm_term {{ r @ 2 }});
+    llvm_points_to dp (llvm_term {{ r @ 3 }});
+    llvm_points_to ep (llvm_term {{ r @ 4 }});
+    llvm_points_to fp (llvm_term {{ r @ 5 }});
+    llvm_points_to gp (llvm_term {{ r @ 6 }});
+    llvm_points_to hp (llvm_term {{ r @ 7 }});
+    llvm_points_to x0p (llvm_term {{ xBefore r }});
+    llvm_points_to x1p (llvm_term {{ xLast r }});
+};
+
+// sha256_16(&a, ..., &h, &x0, &x1, r, w0, ..., w15, k): sixteen rounds,
+// k the sixteen round constants (a slice of K).
+let sixteen_spec = do {
+    (a, ap) <- word "a";
+    (b, bp) <- word "b";
+    (c, cp) <- word "c";
+    (d, dp) <- word "d";
+    (e, ep) <- word "e";
+    (f, fp) <- word "f";
+    (g, gp) <- word "g";
+    (h, hp) <- word "h";
+    x0p <- llvm_alloc_aligned 1 i32;
+    (x1, x1p) <- word "x1";
+    llvm_precond {{ x1 == b ^ c }};
+    rp <- rot;
+    w0 <- llvm_fresh_var "w0" i32;
+    w1 <- llvm_fresh_var "w1" i32;
+    w2 <- llvm_fresh_var "w2" i32;
+    w3 <- llvm_fresh_var "w3" i32;
+    w4 <- llvm_fresh_var "w4" i32;
+    w5 <- llvm_fresh_var "w5" i32;
+    w6 <- llvm_fresh_var "w6" i32;
+    w7 <- llvm_fresh_var "w7" i32;
+    w8 <- llvm_fresh_var "w8" i32;
+    w9 <- llvm_fresh_var "w9" i32;
+    w10 <- llvm_fresh_var "w10" i32;
+    w11 <- llvm_fresh_var "w11" i32;
+    w12 <- llvm_fresh_var "w12" i32;
+    w13 <- llvm_fresh_var "w13" i32;
+    w14 <- llvm_fresh_var "w14" i32;
+    w15 <- llvm_fresh_var "w15" i32;
+    k <- llvm_fresh_var "k" (llvm_array 16 i32);
+    kp <- llvm_alloc_readonly_aligned 1 (llvm_array 16 i32);
+    llvm_points_to kp (llvm_term k);
+    llvm_execute_func [ ap, bp, cp, dp, ep, fp, gp, hp, x0p, x1p, rp, llvm_term w0, llvm_term w1, llvm_term w2, llvm_term w3, llvm_term w4, llvm_term w5, llvm_term w6, llvm_term w7, llvm_term w8, llvm_term w9, llvm_term w10, llvm_term w11, llvm_term w12, llvm_term w13, llvm_term w14, llvm_term w15, kp, llvm_term {{ 16 : [64] }} ];
+    let r = {{ sixteen [a, b, c, d, e, f, g, h] (kws16 k [w0, w1, w2, w3, w4, w5, w6, w7, w8, w9, w10, w11, w12, w13, w14, w15]) }};
+    llvm_points_to ap (llvm_term {{ r @ 0 }});
+    llvm_points_to bp (llvm_term {{ r @ 1 }});
+    llvm_points_to cp (llvm_term {{ r @ 2 }});
+    llvm_points_to dp (llvm_term {{ r @ 3 }});
+    llvm_points_to ep (llvm_term {{ r @ 4 }});
+    llvm_points_to fp (llvm_term {{ r @ 5 }});
+    llvm_points_to gp (llvm_term {{ r @ 6 }});
+    llvm_points_to hp (llvm_term {{ r @ 7 }});
+    llvm_points_to x0p (llvm_term {{ xBefore r }});
+    llvm_points_to x1p (llvm_term {{ xLast r }});
+};
+
+// sha256_sched(&w0, w1, w9, w14): w0 becomes the next schedule word.
+let sched_spec = do {
+    (w0, w0p) <- word "w0";
+    w1 <- llvm_fresh_var "w1" i32;
+    w9 <- llvm_fresh_var "w9" i32;
+    w14 <- llvm_fresh_var "w14" i32;
+    llvm_execute_func [w0p, llvm_term w1, llvm_term w9, llvm_term w14];
+    llvm_points_to w0p (llvm_term {{ schedImpl w0 w1 w9 w14 }});
+};
+
+// sha256_blocks1(st, data, r): n blocks of data into the state at st.
+let blocks1_spec n = do {
     with_constants;
-    st <- llvm_fresh_var "st" (llvm_array 8 (llvm_int 32));
-    st_p <- llvm_alloc (llvm_array 8 (llvm_int 32));
+    st <- llvm_fresh_var "st" (llvm_array 8 i32);
+    st_p <- llvm_alloc_aligned 1 (llvm_array 8 i32);
     llvm_points_to st_p (llvm_term st);
-    data <- llvm_fresh_var "data" (llvm_array (eval_int {{ `n * 64 : [64] }}) (llvm_int 8));
-    data_p <- llvm_alloc_readonly (llvm_array (eval_int {{ `n * 64 : [64] }}) (llvm_int 8));
+    let len = eval_int {{ `n * 64 : [64] }};
+    data <- llvm_fresh_var "data" (llvm_array len i8);
+    data_p <- llvm_alloc_readonly_aligned 1 (llvm_array len i8);
     llvm_points_to data_p (llvm_term data);
-
-    llvm_execute_func [st_p, data_p, llvm_term {{ `n * 64 : [64] }}];
-
+    rp <- rot;
+    llvm_execute_func [st_p, data_p, llvm_term {{ `n * 64 : [64] }}, rp];
     llvm_points_to st_p (llvm_term {{ compressBlocksImpl`{n} st (split data) }});
 };
 
-blocks1_one <- llvm_verify m "blocks1_g" [] true (blocks_spec 1) (w4_unint_z3 []);
+// The harness's export (verif_sha256_blocks1's body): the rotation counts
+// as constants, then sha256_blocks1.
+let harness_spec n = do {
+    with_constants;
+    st <- llvm_fresh_var "st" (llvm_array 8 i32);
+    st_p <- llvm_alloc_aligned 1 (llvm_array 8 i32);
+    llvm_points_to st_p (llvm_term st);
+    let len = eval_int {{ `n * 64 : [64] }};
+    data <- llvm_fresh_var "data" (llvm_array len i8);
+    data_p <- llvm_alloc_readonly_aligned 1 (llvm_array len i8);
+    llvm_points_to data_p (llvm_term data);
+    llvm_execute_func [st_p, data_p, llvm_term {{ `n * 64 : [64] }}];
+    llvm_points_to st_p (llvm_term {{ compressBlocksImpl`{n} st (split data) }});
+};
+
+round   <- llvm_verify m "bignum_sha256_round_g6" [] true round_spec (w4_unint_z3 []);
+eight8  <- llvm_verify m "bignum_sha256_8_g6" [round] true eight_spec (w4_unint_z3 ["newA", "newE"]);
+sixt    <- llvm_verify m "bignum_sha256_16_g6" [eight8] true sixteen_spec (w4_unint_z3 ["eight"]);
+sched   <- llvm_verify m "bignum_sha256_sched_g6" [] true sched_spec (w4_unint_z3 []);
+blocks1 <- llvm_verify m "bignum_sha256_blocks1_g6" [sixt, sched] true (blocks1_spec 1)
+                       (w4_unint_z3 ["sixteen", "schedImpl"]);
+blocks2 <- llvm_verify m "bignum_sha256_blocks1_g6" [sixt, sched] true (blocks1_spec 2)
+                       (w4_unint_z3 ["sixteen", "schedImpl"]);
+llvm_verify m "blocks1_g" [blocks1] true (harness_spec 1) (w4_unint_z3 ["compressImpl"]);
+llvm_verify m "blocks1_g" [blocks2] true (harness_spec 2) (w4_unint_z3 ["compressImpl"]);
+
+// SHA256Impl's compression is FIPS 180-4's. A round's two new words and a
+// schedule step are proved equal to FIPS's (gslib groups the additions
+// differently, folds K[t] into W[t] first, and writes Ch and Maj in reduced
+// forms); then, with the compressions evaluated to their 64 rounds and
+// those three rewritten to FIPS's, both sides are the same composition of
+// FIPS's pieces, which stay uninterpreted.
+let fips_parts = ["newA", "newE", "schedImpl", "fipsA", "fipsE", "schedFips"];
+newA_fips  <- prove_print (w4_unint_z3 []) (rewrite (cryptol_ss ()) {{ \v k w -> newA v (k + w) == fipsA v k w }});
+newE_fips  <- prove_print (w4_unint_z3 []) (rewrite (cryptol_ss ()) {{ \v k w -> newE v (k + w) == fipsE v k w }});
+sched_fips <- prove_print (w4_unint_z3 []) (rewrite (cryptol_ss ()) {{ \a b c d -> schedImpl a b c d == schedFips a b c d }});
+impl_is_fips <- prove_print (do {
+    goal_eval_unint fips_parts;
+    simplify (addsimps [newA_fips, newE_fips, sched_fips] empty_ss);
+    w4_unint_z3 ["fipsA", "fipsE", "schedFips"];
+}) {{ \H blk -> compressImpl H blk == compress H blk }};
+
+// And so for the blocks the C proofs cover.
+let blocks_are_fips n = prove_print (do {
+    unfolding ["compressBlocksImpl", "compressBlocks"];
+    goal_eval_unint ["compressImpl", "compress"];
+    simplify (addsimps [impl_is_fips] empty_ss);
+    w4_unint_z3 ["compress"];
+}) {{ \H (blks : [n]Block) -> compressBlocksImpl H blks == compressBlocks H blks }};
+blocks_are_fips 1;
+blocks_are_fips 2;
+print "Proved: gslib's sha256_blocks1 computes FIPS 180-4's compression";

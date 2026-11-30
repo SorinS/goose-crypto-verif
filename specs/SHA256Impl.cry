@@ -1,16 +1,19 @@
 /*
  * gslib's SHA-256 compression (crypto/bignum/sha256.goose, sha256_blocks1
- * with constant rotation counts) written the way the Goose code computes
- * it: Ch and Maj in their reduced forms, K[t] + W[t] added before the
- * round, the additions grouped as gslib groups them, and rotations as
- * goose's runtime writes them (a shift pair under a mask). Its terms match
- * the C's one for one, so the C proof is about structure, not algebra;
- * that it equals FIPS 180-4's compression is proved separately
- * (proofs/sha256.saw, `impl_is_fips`).
+ * with constant rotation counts) in the pieces the Goose code has, each
+ * written the way the Goose code computes it: Ch and Maj in their reduced
+ * forms, K[t] + W[t] added before the round, the additions grouped as gslib
+ * groups them, rotations as goose's runtime writes them (a shift pair under
+ * a mask), the schedule a window of sixteen words updated in place.
+ *
+ * Each piece is the specification of one C function, proved with the pieces
+ * below it standing in for its calls (proofs/sha256.saw). That the whole is
+ * FIPS 180-4's compression is proved there too, a round and a schedule step
+ * at a time (`newAIsFips`, `newEIsFips`, `schedIsFips`).
  */
 module SHA256Impl where
 
-import SHA256Compress (K, State, Block, compress)
+import SHA256Compress (K, State, Block)
 
 // gs_rotr32: (x >> s) | (x << (-s & 31)), s = n & 31.
 rotr : [32] -> [32] -> [32]
@@ -21,52 +24,73 @@ S1 x = (rotr x 6 ^ rotr x 11) ^ rotr x 25
 s0 x = (rotr x 7 ^ rotr x 18) ^ (x >> 3)
 s1 x = (rotr x 17 ^ rotr x 19) ^ (x >> 10)
 
-// sha256_sched: W[t] = W[t - 16] + ((s0 W[t - 15] + W[t - 7]) + s1 W[t - 2]).
-scheduleImpl : Block -> [64][32]
-scheduleImpl blk = take W where
-    W : [inf][32]
-    W = (split (join blk) : [16][32]) #
-        [ w16 + ((s0 w15 + w7) + s1 w2)
-        | w16 <- W | w15 <- drop`{1} W | w7 <- drop`{9} W | w2 <- drop`{14} W ]
+/* -- sha256_round ---------------------------------------------------------- */
 
-// sha256_round with kw = K[t] + W[t]; the names rotate, so as a state
-// vector the new a is the round's h and the new e its d.
-roundImpl : State -> [32] -> State
-roundImpl [a, b, c, d, e, f, g, h] kw = [h', a, b, c, d', e, f, g] where
-    t  = (h + kw) + (g ^ (e && (f ^ g)))
-    d' = (d + t) + S1 e
-    h' = (t + S1 e) + (S0 a + (b ^ ((a ^ b) && (b ^ c))))
+// The round's two new words, with kw = K[t] + W[t]: the new a (sha256_round
+// writes it to h, the names rotating) and the new e (written to d). Maj's
+// b ^ c is the last round's a ^ b, which the C carries in xbc; given that it
+// is b ^ c, these are what the C computes.
+newA : State -> [32] -> [32]
+newA [a, b, c, d, e, f, g, h] kw = (t + S1 e) + (S0 a + (b ^ ((a ^ b) && (b ^ c)))) where
+    t = (h + kw) + (g ^ (e && (f ^ g)))
 
+newE : State -> [32] -> [32]
+newE [a, b, c, d, e, f, g, h] kw = (d + t) + S1 e where
+    t = (h + kw) + (g ^ (e && (f ^ g)))
+
+// A round on the state as a vector.
+stepImpl : State -> [32] -> State
+stepImpl v kw = [newA v kw, v @ 0, v @ 1, v @ 2, newE v kw, v @ 4, v @ 5, v @ 6]
+
+/* -- sha256_8 and sha256_16 ------------------------------------------------ */
+
+// Eight rounds. The C names the variables in rotated order each round, so
+// after eight they are back in place.
+eight : State -> [8][32] -> State
+eight v kws = foldl stepImpl v kws
+
+// What the C leaves in x1 and x0 after the rounds: the last round's a ^ b,
+// and the one before's; in the state after them, words 1 ^ 2 and 2 ^ 3.
+xLast : State -> [32]
+xLast v = v @ 1 ^ v @ 2
+
+xBefore : State -> [32]
+xBefore v = v @ 2 ^ v @ 3
+
+// Sixteen rounds, kws[i] = K[t + i] + W[t + i].
+sixteen : State -> [16][32] -> State
+sixteen v kws = eight (eight v (take kws)) (drop kws)
+
+/* -- sha256_sched ---------------------------------------------------------- */
+
+// W[t] from W[t - 16], W[t - 15], W[t - 7] and W[t - 2], grouped as
+// `w0 += sha256_s0(w1) + w9 + sha256_s1(w14)`.
+schedImpl : [32] -> [32] -> [32] -> [32] -> [32]
+schedImpl w16 w15 w7 w2 = w16 + ((s0 w15 + w7) + s1 w2)
+
+// The next sixteen words in the window, in the C's order: word i is
+// replaced in turn, from the window as the replacements so far left it.
+window : [16][32] -> [16][32]
+window ws = foldl next ws [0 .. 15] where
+    next : [16][32] -> [4] -> [16][32]
+    next w i = update w i (schedImpl (w @ i) (w @ (i + 1)) (w @ (i + 9)) (w @ (i + 14)))
+
+/* -- sha256_blocks1 -------------------------------------------------------- */
+
+kws16 : [16][32] -> [16][32] -> [16][32]
+kws16 ks ws = [ k + w | k <- ks | w <- ws ]
+
+// One block, as sha256_blocks1 computes it.
 compressImpl : State -> Block -> State
-compressImpl H blk = zipWith (+) H (vs ! 0) where
-    vs = [H] # [ roundImpl v (k + w) | v <- vs | k <- K | w <- scheduleImpl blk ]
+compressImpl H blk = zipWith (+) H v4 where
+    w1 = split (join blk) : [16][32]
+    v1 = sixteen H (kws16 (K @@ [0 .. 15]) w1)
+    w2 = window w1
+    v2 = sixteen v1 (kws16 (K @@ [16 .. 31]) w2)
+    w3 = window w2
+    v3 = sixteen v2 (kws16 (K @@ [32 .. 47]) w3)
+    w4 = window w3
+    v4 = sixteen v3 (kws16 (K @@ [48 .. 63]) w4)
 
 compressBlocksImpl : {n} (fin n) => State -> [n]Block -> State
 compressBlocksImpl H blks = foldl compressImpl H blks
-
-// What proofs/sha256.saw proves (`impl_is_fips`); here for :check.
-implIsFips : State -> Block -> Bit
-property implIsFips H blk = compressImpl H blk == compress H blk
-
-// verif_sha256_round's array (harness/sha256_parts.goose): [a, b, c, d, e,
-// f, g, h, kw, xbc]; d, h and the last (now a ^ b) change.
-roundPart : [10][32] -> [10][32]
-roundPart [a, b, c, d, e, f, g, h, kw, xbc] = [a, b, c, d', e, f, g, h', kw, a ^ b] where
-    t  = (h + kw) + (g ^ (e && (f ^ g)))
-    d' = (d + t) + S1 e
-    h' = (t + S1 e) + (S0 a + (b ^ ((a ^ b) && xbc)))
-
-// verif_sha256_sched's array: [w0, w1, w9, w14]; w0 becomes the new word.
-schedPart : [4][32] -> [4][32]
-schedPart [w0, w1, w9, w14] = [w0 + ((s0 w1 + w9) + s1 w14), w1, w9, w14]
-
-// verif_sha256_8's array: [a..h, x0, x1, kw0..kw7]. sha256_8 names the
-// variables in rotated order each round, so after eight the names are
-// back where they started; x1 holds the last round's a ^ b.
-rounds8Part : [18][32] -> [18][32]
-rounds8Part s = st # [x0', x1'] # kws where
-    kws = drop`{10} s
-    vs = [take`{8} s] # [ roundImpl v kw | v <- vs | kw <- kws ]
-    st = vs ! 0
-    x0' = (vs @ 6) @ 0 ^ (vs @ 6) @ 1
-    x1' = (vs @ 7) @ 0 ^ (vs @ 7) @ 1

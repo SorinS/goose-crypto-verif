@@ -45,21 +45,34 @@ CRYPTOLPATH=../specs/cryptol-specs:../specs saw sha256.saw
 
 ## Status
 
-- The Cryptol side is done for what is here: the gslib-shaped SHA-256
-  agrees with cryptol-specs' SHA-256, ChaCha20Words with its ChaCha20, and
-  the ML-KEM bit-vector forms are proved equal to FIPS 203's functions (by
-  z3, or exhaustively over every input).
-- A whole function proved in one piece does not finish: SHA-256's 64
-  rounds, and ChaCha20's 20 (gslib's, and SAW's own ChaCha20 example too).
-  SAW 1.6 hands its `abc` tactic's goal to the external abc as a plain SAT
-  problem, and abc's equivalence checking (`dprove`) on the dumped AIG does
-  not finish either (310k nodes for ChaCha20's rounds).
-- The way through is compositional: prove a round once and use it as an
-  override. gslib's rounds are `inline fn`, which goose always inlines, so
-  this needs goose to keep them as functions: a draft goose patch adds
-  `--no-inline-fns` for verification builds.
+Proved, with the bitcode built by a goose that has the draft
+`--no-inline-fns` patch (`GOOSE_FLAGS=--no-inline-fns`), which keeps
+gslib's `inline fn`s as functions so that each is proved once and used as
+an override:
 
-## Scope
+| | C functions | Against | Time |
+|---|---|---|---|
+| ChaCha20 | `chacha_qr`, `chacha_dround`, `chacha20_block`, `chacha20_blocks4` | cryptol-specs' RFC ChaCha20 (`qround`, `cdround`, `stream`) | 4 s |
+| SHA-256 | `sha256_round`, `_8`, `_16`, `_sched`, `sha256_blocks1` (1 and 2 blocks), the harness's `blocks1` | `SHA256Impl.cry`, itself proved equal to FIPS 180-4's compression (`SHA256Compress.cry`) round by round | 7 s |
 
-Functional correctness, and with it the absence of the runtime's bounds
-and overflow failures on the inputs a proof covers. Not constant time.
+Each proof also shows that the function cannot reach the runtime's
+failures (bounds, asserts) on the inputs it covers.
+
+What is checked rather than proved:
+
+- `SHA256Compress.cry` against cryptol-specs' SHA-256 (random messages of
+  0 to 55 bytes, one padded block): the transcription of FIPS 180-4 is
+  mine, cryptol-specs keeps its compression private.
+- `ChaCha20Words.blockWordsAreCore` is proved (abc); `blocks4IsStream` is
+  proved in `proofs/chacha20.saw`.
+
+Not covered yet: the SIMD and CPU-instruction paths (`sha256_blocks4`, the
+C shim's kernels), and ML-KEM's C (its specs are done:
+`MLKEMPoly.cry`'s bit-vector forms are proved equal to FIPS 203's
+functions).
+
+Proving a whole function in one piece does not finish (SHA-256's 64
+rounds, ChaCha20's 20, and SAW's own ChaCha20 example too): SAW 1.6 hands
+its `abc` tactic's goal to the external abc as plain SAT, and abc's
+equivalence checking on the dumped AIG does not finish either. Hence the
+patch and the compositional proofs.
