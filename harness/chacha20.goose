@@ -1,0 +1,17 @@
+// ChaCha20 (RFC 8439), exported for SAW: the one-block function and the
+// four-block scalar kernel under chacha20_xor. Both are gslib's own Goose,
+// with no CPU check in the way.
+import std;
+import gslib from "SorinS/gslib@v0.9.5";
+import gslib.crypto.bignum;
+import gslib.crypto.bignum.chacha20;
+
+// One 64-byte keystream block.
+export "verif_chacha20_block" fn one_block(out: u8[64]&, key: const u8[:], counter: u32, nonce: const u8[:]) {
+    out = bignum::chacha20_block(key, counter, nonce);
+}
+
+// Four blocks from the input words s, block j's word w in ks[4 w + j].
+export "verif_chacha20_blocks4" fn blocks4(s: const u32[16]&, counter: u32, ks: u32[64]&) {
+    bignum::chacha20_blocks4(s, counter, ks);
+}

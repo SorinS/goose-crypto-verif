@@ -1,0 +1,39 @@
+/*
+ * ChaCha20's block function as words, and gslib's four-block layout, on top
+ * of cryptol-specs' RFC 7539 ChaCha20 (Primitive::Symmetric::Cipher::Stream::
+ * chacha20). gslib's kernels keep the keystream as words until they XOR it,
+ * so their proofs need the block before it is turned into bytes.
+ */
+module ChaCha20Words where
+
+import Primitive::Symmetric::Cipher::Stream::chacha20 as C
+
+// The twenty rounds (ten double rounds) on a state.
+rounds20 : C::Round -> C::Round
+rounds20 x = iterate C::cdround x @ 10
+
+// The block function's output words: the rounds plus the input state.
+blockWords : C::Round -> C::Round
+blockWords x = x + rounds20 x
+
+// The words of a block, little-endian, are the spec's bytes.
+leBytes : [32] -> [4][8]
+leBytes w = reverse (split w)
+
+property blockWordsAreCore x = join (map leBytes (blockWords x)) == C::core x
+
+// The state for block counter c (word 12).
+withCounter : C::Round -> [32] -> C::Round
+withCounter s c = update s 12 c
+
+// chacha20_blocks4's output: four blocks, counters c to c + 3, from the
+// state s (its word 12 not used), block j's word w at 4 w + j.
+blocks4 : C::Round -> [32] -> [64][32]
+blocks4 s c = join (transpose [ blockWords (withCounter s (c + j)) | j <- [0 .. 3] ])
+
+// The 256 bytes those four blocks stand for are the spec's keystream from
+// block c, given s holds the key and nonce as RFC 8439 lays them out.
+property blocks4IsStream k c n =
+    join [ join (map leBytes [ ks @ (4 * w + j) | w <- [0 .. 15 : [8]] ]) | j <- [0 .. 3 : [8]] ]
+      == C::stream`{256} k c n
+  where ks = blocks4 (C::kexp k 0 n) c

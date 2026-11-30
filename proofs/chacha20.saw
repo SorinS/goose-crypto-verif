@@ -1,0 +1,52 @@
+// gslib's ChaCha20 (bignum.chacha20) against RFC 7539's ChaCha20 in
+// cryptol-specs. chacha_rounds is proved first, then used in place of
+// itself (an override) in the proof of chacha20_block, which calls it.
+
+import "../specs/ChaCha20Words.cry";
+import "Primitive/Symmetric/Cipher/Stream/chacha20.cry" as C;
+
+m <- llvm_load_module "../build/chacha20.bc";
+
+let i8 = llvm_int 8;
+let i32 = llvm_int 32;
+
+let fresh_in name ty = do {
+    x <- llvm_fresh_var name ty;
+    p <- llvm_alloc_readonly ty;
+    llvm_points_to p (llvm_term x);
+    return (x, p);
+};
+
+// chacha_rounds(x): the twenty rounds on the state at x, in place.
+let rounds_spec = do {
+    x <- llvm_fresh_var "x" (llvm_array 16 i32);
+    x_p <- llvm_alloc (llvm_array 16 i32);
+    llvm_points_to x_p (llvm_term x);
+    llvm_execute_func [x_p];
+    llvm_points_to x_p (llvm_term {{ rounds20 x }});
+};
+
+// chacha20_block(key, counter, nonce): one keystream block, returned
+// through the struct pointer clang passes first (sret).
+let block_spec = do {
+    out_p <- llvm_alloc (llvm_alias "struct.a64_u8");
+    (key, key_p) <- fresh_in "key" (llvm_array 32 i8);
+    counter <- llvm_fresh_var "counter" i32;
+    (nonce, nonce_p) <- fresh_in "nonce" (llvm_array 12 i8);
+    llvm_execute_func [out_p, key_p, llvm_term {{ 32 : [64] }}, llvm_term counter,
+                       nonce_p, llvm_term {{ 12 : [64] }}];
+    llvm_points_to (llvm_field out_p "e") (llvm_term {{ C::stream`{64} key counter nonce }});
+};
+
+// chacha20_blocks4(s, counter, ks): four blocks from the state s.
+let blocks4_spec = do {
+    (s, s_p) <- fresh_in "s" (llvm_array 16 i32);
+    counter <- llvm_fresh_var "counter" i32;
+    ks_p <- llvm_alloc (llvm_array 64 i32);
+    llvm_execute_func [s_p, llvm_term counter, ks_p];
+    llvm_points_to ks_p (llvm_term {{ blocks4 s counter }});
+};
+
+rounds <- llvm_verify m "bignum_chacha_rounds_g6" [] true rounds_spec abc;
+llvm_verify m "bignum_chacha20_block_g6" [rounds] true block_spec abc;
+llvm_verify m "bignum_chacha20_blocks4_g6" [] true blocks4_spec abc;

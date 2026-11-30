@@ -1,0 +1,159 @@
+/*
+ * ML-KEM's encodings and compression (FIPS 203 §4.2.1), and bit-vector
+ * forms of them that SAW's bit-level solvers can take.
+ *
+ * The FIPS functions below are copied from cryptol-specs'
+ * Primitive/Asymmetric/KEM/ML_KEM/Specification.cry, which keeps them
+ * private (Copyright (c) 2013-2025 Galois Inc., BSD 3-Clause; see
+ * cryptol-specs' LICENSE). Each bit-vector form is proved equal to its
+ * FIPS function here, in Cryptol, so a SAW proof against the bit-vector
+ * form is one against FIPS 203.
+ */
+module MLKEMPoly where
+
+type q = 3329
+type Byte = [8]
+
+/* -- FIPS 203, from cryptol-specs ------------------------------------------ */
+
+roundNearest : Rational -> Integer
+roundNearest x = floor (x + 0.5)
+
+BitsToBytes : {ell} (fin ell) => [8 * ell]Bit -> [ell]Byte
+BitsToBytes b
+    | ell == 0 => zero
+    | ell > 0 => B where
+        b' = groupBy`{8} [(zext [bi], i)
+            | bi <- b
+            | i <- [0..8 * ell - 1]]
+        B = [sum [bi * (2 ^^ (i % 8))
+                | (bi, i) <- bi8]
+            | bi8 <- b']
+
+BytesToBits : {ell} (fin ell) => [ell]Byte -> [ell*8]Bit
+BytesToBits C
+    | ell == 0 => []
+    | ell > 0 => join [[ b8ij where
+            b8ij = Ci' ! 0
+            Ci' = Ci >> j
+        | j <- [0..7]]
+        | Ci <- C ]
+
+Compress : {d} (d < width q) => Z q -> [d]
+Compress x = y where
+    x' = fromInteger (fromZ x) : Rational
+    y' = roundNearest (((2^^`d) /. `q) * x')
+    y = (fromInteger y') : [d]
+
+Decompress : {d} (d < width q) => [d] -> Z q
+Decompress y = x where
+    y' = fromInteger (toInteger y) : Rational
+    x' = roundNearest ((`q /. (2^^`d)) * y')
+    x = (fromInteger x') : Z q
+
+ByteEncode : {d} (1 <= d, d < 12) => [256][d] -> [32 * d]Byte
+ByteEncode F = B where
+    as = [[ a >> j | j <- [0..d-1]] | a <- F]
+    b = join [ [ a ! 0 | a <- ajs] | ajs <- as]
+    B = BitsToBytes b
+
+ByteEncode12 : [256](Z q) -> [32 * 12]Byte
+ByteEncode12 F = B where
+    type d = 12
+    toBitVec : Z q -> [d]
+    toBitVec f = fromInteger (fromZ f)
+    F' = map toBitVec F
+    as = [[ a >> j | j <- [0..d-1]] | a <- F' ]
+    b = join [ [ a ! 0 | a <- ajs] | ajs <- as]
+    B = BitsToBytes b
+
+ByteDecode : {d} (1 <= d, d < 12) => [32 * d]Byte -> [256][d]
+ByteDecode B = F where
+    b = BytesToBits B
+    F = [ sum [ (zext [bidj]) << j
+            | bidj <- bid
+            | j <- [0..d-1]]
+        | bid <- split`{256} b]
+
+ByteDecode12 : [32 * 12]Byte -> [256](Z q)
+ByteDecode12 B = F' where
+    type d = 12
+    b = BytesToBits B
+    F = [ sum [ (zext`{d} [bidj]) << j
+            | bidj <- bid
+            | j <- [0..d-1]]
+        | bid <- split`{256} b]
+    toZq f = fromInteger (toInteger f)
+    F' = map toZq F
+
+/* -- Bit-vector forms -------------------------------------------------------- */
+
+// d-bit values, little-endian bits, packed into bytes: ByteEncode for any
+// d up to 12, and ByteDecode's inverse.
+encodeBV : {d} (1 <= d, d <= 12) => [256][d] -> [32 * d]Byte
+encodeBV F = map reverse (split (join (map reverse F)))
+
+decodeBV : {d} (1 <= d, d <= 12) => [32 * d]Byte -> [256][d]
+decodeBV B = map reverse (split (join (map reverse B)))
+
+// A coefficient in (-q, q), as an i16, to its representative in [0, q).
+canon : [16] -> [16]
+canon x = if x <$ 0 then x + `q else x
+
+// An i16 in [0, q) as an element of Z q, and back.
+toZq : [16] -> Z q
+toZq x = fromInteger (toInteger x)
+
+fromZq : Z q -> [16]
+fromZq x = fromInteger (fromZ x)
+
+// Compress_d on x in [0, q): round(2^d x / q) mod 2^d, as
+// floor((2^(d+1) x + q) / 2q), q being odd.
+compressBV : {d} (1 <= d, d < 12) => [16] -> [d]
+compressBV x = drop ((((zext x : [32]) << (`d + 1)) + `q) / (2 * `q))
+
+// Decompress_d: round(q y / 2^d), as floor((q y + 2^(d-1)) / 2^d).
+decompressBV : {d} (1 <= d, d < 12) => [d] -> [16]
+decompressBV y = drop ((((zext y : [32]) * `q) + (1 << (`d - 1))) >> `d)
+
+/* -- The bit-vector forms are FIPS 203 --------------------------------------- */
+
+property encodeIsByteEncode4 F = encodeBV`{4} F == ByteEncode`{4} F
+property encodeIsByteEncode5 F = encodeBV`{5} F == ByteEncode`{5} F
+property encodeIsByteEncode10 F = encodeBV`{10} F == ByteEncode`{10} F
+property encodeIsByteEncode11 F = encodeBV`{11} F == ByteEncode`{11} F
+property decodeIsByteDecode4 B = decodeBV`{4} B == ByteDecode`{4} B
+property decodeIsByteDecode5 B = decodeBV`{5} B == ByteDecode`{5} B
+property decodeIsByteDecode10 B = decodeBV`{10} B == ByteDecode`{10} B
+property decodeIsByteDecode11 B = decodeBV`{11} B == ByteDecode`{11} B
+
+// The 12-bit encodings. ByteEncode12 is, by its definition, its bit-level
+// steps after toBitVec on each coefficient; z3 does not get through the
+// Z q form in one go, so the two halves are proved apart.
+byteEncode12Bits : [256][12] -> [32 * 12]Byte
+byteEncode12Bits F' = B where
+    as = [[ a >> j | j <- [0..11]] | a <- F' ]
+    b = join [ [ a ! 0 | a <- ajs] | ajs <- as]
+    B = BitsToBytes b
+
+property encode12IsBits F = encodeBV`{12} F == byteEncode12Bits F
+property encode12Factors F = ByteEncode12 F == byteEncode12Bits (map toBitVec12 F)
+// For a value below q, toBitVec gives it back.
+property toBitVec12Inverts (x : [12]) = x < `q ==> toBitVec12 (fromInteger (toInteger x)) == x
+
+toBitVec12 : Z q -> [12]
+toBitVec12 f = fromInteger (fromZ f)
+
+property decode12IsByteDecode12 B =
+    map (\x -> fromInteger (toInteger x)) (decodeBV`{12} B) == ByteDecode12 B
+
+// One coefficient at a time: Compress and Decompress act on each alone.
+compressAgrees : {d} (1 <= d, d < 12) => [16] -> Bit
+compressAgrees x = x < `q ==> compressBV`{d} x == Compress`{d} (toZq x)
+
+decompressAgrees : {d} (1 <= d, d < 12) => [d] -> Bit
+decompressAgrees y = toZq (decompressBV`{d} y) == Decompress`{d} y
+                     /\ decompressBV`{d} y < `q
+
+property canonInRange x = (x >$ -`q /\ x <$ `q) ==> (canon x < `q /\ toZq (canon x) == toZq' x)
+  where toZq' v = if v <$ 0 then negate (toZq (negate v)) else toZq v
