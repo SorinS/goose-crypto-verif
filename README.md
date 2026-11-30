@@ -37,11 +37,24 @@ Work in progress: SHA-256's software compression first.
   [its releases](https://github.com/GaloisInc/saw-script/releases), not in
   Homebrew).
 
+The proofs need a goose with the draft patch `verif-no_inline.patch`
+(in the goose patches collection, beside its PR description), which adds
+`--no-inline-fns`: every `inline fn` is compiled as a function of its own
+(marked noinline), so that a proof can use it as an override. It is tested
+(goose's suite, 705 fixtures with identical output, gslib's bignum suite
+with the flag on), not proved to preserve meaning.
+
 ```sh
-GOOSE=/path/to/goose scripts/bitcode.sh sha256
+git clone https://github.com/SorinS/goose.git goose-noinline
+cd goose-noinline && git am /path/to/verif-no_inline.patch
+# build it as goose's README says (CMake), into build/goose
+cd /path/to/gslib-verif
+GOOSE=/path/to/goose-noinline/build/goose GOOSE_FLAGS=--no-inline-fns scripts/bitcode.sh sha256
 cd proofs
 CRYPTOLPATH=../specs/cryptol-specs:../specs saw sha256.saw
 ```
+
+`build/NAME.goose-version` records the goose that made each bitcode file.
 
 ## Status
 
@@ -58,6 +71,13 @@ an override:
 
 Each proof also shows that the function cannot reach the runtime's
 failures (bounds, asserts) on the inputs it covers.
+
+The proofs are about the LLVM IR that clang -O0 makes of goose's C, not
+about the -O2 binary a release build ships: they trust clang's optimizer,
+and goose's C generation with the patch applied. The SHA-256 proofs take
+the rotation counts as 6, 11, 25, 2, 13 and 22, which both of gslib's ways
+of passing them (`sha256_rot()`, and `SHA256_ROT_MEM` when the counts are
+read from memory) supply.
 
 What is checked rather than proved:
 

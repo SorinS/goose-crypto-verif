@@ -15,9 +15,10 @@ m <- llvm_load_module "../build/chacha20.bc";
 let i8 = llvm_int 8;
 let i32 = llvm_int 32;
 
+// Inputs by pointer, assuming no more than goose's 1-byte alignment.
 let fresh_in name ty = do {
     x <- llvm_fresh_var name ty;
-    p <- llvm_alloc_readonly ty;
+    p <- llvm_alloc_readonly_aligned 1 ty;
     llvm_points_to p (llvm_term x);
     return (x, p);
 };
@@ -88,7 +89,7 @@ let dround_spec = do {
 // chacha20_block(key, counter, nonce): one keystream block, returned
 // through the struct pointer clang passes first (sret).
 let block_spec = do {
-    out_p <- llvm_alloc (llvm_alias "struct.a64_u8");
+    out_p <- llvm_alloc_aligned 1 (llvm_alias "struct.a64_u8");
     (key, key_p) <- fresh_in "key" (llvm_array 32 i8);
     counter <- llvm_fresh_var "counter" i32;
     (nonce, nonce_p) <- fresh_in "nonce" (llvm_array 12 i8);
@@ -101,7 +102,7 @@ let block_spec = do {
 let blocks4_spec = do {
     (s, s_p) <- fresh_in "s" (llvm_array 16 i32);
     counter <- llvm_fresh_var "counter" i32;
-    ks_p <- llvm_alloc (llvm_array 64 i32);
+    ks_p <- llvm_alloc_aligned 1 (llvm_array 64 i32);
     llvm_execute_func [s_p, llvm_term counter, ks_p];
     llvm_points_to ks_p (llvm_term {{ blocks4 s counter }});
 };
