@@ -12,7 +12,7 @@ moved from gslib to goose-crypto (gslib v0.9.5 → goose-crypto v0.9.6).
 ## Layout
 
 - `harness/`: Goose programs that export the goose-crypto functions under
-  proof (`export fn`), importing goose-crypto v0.9.6 as a package.
+  proof (`export fn`), importing goose-crypto v0.9.8 as a package.
 - `scripts/bitcode.sh`: harness → C (goose `--standalone`) → LLVM 20
   bitcode in `build/`.
 - `specs/`: every specification and model a proof depends on, kept in
