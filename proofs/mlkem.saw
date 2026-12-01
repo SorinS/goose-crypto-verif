@@ -1,4 +1,4 @@
-// gslib's ML-KEM encodings and compression (bignum.mlkem) against the
+// goose-crypto's ML-KEM encodings and compression (bignum.mlkem) against the
 // bit-vector forms in specs/MLKEMPoly.cry, which are proved equal to
 // FIPS 203's ByteEncode, ByteDecode, Compress and Decompress there. The
 // helpers (canon, compress, decompress, pack, unpack) are proved first,

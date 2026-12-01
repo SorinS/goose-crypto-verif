@@ -1,25 +1,26 @@
-# gslib-verif
+# goose-crypto-verif
 
-Formal verification of [gslib](https://github.com/SorinS/gslib)'s
+Formal verification of [goose-crypto](https://github.com/SorinS/goose-crypto)'s
 cryptography with [SAW](https://saw.galois.com) and
-[Cryptol](https://cryptol.net): the C that goose generates from gslib's
+[Cryptol](https://cryptol.net): the C that goose generates from goose-crypto's
 Goose source, compiled to LLVM bitcode, proved equal to Cryptol
 specifications of the standards.
 
-Work in progress: SHA-256's software compression first.
+Work in progress. The repository was gslib-verif until the cryptography
+moved from gslib to goose-crypto (gslib v0.9.5 → goose-crypto v0.9.6).
 
 ## Layout
 
-- `harness/`: Goose programs that export the gslib functions under proof
-  (`export fn`), importing gslib v0.9.5 as a package.
+- `harness/`: Goose programs that export the goose-crypto functions under
+  proof (`export fn`), importing goose-crypto v0.9.6 as a package.
 - `scripts/bitcode.sh`: harness → C (goose `--standalone`) → LLVM 20
   bitcode in `build/`.
 - `specs/`: every specification and model a proof depends on, kept in
   this repository rather than fetched from elsewhere.
   - `SHA256Compress.cry`: FIPS 180-4's compression. `SHA256Impl.cry`:
-    gslib's way of computing it, term for term.
+    goose-crypto's way of computing it, term for term.
   - `ChaCha20Words.cry`: RFC 8439's block function as words, and the
-    four-block layout of gslib's kernel.
+    four-block layout of goose-crypto's kernel.
   - `MLKEMPoly.cry`: FIPS 203's encodings and compression, and bit-vector
     forms of them, each proved equal to its FIPS function.
   - `cryptol-specs/`: the modules of Galois' cryptol-specs that these
@@ -40,7 +41,7 @@ Work in progress: SHA-256's software compression first.
 The proofs need goose with the draft patch `verif-no_inline.patch`, which
 adds `--no-inline-fns`: every `inline fn` is compiled as a function of its
 own (marked noinline), so that a proof can use it as an override. It is
-tested (goose's suite, 705 fixtures with identical output, gslib's bignum
+tested (goose's suite, 705 fixtures with identical output, goose-crypto's bignum
 suite with the flag on), not proved to preserve meaning. The patched
 compiler lives beside this repository in `goose-verif.git` (goose's
 `verif` branch, the patch in its `patches/`), as `bin/goose`, which
@@ -58,7 +59,7 @@ CRYPTOLPATH=../specs/cryptol-specs:../specs saw sha256.saw
 
 Proved, with the bitcode built by a goose that has the draft
 `--no-inline-fns` patch (`GOOSE_FLAGS=--no-inline-fns`), which keeps
-gslib's `inline fn`s as functions so that each is proved once and used as
+goose-crypto's `inline fn`s as functions so that each is proved once and used as
 an override:
 
 | | C functions | Against | Time |
@@ -73,7 +74,7 @@ failures (bounds, asserts) on the inputs it covers.
 The proofs are about the LLVM IR that clang -O0 makes of goose's C, not
 about the -O2 binary a release build ships: they trust clang's optimizer,
 and goose's C generation with the patch applied. The SHA-256 proofs take
-the rotation counts as 6, 11, 25, 2, 13 and 22, which both of gslib's ways
+the rotation counts as 6, 11, 25, 2, 13 and 22, which both of goose-crypto's ways
 of passing them (`sha256_rot()`, and `SHA256_ROT_MEM` when the counts are
 read from memory) supply.
 
@@ -89,9 +90,9 @@ What is checked rather than proved:
   coefficients mod q) follows by applying those lemmas pointwise; the step
   is not yet mechanized.
 
-Where gslib differs from FIPS 203 on purpose, the proofs say so:
+Where goose-crypto differs from FIPS 203 on purpose, the proofs say so:
 `mlkem_decode12` returns the 12-bit values unreduced (FIPS 203's
-ByteDecode_12 reduces them mod q; gslib checks the encapsulation key's
+ByteDecode_12 reduces them mod q; goose-crypto checks the encapsulation key's
 coefficients separately), so its spec is the unreduced values, and
 `decode12IsByteDecode12` proves that reducing them gives FIPS's.
 

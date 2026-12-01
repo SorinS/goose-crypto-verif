@@ -1,4 +1,4 @@
-// gslib's ChaCha20 (bignum.chacha20) against RFC 7539's ChaCha20 in
+// goose-crypto's ChaCha20 (bignum.chacha20) against RFC 7539's ChaCha20 in
 // cryptol-specs, one function at a time: the quarter round, then the
 // double round with the quarter round's proof standing in for its calls
 // (an override), then the block functions with the double round's.

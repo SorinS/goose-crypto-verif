@@ -2,9 +2,9 @@
 // dispatcher (bignum::sha256_blocks) falls back to when the CPU has no SHA
 // instructions, called directly so that no CPU check is in the way.
 import std;
-import gslib from "SorinS/gslib@v0.9.5";
-import gslib.crypto.bignum;
-import gslib.crypto.bignum.sha256;
+import crypto from "SorinS/goose-crypto@v0.9.6";
+import crypto.bignum;
+import crypto.bignum.sha256;
 
 // One block at a time, the rotation counts as constants.
 export "verif_sha256_blocks1" fn blocks1(st: u32[8]&, data: const u8[:]) {

@@ -1,4 +1,4 @@
-// gslib's SHA-256 software compression (bignum.sha256) against the
+// goose-crypto's SHA-256 software compression (bignum.sha256) against the
 // compression function of FIPS 180-4 (specs/SHA256Compress.cry), one
 // function at a time: each C function is proved against its piece of
 // specs/SHA256Impl.cry with the functions it calls replaced by their
@@ -7,7 +7,7 @@
 // to be FIPS 180-4's, from a round and a schedule step proved to be.
 //
 // Needs bitcode built with --no-inline-fns (the draft goose patch), which
-// keeps gslib's inline fns (the round, the schedule step, ...) functions:
+// keeps goose-crypto's inline fns (the round, the schedule step, ...) functions:
 //   GOOSE_FLAGS=--no-inline-fns scripts/bitcode.sh sha256
 
 import "../specs/SHA256Compress.cry";
@@ -208,7 +208,7 @@ llvm_verify m "blocks1_g" [blocks1] true (harness_spec 1) (w4_unint_z3 ["compres
 llvm_verify m "blocks1_g" [blocks2] true (harness_spec 2) (w4_unint_z3 ["compressImpl"]);
 
 // SHA256Impl's compression is FIPS 180-4's. A round's two new words and a
-// schedule step are proved equal to FIPS's (gslib groups the additions
+// schedule step are proved equal to FIPS's (goose-crypto groups the additions
 // differently, folds K[t] into W[t] first, and writes Ch and Maj in reduced
 // forms); then, with the compressions evaluated to their 64 rounds and
 // those three rewritten to FIPS's, both sides are the same composition of
@@ -232,4 +232,4 @@ let blocks_are_fips n = prove_print (do {
 }) {{ \H (blks : [n]Block) -> compressBlocksImpl H blks == compressBlocks H blks }};
 blocks_are_fips 1;
 blocks_are_fips 2;
-print "Proved: gslib's sha256_blocks1 computes FIPS 180-4's compression";
+print "Proved: goose-crypto's sha256_blocks1 computes FIPS 180-4's compression";

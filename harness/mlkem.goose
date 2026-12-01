@@ -1,9 +1,9 @@
 // ML-KEM's polynomial arithmetic and encodings (FIPS 203), exported for
-// SAW: gslib's scalar Goose, below the KEM's hashing and sampling.
+// SAW: goose-crypto's scalar Goose, below the KEM's hashing and sampling.
 import std;
-import gslib from "SorinS/gslib@v0.9.5";
-import gslib.crypto.bignum;
-import gslib.crypto.bignum.mlkem;
+import crypto from "SorinS/goose-crypto@v0.9.6";
+import crypto.bignum;
+import crypto.bignum.mlkem;
 
 export "verif_mlkem_encode12" fn encode12(out: u8[:], f: const i16[:]) {
     bignum::mlkem_encode12(out, f);
