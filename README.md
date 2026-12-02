@@ -7,7 +7,9 @@ Goose source, compiled to LLVM bitcode, proved equal to Cryptol
 specifications of the standards.
 
 Work in progress. The repository was gslib-verif until the cryptography
-moved from gslib to goose-crypto (gslib v0.9.5 → goose-crypto v0.9.6).
+moved from gslib to goose-crypto (gslib v0.9.5 → goose-crypto v0.9.6). So
+far it proves parts of ChaCha20, SHA-256 and ML-KEM, not whole
+algorithms: [Status](#status) lists what is proved and what is not.
 
 ## Layout
 
@@ -96,10 +98,36 @@ ByteDecode_12 reduces them mod q; goose-crypto checks the encapsulation key's
 coefficients separately), so its spec is the unreduced values, and
 `decode12IsByteDecode12` proves that reducing them gives FIPS's.
 
-Not covered yet: ML-KEM's NTT, inverse NTT and base multiplication
-(Montgomery and Barrett arithmetic against the spec's arithmetic mod q),
-the KEM above them, and the SIMD and CPU-instruction paths
-(`sha256_blocks4`, the C shim's kernels).
+### What the proofs do not cover
+
+The table above is everything proved: pieces of three algorithms, not
+whole ones. In particular:
+
+- **The C shim.** The proofs are about goose-crypto's Goose code. On
+  hardware that has them, goose-crypto runs C kernels instead: SHA-NI and
+  ARMv8 SHA for SHA-256, AVX2 and NEON for ChaCha20, AES-NI and ARMv8 AES,
+  PCLMULQDQ and PMULL for GHASH. Those are checked by test vectors,
+  Wycheproof and goose-crypto's tests that compare each kernel with the
+  Goose path (`hw_paths`), not proved. So are the SIMD paths in Goose
+  (`sha256_blocks4`).
+- **The rest of each proved algorithm.** ChaCha20: the keystream XOR over
+  a message and the counter; Poly1305, so not ChaCha20-Poly1305. SHA-256:
+  padding, the streaming hasher, and HMAC on top. ML-KEM: the NTT, inverse
+  NTT and base multiplication (in progress), and the KEM above them.
+- **Every other algorithm:** SHA-1, SHA-384/512, SHA-3 and SHAKE,
+  BLAKE2, HMAC, CMAC, Poly1305; AES, GCM, Camellia, AES Key Wrap and the
+  legacy ciphers; HKDF, PBKDF2, scrypt, Argon2, bcrypt; X25519, Ed25519,
+  X448, Ed448, the NIST and brainpool curves (ECDH, ECDSA), RSA, DSA,
+  ML-DSA, SLH-DSA, HPKE, NaCl; the bignum arithmetic under RSA and the
+  curves (Montgomery multiplication, exponentiation, inversion).
+- **Constant time.** The proofs are about values, not timing; goose-crypto's
+  `ct_audit` and the dudect runs from gslib's hardening work are the only
+  checks of that.
+- **asn1, x509, tls and ssh.** Parsing and protocols need other tools
+  (protocol models in `specs/`, fuzzing), not equivalence proofs.
+- **The shipped binary.** As above, the proofs are about clang -O0's IR
+  from goose with the draft `--no-inline-fns` patch, so they trust clang's
+  optimizer at -O2, and goose's C generation, unpatched.
 
 Proving a whole function in one piece does not finish (SHA-256's 64
 rounds, ChaCha20's 20, and SAW's own ChaCha20 example too): SAW 1.6 hands
