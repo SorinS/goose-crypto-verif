@@ -83,6 +83,7 @@ an override:
 | Keccak-f[1600] | `keccak_round`, `keccak_xor_f` with nothing absorbed (which is `keccak_f`), `keccak_f2` | `KeccakF.cry`'s lane form, proved equal to FIPS 202's Keccak-f round by round (`proofs/keccak.saw`) | 1 min |
 | SHA-3, SHAKE256 (Cryptol level) | goose-crypto's sponge on lanes (absorb a block with `keccak_xor_f`, pad, squeeze) at ML-KEM's lengths: SHA3-512 of 33 and 64 bytes, SHA3-256 of 800, 1184 and 1568, SHAKE256 to 32 bytes of 800, 1120 and 1600 | cryptol-specs' `hashBytes` and `xofBytes`, through a copy of its sponge (`proofs/sha3.saw`) | 10 min |
 | ML-KEM sampling, CBD | `mlkem_cbd` and `mlkem_cbd2` (eta = 2, 3), with `mlkem_prf_init`, `mlkem_cbd_eta2`, `mlkem_cbd_eta3`, `keccak_xor_f`, `keccak_f2` | FIPS 203's `SamplePolyCBD_eta(PRF_eta(s, b))`: the PRF on lanes is cryptol-specs' SHAKE256 through the Keccak-f lemma, the masked popcounts are the bit sums, and those in Z q are SamplePolyCBD (`proofs/mlkem_cbd.saw`) | 4 min |
+| ML-KEM sampling, SampleNTT pieces | `mlkem_rej16`'s candidates and keep test, `mlkem_xof_init`'s block (Cryptol level) | FIPS 203's d1, d2 (Algorithm 7 steps 6-7) and c < q; SHAKE128's padded block (`proofs/mlkem_rej.saw`) | 1 s |
 | ML-KEM | `mlkem_canon`, `_compress`, `_decompress` (d = 4, 5, 10, 11), `_pack`, `_unpack` (and d = 12), `mlkem_encode12`, `_decode12`, `_compress_poly`, `_decompress_poly` | `MLKEMPoly.cry`'s bit-vector forms, each proved equal to its FIPS 203 function | 4 min |
 | ML-KEM NTT | `mlkem_ntt`, `mlkem_ntt_inv`, the layer functions they call, `mlkem_fqmul`, `mlkem_mont`, `mlkem_barrett` | `MLKEMNTT.cry`'s i16 forms, proved to be FIPS 203's NTT (`NTT`) and R times its NTT^-1 (`NTTInv`) for coefficients in (−q, q), through a residue form and Z q, layer by layer (`proofs/mlkem_ntt.saw`) | 51 min |
 | ML-KEM base multiplication | `mlkem_basemul_acc` (k = 2, 3, 4), with `mlkem_fqmul`, `mlkem_mont`, `mlkem_barrett` | `MLKEMBaseMul.cry`'s i16 form, proved to be R^-1 times FIPS 203's sum of k `MultiplyNTTs` products, for a's coefficients in [0, 2^12) and b's below q/2, through residues and Z q, a coefficient pair at a time (`proofs/mlkem_basemul.saw`) | 11 min |
@@ -115,6 +116,13 @@ What is checked rather than proved:
   prime).
 - The NTT proofs hold for input coefficients in (−q, q), as goose-crypto's
   ML-KEM supplies them; that its callers do is not proved.
+- ML-KEM's SampleNTT is tested, not proved: `sampleK`, goose-crypto's loop
+  over a block's candidates (`mlkem_rej_block`), matches cryptol-specs'
+  SampleNTT on random seeds. The loop runs a data-dependent, unbounded
+  number of times, which SAW's symbolic execution does not follow, and the
+  C of `mlkem_rej16` and `mlkem_rej_block` (writes at positions that
+  depend on which candidates are kept) does not finish with z3, bitwuzla
+  or yices. What is proved is in `proofs/mlkem_rej.saw`.
 - The base multiplication proof holds for a's coefficients in [0, 2^12)
   and b's below q/2 in absolute value, as goose-crypto's ML-KEM calls it
   (sampled or decoded polynomials times NTT outputs); that its callers do

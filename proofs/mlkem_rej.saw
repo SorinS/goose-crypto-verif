@@ -1,0 +1,34 @@
+// ML-KEM's uniform sampling (FIPS 203 Algorithm 7, SampleNTT) a block at a
+// time, specs/MLKEMSample.cry:
+//
+//   1. mlkem_rej16's 16 candidates of three lanes are FIPS 203's d1, d2 of
+//      the lanes' 24 bytes (steps 6-7); its keep test, the sign of c - q,
+//      is c < q; mlkem_xof_init's lanes are SHAKE128's one padded block of
+//      rho || x || y.
+//
+// What is not proved:
+//   - the C of mlkem_rej16 and mlkem_rej_block against rej16 and rejBlock:
+//     16 writes to t[n] at positions that depend on which candidates were
+//     kept, against the same writes in Cryptol, do not finish with z3,
+//     bitwuzla or yices (500 s, even with n fixed at 0);
+//   - mlkem_sample_ntt's loop (permute, take a block's candidates, until
+//     256 are kept) runs an unbounded, data-dependent number of times,
+//     which SAW's symbolic execution does not follow (with a symbolic rho
+//     it does not finish).
+// The KEM's proof assumes mlkem_matrix's entries to be SampleNTT; Cryptol
+// tests sampleK, the loop over rejBlock, against SampleNTT on random seeds.
+
+enable_experimental;
+import "../specs/KeccakF.cry";
+import "../specs/MLKEMNTT.cry";
+import "../specs/MLKEMSample.cry";
+
+let step name tac goal = do { print (str_concat "-- " name); time (prove_print tac goal); };
+
+/* -- 1. The candidates, the keep test and the XOF's block ------------------ */
+
+cand <- step "candidates" bitwuzla {{ \w0 w1 w2 -> cands3 w0 w1 w2 == candFIPS (storeLanes [w0, w1, w2]) }};
+keep_q <- step "keep is c < q" z3 {{ \c -> keepIsBelowQ c }};
+xof_block <- step "xof_init block" z3 {{ \rho x y -> xofInitBlock rho x y }};
+
+print "Proved: the candidates, the keep test and the XOF's block are FIPS 203's and FIPS 202's";

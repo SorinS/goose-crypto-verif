@@ -16,6 +16,7 @@ module MLKEMSample where
 import KeccakF
 import MLKEMNTT (q, Rq, toZqS)
 import Primitive::Keyless::Hash::SHA3::Instantiations::SHAKE256 as SHAKE256
+import Primitive::Keyless::Hash::SHA3::Instantiations::SHAKE128 as SHAKE128
 
 type Byte = [8]
 
@@ -109,3 +110,80 @@ prfCopy s b = shake256F`{64 * eta} (s # [b]) == PRF`{eta} s b
 // The padded block mlkem_prf_init writes, as bytes.
 prfInitBlock : [32]Byte -> Byte -> Bit
 prfInitBlock s b = prfInit s b == loadLanes ((s # [b, 0x1f] # zero : [135][8]) # [0x80] # (zero : [64][8]))
+
+/* -- Uniform sampling: SampleNTT (FIPS 203 Algorithm 7) ---------------------- */
+
+// cryptol-specs' SampleNTT, copied (it is private there): the XOF's
+// infinite stream, its candidates filtered, the first 256 kept.
+SampleNTT : [34]Byte -> [256](Z q)
+SampleNTT B = map toZq (take`{256} (filter (SHAKE128::xofBytes B)))
+  where
+    filter : [inf]Byte -> [inf][12]
+    filter XOFSqueeze = a_hat_j
+      where
+        (C # ctx) = XOFSqueeze
+        [C0, C1, C2] = map zext`{12} C
+        d1 = C0 + 256 * (C1 % 16)
+        d2 = (C1 / 16) + 16 * C2
+        a_hat_j = if (d1 < `q) && (d2 < `q) then [d1, d2] # filter ctx
+                  else if d1 < `q then [d1] # filter ctx
+                  else if d2 < `q then [d2] # filter ctx
+                  else filter ctx
+    toZq : [12] -> Z q
+    toZq x = fromInteger (toInteger x)
+
+// FIPS 203's candidates d1, d2 of eight byte triples (Algorithm 7 steps
+// 6-7).
+candFIPS : [24]Byte -> [16][12]
+candFIPS C = join [ [C0 + 256 * (C1 % 16), (C1 / 16) + 16 * C2] where [C0, C1, C2] = map zext`{12} t
+                  | t <- split`{8} C ]
+
+// mlkem_rej16's 16 candidates of three lanes.
+cands3 : [64] -> [64] -> [64] -> [16][12]
+cands3 w0 w1 w2 = [ drop (d && 0x0000000000000fff) | d <- ds ]
+  where
+    ds = [w0, w0 >> 12, w0 >> 24, w0 >> 36, w0 >> 48, (w0 >> 60) || (w1 << 4),
+          w1 >> 8, w1 >> 20, w1 >> 32, w1 >> 44, (w1 >> 56) || (w2 << 8),
+          w2 >> 4, w2 >> 16, w2 >> 28, w2 >> 40, w2 >> 52]
+
+// mlkem_rej16(t, n, ...): each candidate written at t[n], n advanced past
+// it when it is below q, by the sign of c - q as the C finds it (keep is
+// c < q: keepIsBelowQ).
+type Tbuf = [272][16]
+rej16 : Tbuf -> [64] -> [16][12] -> (Tbuf, [64])
+rej16 t n cs = foldl step (t, n) cs
+  where
+    step (u, m) c = (update u m (zext c), m + sext (keep c))
+
+keep : [12] -> [16]
+keep c = ((zext c - 3329) >>$ 15) && 1
+
+property keepIsBelowQ (c : [12]) = keep c == (if c < `q then 1 else 0)
+
+// mlkem_rej_block(t, n, st): a squeezed SHAKE128 block's seven lane
+// triples, each while fewer than 256 are kept.
+rejBlock : Tbuf -> [64] -> Lanes -> (Tbuf, [64])
+rejBlock t n st = foldl step (t, n) [0 .. 6 : [8]]
+  where
+    step (u, m) g = if m < 256 then rej16 u m (cands3 (st @ (3 * g)) (st @ (3 * g + 1)) (st @ (3 * g + 2))) else (u, m)
+
+// mlkem_xof_init: rho || x || y as SHAKE128's one padded block (rate 168),
+// in the lanes.
+xofInit : [32]Byte -> Byte -> Byte -> Lanes
+xofInit rho x y = loadLanes`{4} rho # [(zext x : [64]) || ((zext y : [64]) << 8) || (0x000000000000001f << 16)]
+                  # (zero : [15][64]) # [0x8000000000000000] # (zero : [4][64])
+
+xofInitBlock : [32]Byte -> Byte -> Byte -> Bit
+xofInitBlock rho x y = xofInit rho x y == loadLanes ((rho # [x, y, 0x1f] # zero : [167][8]) # [0x80] # (zero : [32][8]))
+
+// mlkem_sample_ntt's loop, for k blocks: permute, take the block's
+// candidates, until 256 are kept. Not proved to be SampleNTT (the loop is
+// unbounded; proofs/mlkem_kem.saw assumes mlkem_matrix's result); tested.
+sampleK : {k} (fin k, k >= 1, 255 >= k) => [32]Byte -> Byte -> Byte -> ([256][16], [64])
+sampleK rho x y = (take`{256} t, n)
+  where
+    (t, n, _) = foldl step (zero, 0, xofInit rho x y) [1 .. k : [8]]
+    step (u, m, s) _ = if m < 256 then (u', m', s') else (u, m, s)
+      where
+        s' = keccakImpl s
+        (u', m') = rejBlock u m s'
