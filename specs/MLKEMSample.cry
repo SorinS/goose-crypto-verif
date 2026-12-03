@@ -1,0 +1,111 @@
+/*
+ * ML-KEM's sampling of small polynomials (FIPS 203 §4.2.2, Algorithm 8,
+ * SamplePolyCBD, from PRF = SHAKE256), as FIPS 203 defines it and as
+ * goose-crypto computes it: the PRF's one padded block written straight
+ * into the Keccak lanes (mlkem_prf_init), squeezed from the lanes, and the
+ * centered binomial sums taken a lane at a time with masks
+ * (mlkem_cbd_eta2, mlkem_cbd_eta3).
+ *
+ * BytesToBits, SamplePolyCBD and PRF are copied from cryptol-specs'
+ * Primitive/Asymmetric/KEM/ML_KEM/Specification.cry, which keeps them
+ * private (Copyright (c) 2013-2025 Galois Inc., BSD 3-Clause; see
+ * cryptol-specs' LICENSE).
+ */
+module MLKEMSample where
+
+import KeccakF
+import MLKEMNTT (q, Rq, toZqS)
+import Primitive::Keyless::Hash::SHA3::Instantiations::SHAKE256 as SHAKE256
+
+type Byte = [8]
+
+/* -- FIPS 203, from cryptol-specs ------------------------------------------ */
+
+BytesToBits : {ell} (fin ell) => [ell]Byte -> [ell * 8]Bit
+BytesToBits C = join [[ (Ci >> j) ! 0 | j <- [0 .. 7 : [3]]] | Ci <- C ]
+
+PRF : {eta} (2 <= eta, eta <= 3) => [32]Byte -> Byte -> [64 * eta]Byte
+PRF s b = SHAKE256::xofBytes`{8 * 64 * eta} (s # [b])
+
+SamplePolyCBD : {eta} (2 <= eta, eta <= 3) => [64 * eta]Byte -> Rq
+SamplePolyCBD B = [ x i - y i | i <- [0 .. 255 : [12]] ]
+  where
+    b' = map BitToZ (BytesToBits B)
+    BitToZ : Bit -> Z q
+    BitToZ bit = if bit then 1 else 0
+    x i = sum [ b' @ (2 * zext i * `eta + j) | j <- [0 .. eta - 1 : [12]] ]
+    y i = sum [ b' @ (2 * zext i * `eta + `eta + j) | j <- [0 .. eta - 1 : [12]] ]
+
+/* -- The PRF as goose-crypto runs it ---------------------------------------- */
+
+// mlkem_prf_init: s || b as SHAKE256's one padded block, in the lanes: s in
+// lanes 0-3, b and the domain bits 0x1f in lane 4, 0x80 as byte 135.
+prfInit : [32]Byte -> Byte -> Lanes
+prfInit s b = loadLanes`{4} s # [(zext b : [64]) || (0x000000000000001f << 8)] # (zero : [11][64]) # [0x8000000000000000] # (zero : [8][64])
+
+// The PRF's 64 eta bytes: one permutation's first 16 lanes for eta = 2; for
+// eta = 3, 17 lanes of it and 7 of the next.
+prfL : {eta} (2 <= eta, eta <= 3) => [32]Byte -> Byte -> [64 * eta]Byte
+prfL s b = take`{64 * eta} (storeLanes (take`{17} l1) # storeLanes (take`{7} l2))
+  where
+    l1 = keccakImpl (prfInit s b)
+    l2 = keccakImpl l1
+
+/* -- The centered binomial distribution ------------------------------------ */
+
+// Coefficient i of SamplePolyCBD as an i16: the eta bits from 2 i eta less
+// the eta after them, the bits of B least significant first.
+cbdBV : {eta} (2 <= eta, eta <= 3) => [64 * eta]Byte -> [256][16]
+cbdBV B = [ sumBits (take`{eta} (take`{2 * eta} (bitsAt i)))
+            - sumBits (drop`{eta} (take`{2 * eta} (bitsAt i)))
+          | i <- [0 .. 255 : [12]] ]
+  where
+    bits = BytesToBits B
+    bitsAt : [12] -> [64 * eta * 8]Bit
+    bitsAt i = bits << (2 * zext i * `eta : [16])
+    sumBits : {k} (fin k) => [k]Bit -> [16]
+    sumBits bs = foldl (+) 0 [ zext [x] | x <- bs ]
+
+// mlkem_cbd_eta2 on a block's first 16 lanes, transcribed: 16
+// coefficients a lane, each the difference of two 2-bit popcounts.
+cbdEta2 : [16][64] -> [256][16]
+cbdEta2 w = join [ [ drop ((d >> (4 * c)) && 3) - drop ((d >> (4 * c + 2)) && 3)
+                     | c <- [0 .. 15 : [64]] ]
+                   where d = (x && 0x5555555555555555) + ((x >> 1) && 0x5555555555555555)
+                 | x <- w ]
+
+// mlkem_cbd_eta3 on 24 lanes: each three lanes four 48-bit groups of eight
+// coefficients, three bits for x and three for y.
+cbdEta3 : [24][64] -> [256][16]
+cbdEta3 w = join [ join [ [ drop ((d >> (6 * c)) && 7) - drop ((d >> (6 * c + 3)) && 7)
+                            | c <- [0 .. 7 : [64]] ]
+                          where
+                            m = 0x0000249249249249
+                            d = (t && m) + ((t >> 1) && m) + ((t >> 2) && m)
+                        | t <- [w0, (w0 >> 48) || (w1 << 16), (w1 >> 32) || (w2 << 32), w2 >> 16] ]
+                   where [w0, w1, w2] = g
+                 | g <- split`{8} w ]
+
+/* -- What the proofs conclude ------------------------------------------------ */
+
+// mlkem_cbd(f, s, b, eta): SamplePolyCBD_eta(PRF_eta(s, b)), as i16s.
+cbdCorrect2 : [32]Byte -> Byte -> Bit
+cbdCorrect2 s b = map toZqS (cbdEta2 (take`{16} (keccakImpl (prfInit s b)))) == SamplePolyCBD`{2} (PRF`{2} s b)
+
+cbdCorrect3 : [32]Byte -> Byte -> Bit
+cbdCorrect3 s b = map toZqS (cbdEta3 (take`{17} l1 # take`{7} (keccakImpl l1))) == SamplePolyCBD`{3} (PRF`{3} s b)
+  where l1 = keccakImpl (prfInit s b)
+
+/* -- Lemma statements for proofs/mlkem_cbd.saw ------------------------------ */
+
+// The PRF on lanes is the FIPS 202 sponge copy, and that copy is
+// cryptol-specs' SHAKE256.
+prfLanes : {eta} (2 <= eta, eta <= 3) => [32]Byte -> Byte -> Bit
+prfLanes s b = prfL`{eta} s b == shake256F`{64 * eta} (s # [b])
+
+prfCopy : {eta} (2 <= eta, eta <= 3) => [32]Byte -> Byte -> Bit
+prfCopy s b = shake256F`{64 * eta} (s # [b]) == PRF`{eta} s b
+
+// The padded block mlkem_prf_init writes, as bytes.
+prfInitBlock : [32]Byte -> Byte -> Bit
+prfInitBlock s b = prfInit s b == loadLanes ((s # [b, 0x1f] # zero : [135][8]) # [0x80] # (zero : [64][8]))

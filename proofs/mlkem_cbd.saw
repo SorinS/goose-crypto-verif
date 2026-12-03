@@ -1,0 +1,183 @@
+// ML-KEM's small polynomials (FIPS 203 Algorithm 8, SamplePolyCBD_eta of
+// PRF_eta(s, b)) as goose-crypto samples them, eta = 2 and 3,
+// specs/MLKEMSample.cry:
+//
+//   1. the PRF on lanes (mlkem_prf_init's padded block, one or two
+//      permutations, the lanes as bytes) is the FIPS 202 sponge copy,
+//      through keccak_fips, and that copy is cryptol-specs' SHAKE256;
+//   2. mlkem_cbd_eta2 and _eta3's masked popcounts on lanes are the bit
+//      sums of the bytes (cbdBV), and those, in Z q, are SamplePolyCBD;
+//   3. together: mlkem_cbd's coefficients are SamplePolyCBD_eta(PRF_eta);
+//   4. the C: mlkem_prf_init, mlkem_cbd_eta2, mlkem_cbd_eta3, and
+//      mlkem_cbd (inlined into the harness's cbd) with them as overrides.
+
+include "keccak.saw";
+import "../specs/MLKEMNTT.cry";
+import "../specs/MLKEMSample.cry";
+
+back <- step "back" z3 {{ \y -> flatten (toState (toLanes (unflatten y))) == y }};
+
+/* -- 1. The PRF ------------------------------------------------------------ */
+
+init_block <- step "prf_init block" z3 {{ \s b -> prfInitBlock s b }};
+let prf_lanes eta = step (str_concat "prf lanes, eta " (show eta)) (do {
+    s <- goal_intro "s";
+    b <- goal_intro "b";
+    let l1 = {{ keccakImpl (prfInit s b) }};
+    goal_insert_and_specialize init_block [s, b];
+    goal_insert_and_specialize keccak_fips [{{ prfInit s b }}];
+    goal_insert_and_specialize back [{{ Keccak_f (flatten (toState (prfInit s b))) }}];
+    goal_insert_and_specialize keccak_fips [l1];
+    goal_insert_and_specialize back [{{ Keccak_f (flatten (toState l1)) }}];
+    w4_unint_yices ["keccakImpl", "Keccak_f"];
+  }) {{ \s b -> prfLanes`{eta} s b }};
+pl2 <- prf_lanes 2;
+pl3 <- prf_lanes 3;
+pc2 <- step "prf copy, eta 2" bitwuzla {{ \s b -> prfCopy`{2} s b }};
+pc3 <- step "prf copy, eta 3" bitwuzla {{ \s b -> prfCopy`{3} s b }};
+
+/* -- 2. The binomial sums -------------------------------------------------- */
+
+lanes2 <- step "cbd eta 2, lanes" bitwuzla {{ \w -> cbdEta2 w == cbdBV`{2} (storeLanes w) }};
+lanes3 <- step "cbd eta 3, lanes" bitwuzla {{ \w -> cbdEta3 w == cbdBV`{3} (storeLanes w) }};
+zq2 <- step "cbd eta 2, Z q" (w4_unint_yices []) {{ \B -> map toZqS (cbdBV`{2} B) == SamplePolyCBD`{2} B }};
+zq3 <- step "cbd eta 3, Z q" (w4_unint_yices []) {{ \B -> map toZqS (cbdBV`{3} B) == SamplePolyCBD`{3} B }};
+
+/* -- 3. Together ----------------------------------------------------------- */
+
+cbd2_ok <- step "cbdCorrect2" (do {
+    unfolding ["cbdCorrect2"];
+    s <- goal_intro "s";
+    b <- goal_intro "b";
+    let w = {{ take`{16} (keccakImpl (prfInit s b)) }};
+    goal_insert_and_specialize lanes2 [w];
+    goal_insert_and_specialize pl2 [s, b];
+    goal_insert_and_specialize pc2 [s, b];
+    goal_insert_and_specialize zq2 [{{ storeLanes w }}];
+    w4_unint_z3 ["keccakImpl", "cbdEta2", "cbdBV", "SamplePolyCBD", "PRF", "shake256F", "toZqS"];
+  }) {{ \s b -> cbdCorrect2 s b }};
+cbd3_ok <- step "cbdCorrect3" (do {
+    unfolding ["cbdCorrect3"];
+    s <- goal_intro "s";
+    b <- goal_intro "b";
+    let l1 = {{ keccakImpl (prfInit s b) }};
+    let w = {{ take`{17} l1 # take`{7} (keccakImpl l1) }};
+    goal_insert_and_specialize lanes3 [w];
+    goal_insert_and_specialize pl3 [s, b];
+    goal_insert_and_specialize pc3 [s, b];
+    goal_insert_and_specialize zq3 [{{ storeLanes w }}];
+    w4_unint_z3 ["keccakImpl", "cbdEta3", "cbdBV", "SamplePolyCBD", "PRF", "shake256F", "toZqS"];
+  }) {{ \s b -> cbdCorrect3 s b }};
+print "Proved: the PRF and the binomial sums are FIPS 203's SamplePolyCBD(PRF)";
+
+/* -- 4. The C -------------------------------------------------------------- */
+
+m <- llvm_load_module "../build/kem.bc";
+let i8 = llvm_int 8;
+let i64 = llvm_int 64;
+let lanes_of = {{ \(x0 : [64]) x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 -> [x0, x1, x2, x3, x4, x5, x6, x7, x8, x9, x10, x11, x12, x13, x14, x15, x16, x17, x18, x19, x20, x21, x22, x23, x24] }};
+let lane_ix = eval_list {{ [0 .. 24] : [25][8] }};
+let round_spec = do {
+    ps <- for lane_ix (\_ -> llvm_alloc_aligned 1 i64);
+    xs <- for lane_ix (\_ -> llvm_fresh_var "lane" i64);
+    for lane_ix (\k -> llvm_points_to (nth ps (eval_int k)) (llvm_term (nth xs (eval_int k))));
+    let l = term_apply lanes_of xs;
+    rc <- llvm_fresh_var "rc" i64;
+    llvm_execute_func (concat ps [llvm_term rc]);
+    for lane_ix (\k -> llvm_points_to (nth ps (eval_int k)) (llvm_term {{ roundImpl l rc @ k }}));
+    return ();
+};
+let rc_ptr = llvm_elem (llvm_elem (llvm_global "gs_globals_main") 10) 0;
+let xor_f0_spec = do {
+    llvm_alloc_global "gs_globals_main";
+    llvm_points_to rc_ptr (llvm_term {{ KECCAK_RC }});
+    a <- llvm_alloc_aligned 1 (llvm_alias "struct.a25_u64");
+    l <- llvm_fresh_var "l" (llvm_array 25 i64);
+    llvm_points_to a (llvm_struct_value [llvm_term l]);
+    nothing <- llvm_fresh_pointer i8;
+    llvm_execute_func [a, nothing, llvm_term {{ 0 : [64] }}, llvm_term {{ 0 : [64] }}, llvm_term {{ 0 : [64] }}];
+    llvm_points_to a (llvm_struct_value [llvm_term {{ keccakImpl l }}]);
+    llvm_points_to rc_ptr (llvm_term {{ KECCAK_RC }});
+};
+let i16 = llvm_int 16;
+// The coefficients cbdCorrect2 and cbdCorrect3 take to FIPS 203.
+let cbd_post2 = {{ \s b -> cbdEta2 (take`{16} (keccakImpl (prfInit s b))) }};
+let cbd_post3 = {{ \s b -> cbdEta3 (take`{17} (keccakImpl (prfInit s b)) # take`{7} (keccakImpl (keccakImpl (prfInit s b)))) }};
+let prf_init_spec = do {
+    st <- llvm_alloc_aligned 1 (llvm_alias "struct.a25_u64");
+    junk <- llvm_fresh_var "junk" (llvm_array 25 i64);
+    llvm_points_to st (llvm_struct_value [llvm_term junk]);
+    s <- llvm_fresh_var "s" (llvm_array 32 i8);
+    ps <- llvm_alloc_readonly_aligned 1 (llvm_array 32 i8);
+    llvm_points_to ps (llvm_term s);
+    b <- llvm_fresh_var "b" i8;
+    llvm_execute_func [st, ps, llvm_term {{ 32 : [64] }}, llvm_term b];
+    llvm_points_to st (llvm_struct_value [llvm_term {{ prfInit s b }}]);
+};
+let eta2_spec = do {
+    f <- llvm_alloc_aligned 1 (llvm_array 256 i16);
+    w <- llvm_alloc_readonly_aligned 1 (llvm_alias "struct.a25_u64");
+    l <- llvm_fresh_var "l" (llvm_array 25 i64);
+    llvm_points_to w (llvm_struct_value [llvm_term l]);
+    llvm_execute_func [f, llvm_term {{ 256 : [64] }}, w];
+    llvm_points_to f (llvm_term {{ cbdEta2 (take`{16} l) }});
+};
+let eta3_spec = do {
+    f <- llvm_alloc_aligned 1 (llvm_array 256 i16);
+    w <- llvm_alloc_readonly_aligned 1 (llvm_alias "struct.a24_u64");
+    l <- llvm_fresh_var "l" (llvm_array 24 i64);
+    llvm_points_to w (llvm_struct_value [llvm_term l]);
+    llvm_execute_func [f, llvm_term {{ 256 : [64] }}, w];
+    llvm_points_to f (llvm_term {{ cbdEta3 l }});
+};
+// mlkem_cbd(f, s, b, eta), inlined into the harness's cbd.
+let cbd_spec eta post = do {
+    llvm_alloc_global "gs_globals_main";
+    llvm_points_to rc_ptr (llvm_term {{ KECCAK_RC }});
+    f <- llvm_alloc_aligned 1 (llvm_array 256 i16);
+    s <- llvm_fresh_var "s" (llvm_array 32 i8);
+    ps <- llvm_alloc_readonly_aligned 1 (llvm_array 32 i8);
+    llvm_points_to ps (llvm_term s);
+    b <- llvm_fresh_var "b" i8;
+    llvm_execute_func [f, llvm_term {{ 256 : [64] }}, ps, llvm_term {{ 32 : [64] }}, llvm_term b, llvm_term {{ `eta : [64] }}];
+    llvm_points_to f (llvm_term {{ post s b }});
+    llvm_points_to rc_ptr (llvm_term {{ KECCAK_RC }});
+};
+round_ov <- llvm_verify m "bignum_keccak_round_g6" [] true round_spec (w4_unint_z3 []);
+xf0 <- llvm_verify m "bignum_keccak_xor_f_g6_11" [round_ov] true xor_f0_spec (w4_unint_z3 ["roundImpl"]);
+print "-- prf_init";
+prf_ov <- time (llvm_verify m "bignum_mlkem_prf_init_g6" [] true prf_init_spec (w4_unint_z3 []));
+print "-- cbd_eta2";
+e2_ov <- time (llvm_verify m "bignum_mlkem_cbd_eta2_g6_34" [] true eta2_spec (w4_unint_z3 []));
+print "-- cbd_eta3";
+e3_ov <- time (llvm_verify m "bignum_mlkem_cbd_eta3_g6_35" [] true eta3_spec (w4_unint_z3 []));
+print "-- cbd, eta 2";
+time (llvm_verify m "cbd_g" [xf0, prf_ov, e2_ov, e3_ov] true (cbd_spec 2 cbd_post2) (w4_unint_z3 ["keccakImpl", "prfInit", "cbdEta2", "cbdEta3"]));
+print "-- cbd, eta 3";
+time (llvm_verify m "cbd_g" [xf0, prf_ov, e2_ov, e3_ov] true (cbd_spec 3 cbd_post3) (w4_unint_z3 ["keccakImpl", "prfInit", "cbdEta2", "cbdEta3"]));
+// mlkem_cbd2(f, g, s, b0, b1, eta), inlined into the harness's cbd2: the
+// two PRF streams through keccak_f2.
+let cbd2_spec eta post = do {
+    llvm_alloc_global "gs_globals_main";
+    llvm_points_to rc_ptr (llvm_term {{ KECCAK_RC }});
+    f <- llvm_alloc_aligned 1 (llvm_array 256 i16);
+    g <- llvm_alloc_aligned 1 (llvm_array 256 i16);
+    s <- llvm_fresh_var "s" (llvm_array 32 i8);
+    ps <- llvm_alloc_readonly_aligned 1 (llvm_array 32 i8);
+    llvm_points_to ps (llvm_term s);
+    b0 <- llvm_fresh_var "b0" i8;
+    b1 <- llvm_fresh_var "b1" i8;
+    llvm_execute_func [f, llvm_term {{ 256 : [64] }}, g, llvm_term {{ 256 : [64] }}, ps, llvm_term {{ 32 : [64] }},
+                       llvm_term b0, llvm_term b1, llvm_term {{ `eta : [64] }}];
+    llvm_points_to f (llvm_term {{ post s b0 }});
+    llvm_points_to g (llvm_term {{ post s b1 }});
+    llvm_points_to rc_ptr (llvm_term {{ KECCAK_RC }});
+};
+print "-- keccak_f2";
+f2_ov <- time (llvm_verify m "bignum_keccak_f2_g6" [round_ov] true f2_spec (w4_unint_z3 ["roundImpl"]));
+print "-- cbd2, eta 2";
+time (llvm_verify m "cbd2_g" [f2_ov, prf_ov, e2_ov, e3_ov] true (cbd2_spec 2 cbd_post2) (w4_unint_z3 ["keccakImpl", "prfInit", "cbdEta2", "cbdEta3"]));
+print "-- cbd2, eta 3";
+time (llvm_verify m "cbd2_g" [f2_ov, prf_ov, e2_ov, e3_ov] true (cbd2_spec 3 cbd_post3) (w4_unint_z3 ["keccakImpl", "prfInit", "cbdEta2", "cbdEta3"]));
+print "Proved: mlkem_cbd and mlkem_cbd2 compute cbdEta2 and cbdEta3 of the PRF's lanes";
+
