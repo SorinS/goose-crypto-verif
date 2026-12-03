@@ -1,0 +1,380 @@
+// goose-crypto's ML-KEM multiplication in the NTT domain
+// (bignum.mlkem_basemul_acc) against FIPS 203's MultiplyNTTs, summed over
+// k = 2, 3 and 4 polynomials as ML-KEM's matrix and inner products use it.
+// specs/MLKEMBaseMul.cry has the forms and says why the steps are as small
+// as they are:
+//
+//   1. fqmul in Z q: for |x| < 2^12 and |y| < q, fqmul x y is x y R^-1, in
+//      (-q, q). The signed product is split by sign by rewriting, and every
+//      bit-vector to integer step is one operation, joined with the
+//      operations uninterpreted;
+//   2. i16 sums and Barrett, likewise;
+//   3. on residues (integers in [0, q), equal only when the same integer,
+//      which Z q's values are not to an uninterpreted function): one pair
+//      of coefficients summed over the k polynomials, then the whole call;
+//   4. the residue form against FIPS 203's sum of products, a pair at a
+//      time (rewriting into named Z q operations, then the algebra per
+//      twiddle), assembled a coefficient at a time;
+//   5. the C (mlkem_basemul_acc, inlined into the harness's basemul_acc,
+//      and the functions it calls) against the i16 form.
+
+enable_experimental;
+import "../specs/MLKEMNTT.cry";
+import "../specs/MLKEMBaseMul.cry";
+
+
+let step name tac goal = do { print (str_concat "-- " name); time (prove_print tac goal); };
+let ints = ["zi", "imul", "zmul", "zR", "zRinv", "si16", "ui16", "si32", "ui32", "ui13", "ui25", "ui26", "ui29", "ui30"];
+
+/* -- 1. fqmul in Z q: the signed product ----------------------------------- */
+
+sext_r <- step "sext_r" bitwuzla {{ \(x : [16]) -> (sext x : [32]) == (if x <$ 0 then negate (zext (abs16 x)) else zext (abs16 x)) }};
+ite_l <- step "ite_l" bitwuzla {{ \c (u : [32]) v w -> (if c then u else v) * w == (if c then u * w else v * w) }};
+ite_r <- step "ite_r" bitwuzla {{ \c (u : [32]) v w -> w * (if c then u else v) == (if c then w * u else w * v) }};
+neg_l <- step "neg_l" bitwuzla {{ \(u : [32]) v -> negate u * v == negate (u * v) }};
+neg_r <- step "neg_r" bitwuzla {{ \(u : [32]) v -> u * negate v == negate (u * v) }};
+neg2 <- step "neg2" bitwuzla {{ \(u : [32]) -> negate (negate u) == u }};
+sp_bv <- step "sp_bv" (do {
+    unfolding ["prodS", "prodU", "neg32"];
+    simplify (addsimps [sext_r] empty_ss);
+    simplify (addsimps [ite_l, ite_r] empty_ss);
+    simplify (addsimps [neg_l, neg_r, neg2] empty_ss);
+    w4_unint_bitwuzla ["abs16"];
+  }) {{ \x y -> prodS x y == (if (x <$ 0) != (y <$ 0) then neg32 (prodU (abs16 x) (abs16 y)) else prodU (abs16 x) (abs16 y)) }};
+
+abs_int <- step "abs_int" z3 {{ \x -> inr x 4096 ==>
+    (si16 x == (if x <$ 0 then negate (ui16 (abs16 x)) else ui16 (abs16 x)) /\ abs16 x < 4096) }};
+prod_int <- step "prod_int" z3 {{ \a b -> ui32 (prodU a b) == ui16 a * ui16 b }};
+prod_small <- step "prod_small" bitwuzla {{ \a b -> (a < 4096 /\ b < 4096) ==> prodU a b < 16777216 }};
+pos_int <- step "pos_int" z3 {{ \w -> w < 16777216 ==> si32 w == ui32 w }};
+neg_sum <- step "neg_sum" bitwuzla {{ \w -> w < 16777216 ==> (add26 (offP (neg32 w)) (low25 w) == 16777216 /\ inP (neg32 w)) }};
+off_int <- step "off_int" z3 {{ \p -> inP p ==> si32 p == ui25 (offP p) - 16777216 }};
+add26_int <- step "add26_int" z3 {{ \u v -> ui26 (add26 u v) == ui25 u + ui25 v }};
+low25_int <- step "low25_int" z3 {{ \w -> w < 16777216 ==> ui25 (low25 w) == ui32 w }};
+c26 <- step "c26" z3 {{ ui26 16777216 == 16777216 }};
+neg_int <- step "neg_int" (do {
+    w <- goal_intro "w";
+    goal_insert_and_specialize neg_sum [w];
+    goal_insert_and_specialize off_int [{{ neg32 w }}];
+    goal_insert_and_specialize add26_int [{{ offP (neg32 w) }}, {{ low25 w }}];
+    goal_insert_and_specialize low25_int [w];
+    goal_insert c26;
+    unint_z3 (concat ints ["neg32", "offP", "low25", "add26", "inP"]);
+  }) {{ \w -> w < 16777216 ==> si32 (neg32 w) == negate (ui32 w) }};
+pos_in <- step "pos_in" bitwuzla {{ \w -> w < 16777216 ==> inP w }};
+
+sp_int <- step "sp_int" (do {
+    x <- goal_intro "x";
+    y <- goal_intro "y";
+    let w = {{ prodU (abs16 x) (abs16 y) }};
+    goal_insert_and_specialize sp_bv [x, y];
+    goal_insert_and_specialize abs_int [x];
+    goal_insert_and_specialize abs_int [y];
+    goal_insert_and_specialize prod_int [{{ abs16 x }}, {{ abs16 y }}];
+    goal_insert_and_specialize prod_small [{{ abs16 x }}, {{ abs16 y }}];
+    goal_insert_and_specialize pos_int [w];
+    goal_insert_and_specialize neg_int [w];
+    goal_insert_and_specialize pos_in [w];
+    goal_insert_and_specialize neg_sum [w];
+    unfolding ["imul"];
+    unint_z3 (concat ints ["prodS", "abs16", "prodU", "neg32", "inP"]);
+  }) {{ \x y -> (inr x 4096 /\ inr y 3329) ==> (si32 (prodS x y) == imul (si16 x) (si16 y) /\ inP (prodS x y)) }};
+
+/* -- 1. Montgomery reduction ----------------------------------------------- */
+
+mont_bound <- step "mont_bound" bitwuzla {{ \p -> inP p ==> inr (montBV p) 3329 }};
+mont_u <- step "mont_u" bitwuzla {{ \p -> inP p ==> add30 (m65536 (offR (montBV p))) (m3329 (offT (montT p))) == addK (offP p) }};
+r_int <- step "r_int" z3 {{ \r -> inr r 3329 ==> ui13 (offR r) == si16 r + 3329 }};
+t_int <- step "t_int" z3 {{ \t -> ui16 (offT t) == si16 t + 32768 }};
+u1_int <- step "u1_int" z3 {{ \r -> ui29 (m65536 r) == ui13 r * 65536 }};
+u2_int <- step "u2_int" z3 {{ \t -> ui29 (m3329 t) == ui16 t * 3329 }};
+add30_int <- step "add30_int" z3 {{ \u v -> ui30 (add30 u v) == ui29 u + ui29 v }};
+addK_int <- step "addK_int" z3 {{ \w -> ui30 (addK w) == ui25 w + 310476800 }};
+mont_int <- step "mont_int" (do {
+    p <- goal_intro "p";
+    let r = {{ montBV p }};
+    let t = {{ montT p }};
+    goal_insert_and_specialize mont_bound [p];
+    goal_insert_and_specialize mont_u [p];
+    goal_insert_and_specialize r_int [r];
+    goal_insert_and_specialize t_int [t];
+    goal_insert_and_specialize off_int [p];
+    goal_insert_and_specialize u1_int [{{ offR r }}];
+    goal_insert_and_specialize u2_int [{{ offT t }}];
+    goal_insert_and_specialize add30_int [{{ m65536 (offR r) }}, {{ m3329 (offT t) }}];
+    goal_insert_and_specialize addK_int [{{ offP p }}];
+    unint_z3 (concat ints ["montBV", "montT", "offR", "offT", "m65536", "m3329", "add30", "addK", "offP", "inP"]);
+  }) {{ \p -> inP p ==> (si16 (montBV p) * 65536 + si16 (montT p) * 3329 == si32 p /\ inr (montBV p) 3329) }};
+
+/* -- 1. fqmul into Z q ----------------------------------------------------- */
+
+zq_mul <- step "zq_mul" z3 {{ \a b -> zmul (zi a) (zi b) == zi (imul a b) }};
+zq_mont <- step "zq_mont" z3 {{ \r t p -> r * 65536 + t * 3329 == p ==> zR (zi r) == zi p }};
+zq_r <- step "zq_r" z3 {{ \m z -> zR m == z ==> m == zRinv z }};
+fq_def <- step "fq_def" z3 {{ \x y -> fqmulBV x y == montBV (prodS x y) }};
+
+fq_z <- step "fq_z" (do {
+    x <- goal_intro "x";
+    y <- goal_intro "y";
+    let p = {{ prodS x y }};
+    let r = {{ montBV p }};
+    goal_insert_and_specialize sp_int [x, y];
+    goal_insert_and_specialize mont_int [p];
+    goal_insert_and_specialize fq_def [x, y];
+    goal_insert_and_specialize zq_mul [{{ si16 x }}, {{ si16 y }}];
+    goal_insert_and_specialize zq_mont [{{ si16 r }}, {{ si16 (montT p) }}, {{ si32 p }}];
+    goal_insert_and_specialize zq_r [{{ zi (si16 r) }}, {{ zmul (zi (si16 x)) (zi (si16 y)) }}];
+    unint_z3 (concat ints ["fqmulBV", "montBV", "montT", "prodS", "inP"]);
+  }) {{ \x y -> (inr x 4096 /\ inr y 3329) ==> (zi (si16 (fqmulBV x y)) == zRinv (zmul (zi (si16 x)) (zi (si16 y))) /\ inr (fqmulBV x y) 3329) }};
+
+/* -- 2. sums and Barrett, in integers -------------------------------------- */
+
+add_u <- step "add_u" bitwuzla {{ \u v -> (inr u 19972 /\ inr v 6658) ==> add17 (offT u) (offT v) == addH (offT (u + v)) }};
+add17_int <- step "add17_int" z3 {{ \x y -> ui17 (add17 x y) == ui16 x + ui16 y }};
+addH_int <- step "addH_int" z3 {{ \w -> ui17 (addH w) == ui16 w + 32768 }};
+add_int <- step "add_int" (do {
+    u <- goal_intro "u";
+    v <- goal_intro "v";
+    goal_insert_and_specialize add_u [u, v];
+    goal_insert_and_specialize add17_int [{{ offT u }}, {{ offT v }}];
+    goal_insert_and_specialize addH_int [{{ offT (u + v) }}];
+    for [u, v, {{ u + v }}] (\w -> goal_insert_and_specialize t_int [w]);
+    unint_z3 (concat ints ["ui17", "add17", "addH", "offT"]);
+  }) {{ \u v -> (inr u 19972 /\ inr v 6658) ==> si16 (u + v) == si16 u + si16 v }};
+let bnd b = step (str_concat "bnd " (show b)) bitwuzla {{ \u v -> (inr u `b /\ inr v 6658) ==> inr (u + v) (`b + 6657) }};
+bnds <- for [1, 6658, 13315, 19972] bnd;
+bnd_t <- step "bnd_t" bitwuzla {{ \u v -> (inr u 3329 /\ inr v 3329) ==> inr (u + v) 6658 }};
+br_z <- step "br_z" z3 {{ \a -> zs (barrettBV a) == zs a }};
+br_b <- step "br_b" bitwuzla {{ \a -> inr (barrettBV a) 1665 }};
+
+/* -- 3. on residues -------------------------------------------------------- */
+
+// From Z q to residues, and from residues back (rewrite rules below).
+zq_res <- step "zq_res" z3 {{ \a b -> zi a == zi b ==> a % 3329 == b % 3329 }};
+fqI_mod <- step "fqI_mod" z3 {{ \u v -> fqI u v % 3329 == fqI u v }};
+fqI_zq <- step "fqI_zq" z3 {{ \u v -> zi (fqI u v) == zi u * zi v * 169 }};
+cz_zq <- step "cz_zq" z3 {{ \x -> zi (cz x) == zi (si16 x) }};
+fqI_cz <- step "fqI_cz" (do { simplify (addsimps [fqI_zq, cz_zq] empty_ss); unint_z3 ["zi", "si16", "fqI", "cz"]; })
+    {{ \x y -> zi (fqI (cz x) (cz y)) == zi (si16 x) * zi (si16 y) * 169 }};
+
+fq_zq <- step "fq_zq" (do {
+    x <- goal_intro "x";
+    y <- goal_intro "y";
+    goal_insert_and_specialize fq_z [x, y];
+    unint_z3 ["zi", "si16", "fqmulBV"];
+  }) {{ \x y -> (inr x 4096 /\ inr y 3329) ==> (zi (si16 (fqmulBV x y)) == zi (si16 x) * zi (si16 y) * 169 /\ inr (fqmulBV x y) 3329) }};
+fq_res <- step "fq_res" (do {
+    x <- goal_intro "x";
+    y <- goal_intro "y";
+    let r = {{ fqmulBV x y }};
+    goal_insert_and_specialize fq_zq [x, y];
+    goal_insert_and_specialize fqI_cz [x, y];
+    goal_insert_and_specialize zq_res [{{ si16 r }}, {{ fqI (cz x) (cz y) }}];
+    goal_insert_and_specialize fqI_mod [{{ cz x }}, {{ cz y }}];
+    unint_z3 ["zi", "si16", "fqmulBV", "fqI"];
+  }) {{ \x y -> (inr x 4096 /\ inr y 3329) ==> (cz (fqmulBV x y) == fqI (cz x) (cz y) /\ inr (fqmulBV x y) 3329) }};
+add_res <- step "add_res" (do {
+    u <- goal_intro "u";
+    v <- goal_intro "v";
+    goal_insert_and_specialize add_int [u, v];
+    unint_z3 ["si16"];
+  }) {{ \u v -> (inr u 19972 /\ inr v 6658) ==> cz (u + v) == addI (cz u) (cz v) }};
+br_res <- step "br_res" (do {
+    a <- goal_intro "a";
+    goal_insert_and_specialize br_z [a];
+    goal_insert_and_specialize zq_res [{{ si16 (barrettBV a) }}, {{ si16 a }}];
+    goal_insert_and_specialize br_b [a];
+    unint_z3 ["zi", "si16", "barrettBV"];
+  }) {{ \a -> cz (barrettBV a) == cz a /\ inr (barrettBV a) 1665 }};
+zero <- step "zero" z3 {{ cz 0 == 0 }};
+
+/* -- 3. one pair ----------------------------------------------------------- */
+
+let unint_pair = concat ints ["fqmulBV", "barrettBV", "cz", "fqI", "addI"];
+let pair_lemma k = step (str_concat "pair k=" (show k)) (do {
+    a <- goal_intro "a";
+    b <- goal_intro "b";
+    g <- goal_intro "g";
+    goal_insert zero;
+    for (eval_list {{ [0 .. k - 1] : [k][8] }}) (\j -> do {
+        let x = {{ a @ j }};
+        let y = {{ b @ j }};
+        let e1 = {{ fqmulBV (x @ 1) (y @ 1) }};
+        let e2 = {{ fqmulBV e1 g }};
+        let e3 = {{ fqmulBV (x @ 0) (y @ 0) }};
+        let e4 = {{ fqmulBV (x @ 0) (y @ 1) }};
+        let e5 = {{ fqmulBV (x @ 1) (y @ 0) }};
+        goal_insert_and_specialize fq_res [{{ x @ 1 }}, {{ y @ 1 }}];
+        goal_insert_and_specialize fq_res [e1, g];
+        goal_insert_and_specialize fq_res [{{ x @ 0 }}, {{ y @ 0 }}];
+        goal_insert_and_specialize fq_res [{{ x @ 0 }}, {{ y @ 1 }}];
+        goal_insert_and_specialize fq_res [{{ x @ 1 }}, {{ y @ 0 }}];
+        goal_insert_and_specialize add_res [e2, e3];
+        goal_insert_and_specialize bnd_t [e2, e3];
+        goal_insert_and_specialize add_res [e4, e5];
+        goal_insert_and_specialize bnd_t [e4, e5];
+        let c0 = {{ scanl (+) 0 (map (t0P g) (zip a b)) @ j }};
+        let c1 = {{ scanl (+) 0 (map (t1P g) (zip a b)) @ j }};
+        let t0 = {{ t0P g (x, y) }};
+        let t1 = {{ t1P g (x, y) }};
+        goal_insert_and_specialize add_res [c0, t0];
+        goal_insert_and_specialize add_res [c1, t1];
+        goal_insert_and_specialize (nth bnds (eval_int j)) [c0, t0];
+        goal_insert_and_specialize (nth bnds (eval_int j)) [c1, t1];
+    });
+    let f0 = {{ foldl (+) 0 (map (t0P g) (zip a b)) }};
+    let f1 = {{ foldl (+) 0 (map (t1P g) (zip a b)) }};
+    for [f0, f1] (\f -> goal_insert_and_specialize br_res [f]);
+    unint_z3 unint_pair;
+  }) {{ \(a : [k][2][16]) (b : [k][2][16]) g ->
+          (all (all (\v -> v >=$ 0 /\ v <$ 4096)) a /\ all (all (\v -> inr v 1665)) b /\ inr g 1665) ==>
+          (map cz (pairBV a b g) == pairI (map (map cz) a) (map (map cz) b) (cz g) /\ all (\v -> inr v 1665) (pairBV a b g)) }};
+
+/* -- 3. the whole call, on residues ---------------------------------------- */
+
+let pairs_at = eval_list {{ [0 .. 127] : [128][8] }};
+let coefs = eval_list {{ [0 .. 255] : [256][8] }};
+gammas_in <- step "gammas_in" z3 {{ all (\g -> inr g 1665) GAMMAS }};
+let whole_res k pair = step (str_concat "whole k=" (show k)) (do {
+    a <- goal_intro "a";
+    b <- goal_intro "b";
+    goal_insert gammas_in;
+    for pairs_at (\i -> goal_insert_and_specialize pair [{{ pairsOf a i }}, {{ pairsOf b i }}, {{ GAMMAS @ i }}]);
+    unint_z3 ["pairBV", "pairI", "cz"];
+  }) {{ \(a : [k][256][16]) (b : [k][256][16]) ->
+          (all (all (\x -> x >=$ 0 /\ x <$ 4096)) a /\ all (all (\x -> inr x 1665)) b) ==>
+          (map cz (basemulBV a b) == basemulI (map (map cz) a) (map (map cz) b) /\ all (\x -> inr x 1665) (basemulBV a b)) }};
+
+/* -- 4. residues to FIPS 203 ----------------------------------------------- */
+
+fqI_zq2 <- step "fqI_zq2" z3 {{ \u v -> zi (fqI u v) == fqZq (zi u) (zi v) }};
+addI_zq <- step "addI_zq" z3 {{ \u v -> zi (addI u v) == addZq (zi u) (zi v) }};
+// Per twiddle i, with the constants as basemulI and MultiplyNTTs write them.
+let pair_alg k i = prove_print z3
+    {{ \(x : [k][2](Z q)) y -> [ fromInteger 65536 * v | v <- pairZq x y (zi (cz (GAMMAS @ i))) ] == pairF x y (zeta ^^ (2 * BitRev7 i + 1)) }};
+let pair_mirror k = step (str_concat "pair_mirror k=" (show k)) (do {
+    goal_eval_unint ["fqI", "addI", "zi", "fqZq", "addZq"];
+    simplify (addsimps [fqI_zq2, addI_zq] empty_ss);
+    unint_z3 ["zi", "fqZq", "addZq"];
+  }) {{ \(a : [k][2]Integer) b g -> [ fromInteger 65536 * x | x <- map zi (pairI a b g) ]
+                                  == [ fromInteger 65536 * v | v <- pairZq (map (map zi) a) (map (map zi) b) (zi g) ] }};
+// MLKEM_GAMMAS[i] R^-1 is FIPS 203's zeta^(2 BitRev7(i) + 1): the table
+// checked on its own (the assembly uses each entry through pair_alg).
+gammas_fips <- step "gammas_fips" z3 {{ [ zi (cz g) * 169 | g <- GAMMAS ] == [ zeta ^^ (2 * BitRev7 i + 1) | i <- [0 .. 127] ] }};
+// The assembly, a coefficient at a time (as one goal it does not finish):
+// coefficient c from pair c / 2's two lemmas, then the 256 together. SBV's
+// z3 does not finish a coefficient for k > 1; What4's does.
+let assemble k pm = do {
+    print (str_concat "-- assemble k=" (show k));
+    cs <- time (for coefs (\c -> do {
+        let i = {{ c / 2 }};
+        pa <- pair_alg k i;
+        prove_print (do {
+            a <- goal_intro "a";
+            b <- goal_intro "b";
+            goal_insert_and_specialize pm [{{ pairsOf a i }}, {{ pairsOf b i }}, {{ cz (GAMMAS @ i) }}];
+            goal_insert_and_specialize pa [{{ map (map zi) (pairsOf a i) }}, {{ map (map zi) (pairsOf b i) }}];
+            w4_unint_z3 ["pairI", "pairZq", "BaseCaseMultiply"];
+          }) {{ \(a : [k][256]Integer) b -> ([ fromInteger 65536 * x | x <- map zi (basemulI a b) ] @ c) == (sumNTTs (map (map zi) a) (map (map zi) b) @ c) }};
+    }));
+    step (str_concat "assemble join k=" (show k)) (do {
+        a <- goal_intro "a";
+        b <- goal_intro "b";
+        for cs (\t -> goal_insert_and_specialize t [a, b]);
+        unint_z3 ["basemulI", "sumNTTs", "zi"];
+      }) {{ \(a : [k][256]Integer) b -> [ fromInteger 65536 * x | x <- map zi (basemulI a b) ] == sumNTTs (map (map zi) a) (map (map zi) b) }};
+};
+
+/* -- 4. the theorem -------------------------------------------------------- */
+
+canon_zq <- step "canon_zq" z3 {{ \x -> phiN (canon x) == toZqS x }};
+zs16 <- step "zs16" z3 {{ \x -> toZqS x == zi (si16 x) }};
+zi_mod <- step "zi_mod" z3 {{ \a -> zi (a % 3329) == zi a }};
+el <- step "el" (do {
+    x <- goal_intro "x";
+    goal_insert_and_specialize canon_zq [x];
+    goal_insert_and_specialize zi_mod [{{ si16 x }}];
+    goal_insert_and_specialize zs16 [x];
+    unint_z3 ["phiN", "canon", "zi", "si16"];
+  }) {{ \x -> phiN (canon x) == zi (cz x) }};
+polyZ_eq <- step "polyZ_eq" (do {
+    f <- goal_intro "f";
+    for coefs (\i -> goal_insert_and_specialize el [{{ f @ i }}]);
+    unint_z3 ["phiN", "canon", "zi", "cz"];
+  }) {{ \f -> polyZ f == map zi (map cz f) }};
+let theorem k whole asm = step (str_concat "basemulCorrect k=" (show k)) (do {
+    unfolding ["basemulCorrect"];
+    simplify (addsimp polyZ_eq empty_ss);
+    a <- goal_intro "a";
+    b <- goal_intro "b";
+    goal_insert_and_specialize whole [a, b];
+    goal_insert_and_specialize asm [{{ map (map cz) a }}, {{ map (map cz) b }}];
+    unint_z3 ["cz", "zi", "basemulBV", "basemulI", "sumNTTs"];
+  }) {{ \(a : [k][256][16]) b -> basemulCorrect a b }};
+
+for [2, 3, 4] (\k -> do {
+    pair <- pair_lemma k;
+    whole <- whole_res k pair;
+    pm <- pair_mirror k;
+    asm <- assemble k pm;
+    theorem k whole asm;
+    return ();
+});
+print "Proved: basemulBV is FIPS 203's sum of products, times R^-1";
+
+/* -- 5. The C against the bit-vector form ---------------------------------- */
+
+
+m <- llvm_load_module "../build/mlkem.bc";
+let i16 = llvm_int 16;
+let i32 = llvm_int 32;
+let i64 = llvm_int 64;
+
+// MLKEM_GAMMAS, field 16 of goose's struct of globals.
+let gammas_ptr = llvm_elem (llvm_elem (llvm_global "gs_globals_main") 16) 0;
+let gammas_pre = do {
+    llvm_alloc_global "gs_globals_main";
+    llvm_points_to gammas_ptr (llvm_term {{ GAMMAS }});
+};
+let gammas_post = llvm_points_to gammas_ptr (llvm_term {{ GAMMAS }});
+
+let mont_spec = do {
+    a <- llvm_fresh_var "a" i32;
+    llvm_execute_func [llvm_term a];
+    llvm_return (llvm_term {{ montBV a }});
+};
+let barrett_spec = do {
+    a <- llvm_fresh_var "a" i16;
+    llvm_execute_func [llvm_term a];
+    llvm_return (llvm_term {{ barrettBV a }});
+};
+let fqmul_spec = do {
+    a <- llvm_fresh_var "a" i16;
+    b <- llvm_fresh_var "b" i16;
+    llvm_execute_func [llvm_term a, llvm_term b];
+    llvm_return (llvm_term {{ fqmulBV a b }});
+};
+// mlkem_basemul_acc(r, a, b, k): r is written, a and b read.
+let basemul_spec k = do {
+    gammas_pre;
+    r <- llvm_alloc_aligned 1 (llvm_array 256 i16);
+    a <- llvm_fresh_var "a" (llvm_array (eval_int {{ 256 * `k : [64] }}) i16);
+    pa <- llvm_alloc_readonly_aligned 1 (llvm_array (eval_int {{ 256 * `k : [64] }}) i16);
+    llvm_points_to pa (llvm_term a);
+    b <- llvm_fresh_var "b" (llvm_array (eval_int {{ 256 * `k : [64] }}) i16);
+    pb <- llvm_alloc_readonly_aligned 1 (llvm_array (eval_int {{ 256 * `k : [64] }}) i16);
+    llvm_points_to pb (llvm_term b);
+    let n = llvm_term {{ 256 * `k : [64] }};
+    llvm_execute_func [r, llvm_term {{ 256 : [64] }}, pa, n, pb, n, llvm_term {{ `k : [64] }}];
+    llvm_points_to r (llvm_term {{ basemulBV`{k} (split a) (split b) }});
+    gammas_post;
+};
+
+mont_ov <- llvm_verify m "bignum_mlkem_mont_g6" [] true mont_spec (w4_unint_z3 []);
+barrett_ov <- llvm_verify m "bignum_mlkem_barrett_g6" [] true barrett_spec (w4_unint_z3 []);
+fqmul_ov <- llvm_verify m "bignum_mlkem_fqmul_g6" [mont_ov] true fqmul_spec (w4_unint_z3 ["montBV"]);
+for [2, 3, 4] (\k -> do {
+    print (str_concat "-- basemul_acc, k = " (show k));
+    time (llvm_verify m "basemul_acc_g" [fqmul_ov, barrett_ov] true (basemul_spec k) (w4_unint_z3 ["fqmulBV", "barrettBV"]));
+});
+print "Proved: mlkem_basemul_acc computes basemulBV, k = 2, 3, 4";

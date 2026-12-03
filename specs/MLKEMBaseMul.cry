@@ -1,0 +1,214 @@
+/*
+ * ML-KEM's multiplication in the NTT domain (FIPS 203 Algorithm 11,
+ * MultiplyNTTs) as goose-crypto computes it, mlkem_basemul_acc, and the
+ * lemmas that carry its arithmetic into Z q.
+ */
+module MLKEMBaseMul where
+
+import MLKEMNTT
+
+/* -- Pieces, named so that proofs can keep them opaque ----------------------- */
+
+// Solvers relate a bit-vector to its integer value only one operation at a
+// time, and only where the widths rule out overflow (a zext sum or product,
+// a constant multiple), or for one variable of at most 16 bits; a signed
+// sum or product of two variables, or a negation past 16 bits, runs for
+// hours. So every step below is one such operation, named, and the proofs
+// join them with the names uninterpreted, so that a solver sees only
+// linear facts about opaque integers.
+
+// Integer values, one name per width, so that joins can keep them opaque.
+si16 : [16] -> Integer
+si16 = toSignedInteger
+ui16 : [16] -> Integer
+ui16 = toInteger
+si32 : [32] -> Integer
+si32 = toSignedInteger
+ui32 : [32] -> Integer
+ui32 = toInteger
+ui13 : [13] -> Integer
+ui13 = toInteger
+ui25 : [25] -> Integer
+ui25 = toInteger
+ui26 : [26] -> Integer
+ui26 = toInteger
+ui29 : [29] -> Integer
+ui29 = toInteger
+ui30 : [30] -> Integer
+ui30 = toInteger
+
+// An integer in Z q, and the products the joins keep opaque.
+zi : Integer -> Z q
+zi = fromInteger
+
+imul : Integer -> Integer -> Integer
+imul a b = a * b
+
+zmul : Z q -> Z q -> Z q
+zmul a b = a * b
+
+// Times R = 2^16, and times R^-1 = 169.
+zR : Z q -> Z q
+zR a = a * fromInteger 65536
+
+zRinv : Z q -> Z q
+zRinv a = a * 169
+
+// mlkem_fqmul's product, and its sign split: |x| |y| as unsigned values.
+prodS : [16] -> [16] -> [32]
+prodS x y = sext x * sext y
+
+abs16 : [16] -> [16]
+abs16 x = if x <$ 0 then negate x else x
+
+prodU : [16] -> [16] -> [32]
+prodU a b = zext a * zext b
+
+neg32 : [32] -> [32]
+neg32 w = negate w
+
+// |p| < 2^24: every product mlkem_basemul_acc reduces.
+inP : [32] -> Bit
+inP p = p <$ 16777216 /\ p >$ -16777216
+
+// Such a p shifted to [0, 2^25); for p = -w, offP p + w = 2^24 is how the
+// proof finds -w's integer value.
+offP : [32] -> [25]
+offP p = drop (p + 16777216)
+
+low25 : [32] -> [25]
+low25 w = drop w
+
+add26 : [25] -> [25] -> [26]
+add26 u v = zext u + zext v
+
+// A sum of two i16s shifted to unsigned values: (u + 2^15) + (v + 2^15)
+// = (u + v + 2^15) + 2^15.
+add17 : [16] -> [16] -> [17]
+add17 x y = zext x + zext y
+
+addH : [16] -> [17]
+addH w = zext w + 32768
+
+ui17 : [17] -> Integer
+ui17 = toInteger
+
+// mlkem_mont's t, r and t shifted to unsigned values, and the terms of
+// (r + q) 2^16 + (t + 2^15) q.
+montT : [32] -> [16]
+montT p = drop p * 62209
+
+offR : [16] -> [13]
+offR r = drop (r + 3329)
+
+offT : [16] -> [16]
+offT t = t + 32768
+
+m65536 : [13] -> [29]
+m65536 r = zext r * 65536
+
+m3329 : [16] -> [29]
+m3329 t = zext t * 3329
+
+add30 : [29] -> [29] -> [30]
+add30 u v = zext u + zext v
+
+addK : [25] -> [30]
+addK w = zext w + 310476800
+
+/* -- One pair, on residues -------------------------------------------------- */
+
+// An i16's residue mod q, as an integer in [0, q). Residues, unlike values
+// in Z q, are equal only when they are the same integer, so a proof can
+// carry them through uninterpreted functions (fqI, addI) by congruence.
+cz : [16] -> Integer
+cz x = si16 x % 3329
+
+// fqmul and a sum, on residues.
+fqI : Integer -> Integer -> Integer
+fqI u v = (u * v * 169) % 3329
+
+addI : Integer -> Integer -> Integer
+addI u v = (u + v) % 3329
+
+// pairBV on residues.
+pairI : {k} (fin k) => [k][2]Integer -> [k][2]Integer -> Integer -> [2]Integer
+pairI a b g = [foldl addI 0 (map (t0I g) ab), foldl addI 0 (map (t1I g) ab)]
+  where ab = zip a b
+
+t0I : Integer -> ([2]Integer, [2]Integer) -> Integer
+t0I g (x, y) = addI (fqI (fqI (x @ 1) (y @ 1)) g) (fqI (x @ 0) (y @ 0))
+
+t1I : Integer -> ([2]Integer, [2]Integer) -> Integer
+t1I g (x, y) = addI (fqI (x @ 0) (y @ 1)) (fqI (x @ 1) (y @ 0))
+
+// basemulBV on residues.
+basemulI : {k} (fin k) => [k][256]Integer -> [k][256]Integer -> [256]Integer
+basemulI a b = join [ pairI (pairsOf a i) (pairsOf b i) (cz (GAMMAS @ i)) | i <- [0 .. 127 : [8]] ]
+
+// Coefficients 2i and 2i+1 of each of the k polynomials.
+pairsOf : {k, t} (fin k) => [k][256]t -> [8] -> [k][2]t
+pairsOf f i = [ [p @ (2 * i'), p @ (2 * i' + 1)] | p <- f ]
+  where i' = zext i : [9]
+
+// pairI in Z q: fqmul is a b R^-1. The operations are named, and the sums
+// start from zi 0, so that pairI, evaluated and rewritten (fqI_zq, addI_zq),
+// is this term for term.
+pairZq : {k} (fin k) => [k][2](Z q) -> [k][2](Z q) -> Z q -> [2](Z q)
+pairZq a b g = [foldl addZq (zi 0) (map t0 ab), foldl addZq (zi 0) (map t1 ab)]
+  where
+    ab = zip a b
+    t0 (x, y) = addZq (fqZq (fqZq (x @ 1) (y @ 1)) g) (fqZq (x @ 0) (y @ 0))
+    t1 (x, y) = addZq (fqZq (x @ 0) (y @ 1)) (fqZq (x @ 1) (y @ 0))
+
+fqZq : Z q -> Z q -> Z q
+fqZq u v = u * v * 169
+
+addZq : Z q -> Z q -> Z q
+addZq u v = u + v
+
+// One pair of FIPS 203's sum of products: BaseCaseMultiply, summed.
+pairF : {k} (fin k) => [k][2](Z q) -> [k][2](Z q) -> Z q -> [2](Z q)
+pairF a b gamma = sum [ BaseCaseMultiply (x @ 0) (x @ 1) (y @ 0) (y @ 1) gamma | x <- a | y <- b ]
+
+// An i16 in Z q.
+zs : [16] -> Z q
+zs x = zi (si16 x)
+
+/* -- mlkem_basemul_acc ------------------------------------------------------- */
+
+// One pair i of the k products, summed: c0 and c1 as the C accumulates
+// them, in i16s, from 0, polynomial j's terms added in order j = 0 .. k-1.
+// a holds a's coefficients 2i and 2i+1 for each polynomial, b likewise,
+// g is MLKEM_GAMMAS[i].
+pairBV : {k} (fin k) => [k][2][16] -> [k][2][16] -> [16] -> [2][16]
+pairBV a b g = [barrettBV (foldl (+) 0 (map (t0P g) ab)), barrettBV (foldl (+) 0 (map (t1P g) ab))]
+  where ab = zip a b
+
+// Polynomial j's terms of c0[i] and c1[i].
+t0P : [16] -> ([2][16], [2][16]) -> [16]
+t0P g (x, y) = fqmulBV (fqmulBV (x @ 1) (y @ 1)) g + fqmulBV (x @ 0) (y @ 0)
+
+t1P : [16] -> ([2][16], [2][16]) -> [16]
+t1P g (x, y) = fqmulBV (x @ 0) (y @ 1) + fqmulBV (x @ 1) (y @ 0)
+
+// mlkem_basemul_acc(r, a, b, k).
+basemulBV : {k} (fin k) => [k][256][16] -> [k][256][16] -> [256][16]
+basemulBV a b = join [ pairBV (pairsOf a i) (pairsOf b i) (GAMMAS @ i) | i <- [0 .. 127 : [8]] ]
+
+// FIPS 203's sum of k products in T_q, as ML-KEM's matrix and inner
+// products use MultiplyNTTs.
+sumNTTs : {k} (fin k) => [k]Tq -> [k]Tq -> Tq
+sumNTTs f g = sum [ MultiplyNTTs x y | x <- f | y <- g ]
+
+// The residue of an i16 polynomial, in Z q.
+polyZ : [256][16] -> [256](Z q)
+polyZ f = map phiN (map canon f)
+
+// What the proof concludes: for a's coefficients in [0, 2^12) and b's
+// below q/2 in absolute value, mlkem_basemul_acc's result is FIPS 203's sum
+// of products times R^-1 (R = 2^16), centered below q/2.
+basemulCorrect : {k} (fin k) => [k][256][16] -> [k][256][16] -> Bit
+basemulCorrect a b = (all (all (\x -> x >=$ 0 /\ x <$ 4096)) a /\ all (all (\x -> inr x 1665)) b) ==>
+    ([ fromInteger 65536 * x | x <- polyZ (basemulBV a b) ] == sumNTTs [ polyZ x | x <- a ] [ polyZ y | y <- b ]
+     /\ all (\x -> inr x 1665) (basemulBV a b))

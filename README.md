@@ -25,6 +25,11 @@ algorithms: [Status](#status) lists what is proved and what is not.
     four-block layout of goose-crypto's kernel.
   - `MLKEMPoly.cry`: FIPS 203's encodings and compression, and bit-vector
     forms of them, each proved equal to its FIPS function.
+  - `MLKEMNTT.cry`: FIPS 203's NTT, NTT^-1 and MultiplyNTTs, and the i16,
+    residue and Z q forms of the transforms that the NTT proof goes through.
+  - `MLKEMBaseMul.cry`: goose-crypto's multiplication in the NTT domain as
+    i16s, on residues and in Z q, and the one-operation pieces its proof is
+    built from.
   - `cryptol-specs/`: the modules of Galois' cryptol-specs that these
     import, copied unchanged (`VENDORED.md` there gives the source and
     hashes).
@@ -70,6 +75,7 @@ an override:
 | SHA-256 | `sha256_round`, `_8`, `_16`, `_sched`, `sha256_blocks1` (1 and 2 blocks), the harness's `blocks1` | `SHA256Impl.cry`, itself proved equal to FIPS 180-4's compression (`SHA256Compress.cry`) round by round | 7 s |
 | ML-KEM | `mlkem_canon`, `_compress`, `_decompress` (d = 4, 5, 10, 11), `_pack`, `_unpack` (and d = 12), `mlkem_encode12`, `_decode12`, `_compress_poly`, `_decompress_poly` | `MLKEMPoly.cry`'s bit-vector forms, each proved equal to its FIPS 203 function | 4 min |
 | ML-KEM NTT | `mlkem_ntt`, `mlkem_ntt_inv`, the layer functions they call, `mlkem_fqmul`, `mlkem_mont`, `mlkem_barrett` | `MLKEMNTT.cry`'s i16 forms, proved to be FIPS 203's NTT (`NTT`) and R times its NTT^-1 (`NTTInv`) for coefficients in (−q, q), through a residue form and Z q, layer by layer (`proofs/mlkem_ntt.saw`) | 51 min |
+| ML-KEM base multiplication | `mlkem_basemul_acc` (k = 2, 3, 4), with `mlkem_fqmul`, `mlkem_mont`, `mlkem_barrett` | `MLKEMBaseMul.cry`'s i16 form, proved to be R^-1 times FIPS 203's sum of k `MultiplyNTTs` products, for a's coefficients in [0, 2^12) and b's below q/2, through residues and Z q, a coefficient pair at a time (`proofs/mlkem_basemul.saw`) | 11 min |
 
 Each proof also shows that the function cannot reach the runtime's
 failures (bounds, asserts) on the inputs it covers.
@@ -99,6 +105,10 @@ What is checked rather than proved:
   prime).
 - The NTT proofs hold for input coefficients in (−q, q), as goose-crypto's
   ML-KEM supplies them; that its callers do is not proved.
+- The base multiplication proof holds for a's coefficients in [0, 2^12)
+  and b's below q/2 in absolute value, as goose-crypto's ML-KEM calls it
+  (sampled or decoded polynomials times NTT outputs); that its callers do
+  is not proved. It covers k = 2, 3 and 4, ML-KEM-512, -768 and -1024.
 
 Where goose-crypto differs from FIPS 203 on purpose, the proofs say so:
 `mlkem_decode12` returns the 12-bit values unreduced (FIPS 203's
@@ -120,8 +130,10 @@ whole ones. In particular:
   (`sha256_blocks4`).
 - **The rest of each proved algorithm.** ChaCha20: the keystream XOR over
   a message and the counter; Poly1305, so not ChaCha20-Poly1305. SHA-256:
-  padding, the streaming hasher, and HMAC on top. ML-KEM: the NTT, inverse
-  base multiplication, and the KEM above them.
+  padding, the streaming hasher, and HMAC on top. ML-KEM: the KEM above
+  the proved functions (sampling, hashing, key generation, encapsulation
+  and decapsulation), and the step from the per-coefficient encoding
+  lemmas to whole polynomials.
 - **Every other algorithm:** SHA-1, SHA-384/512, SHA-3 and SHAKE,
   BLAKE2, HMAC, CMAC, Poly1305; AES, GCM, Camellia, AES Key Wrap and the
   legacy ciphers; HKDF, PBKDF2, scrypt, Argon2, bcrypt; X25519, Ed25519,
