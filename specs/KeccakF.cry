@@ -171,3 +171,93 @@ property keccakIsFIPS (l : Lanes) =
     keccakImpl l == toLanes (unflatten (Keccak_f (flatten (toState l))))
 
 property lanesRoundTrip (l : Lanes) = toLanes (toState l) == l
+
+/* -- The sponge: FIPS 202's Keccak[c], from cryptol-specs ------------------- */
+
+// cryptol-specs' Specification::Keccak, copied with Keccak_f above (its own
+// Keccak_p is private): pad10*1, absorb r-bit blocks, squeeze d bits.
+sponge : {c, d, m} (fin m, fin d, c < 1600, c > 0) => [m] -> [d]
+sponge M = take`{front=d, back=inf} (extend (Ss ! 0))
+  where
+    P = M # pad`{x = 1600 - c, m = m}
+    type n = (m + 2) /^ (1600 - c)
+    Ps = split P : [n][1600 - c]
+    Ss = [zero : [1600]] # [ Keccak_f (S' ^ (Pi # (zero : [c]))) | Pi <- Ps | S' <- Ss ]
+    extend : [1600] -> [inf]
+    extend Z = (take`{1600 - c} Z) # extend (Keccak_f Z)
+
+pad : {x, m} (fin x, fin m, x >= 1) => [x * ((m + 2) /^ x) - m]
+pad = [True] # zero # [True]
+
+// The byte-level functions as cryptol-specs writes hashBytes and xofBytes:
+// FIPS 202's bit strings hold each byte least significant bit first.
+revBits : {n} (fin n) => [n][8] -> [8 * n]
+revBits M = join (map reverse M)
+
+sha3_256F : {m} (fin m) => [m][8] -> [32][8]
+sha3_256F M = map reverse (split (sponge`{c = 512} (revBits M # 0b01)))
+
+sha3_512F : {m} (fin m) => [m][8] -> [64][8]
+sha3_512F M = map reverse (split (sponge`{c = 1024} (revBits M # 0b01)))
+
+shake256F : {d, m} (fin m, fin d) => [m][8] -> [d][8]
+shake256F M = map reverse (split (sponge`{c = 512} (revBits M # 0b1111)))
+
+shake128F : {d, m} (fin m, fin d) => [m][8] -> [d][8]
+shake128F M = map reverse (split (sponge`{c = 256} (revBits M # 0b1111)))
+
+/* -- The sponge as goose-crypto runs it, on lanes --------------------------- */
+
+// Bytes to little-endian lanes (keccak_ld64) and back (keccak_st64).
+loadLanes : {n} (fin n) => [8 * n][8] -> [n][64]
+loadLanes bs = [ join (reverse b) | b <- split`{each = 8} bs ]
+
+storeLanes : {n} (fin n) => [n][64] -> [8 * n][8]
+storeLanes ls = join [ reverse (split`{8} l) | l <- ls ]
+
+// sha3_update, keccak_pad and shake_read for an m-byte message and d bytes
+// out (d at most the rate): the message, the domain byte and zeros, 0x80
+// xored into the block's last byte; each rb-byte block xored into the
+// first lanes and permuted; the first d bytes of the lanes.
+spongeL : {rb, d, m} (fin m, fin rb, rb >= 8, rb % 8 == 0, rb / 8 <= 25, d <= rb) => [8] -> [m][8] -> [d][8]
+spongeL ds M = take`{d} (storeLanes (take`{rb / 8} (keccakImpl (spongeIn`{rb} ds M ! 0))))
+
+// The permutation's input for each block: the state so far, the block
+// xored into its first lanes.
+spongeIn : {rb, m} (fin m, fin rb, rb >= 8, rb % 8 == 0, rb / 8 <= 25) => [8] -> [m][8] -> [(m + 1) /^ rb]Lanes
+spongeIn ds M = args
+  where
+    P0 = M # [ds] # zero : [rb * ((m + 1) /^ rb)][8]
+    P = P0 ^ (zero # [0x80])
+    blocks = split P : [(m + 1) /^ rb][rb][8]
+    args = [ s ^ (loadLanes`{rb / 8} b # (zero : [25 - rb / 8][64])) | s <- states | b <- blocks ]
+    states = [zero] # [ keccakImpl a | a <- args ]
+
+sha3_256L : {m} (fin m) => [m][8] -> [32][8]
+sha3_256L = spongeL`{rb = 136} 0x06
+
+sha3_512L : {m} (fin m) => [m][8] -> [64][8]
+sha3_512L = spongeL`{rb = 72} 0x06
+
+shake256L : {d, m} (fin m, d <= 136) => [m][8] -> [d][8]
+shake256L = spongeL`{rb = 136} 0x1f
+
+/* -- The sponge in goose-crypto's two calls: sha3_update, then the final ---- */
+
+// sha3_update of m bytes from state s with pos 0: every whole rb-byte
+// block xored in and permuted, then the m % rb bytes left xored into the
+// lanes from byte 0 (pos ends at m % rb).
+absorbL : {rb, m} (fin m, fin rb, rb >= 8, rb % 8 == 0, rb / 8 <= 25) => Lanes -> [m][8] -> Lanes
+absorbL s M = sFull ^ loadLanes (rest # (zero : [200 - m % rb][8]))
+  where
+    blocks = split (take`{rb * (m / rb)} M) : [m / rb][rb][8]
+    rest = drop`{rb * (m / rb)} M : [m % rb][8]
+    sFull = foldl (\t b -> keccakImpl (t ^ (loadLanes`{rb / 8} b # (zero : [25 - rb / 8][64])))) s blocks
+
+// keccak_pad and shake_read (d bytes, at most rb) from the state after
+// absorbing, pos being p: the domain byte at p and 0x80 at rb - 1 xored
+// in, the permutation, the first d bytes of the lanes.
+finalL : {rb, d} (fin rb, rb >= 8, rb % 8 == 0, rb <= 200, d <= rb) => [8] -> [64] -> Lanes -> [d][8]
+finalL ds p s = take`{d} (storeLanes (keccakImpl (s ^ loadLanes padBytes)))
+  where
+    padBytes = [ (if i == p then ds else 0) ^ (if i == `rb - 1 then 0x80 else 0) | i <- [0 .. 199] : [200][64] ]

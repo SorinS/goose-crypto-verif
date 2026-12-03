@@ -1,0 +1,51 @@
+// ML-KEM's hashes (FIPS 203 §4.1) at the lengths it hashes: G = SHA3-512
+// of 33 and 64 bytes, H = SHA3-256 of an encapsulation key (800, 1184, 1568
+// bytes), J = SHAKE256 to 32 bytes of z || c (800, 1120, 1600 bytes):
+//
+//   1. goose-crypto's sponge on lanes (KeccakF.cry's spongeL, keccakImpl
+//      per block) is the FIPS 202 sponge copied from cryptol-specs
+//      (KeccakF.cry's sponge, Keccak_f per block), through keccak_fips;
+//   2. that copy is cryptol-specs' hashBytes and xofBytes (their sponge is
+//      private, so the two are compared whole; bitwuzla matches them).
+//
+// keccak.saw comes first: its keccak_fips is the lemma of step 1.
+
+include "keccak.saw";
+import "../specs/SHA3KEM.cry";
+
+back <- step "back" z3 {{ \y -> flatten (toState (toLanes (unflatten y))) == y }};
+
+/* -- 1. Lanes against the FIPS 202 sponge ---------------------------------- */
+
+// Each block's permutation through keccak_fips, its output back to the
+// 1600-bit string; yices finishes these in seconds where z3 does not.
+let lanes_vs_fips name blocks lhs rhs ins = step name (do {
+    x <- goal_intro "x";
+    for (eval_list {{ [0 .. blocks - 1] : [blocks][8] }}) (\i -> do {
+        let a = {{ (ins x) @ i }};
+        goal_insert_and_specialize keccak_fips [a];
+        goal_insert_and_specialize back [{{ Keccak_f (flatten (toState a)) }}];
+    });
+    w4_unint_yices ["keccakImpl", "Keccak_f"];
+  }) {{ \x -> lhs x == rhs x }};
+
+lG33 <- lanes_vs_fips "G 33" 1 {{ sha3_512L`{33} }} {{ sha3_512F`{33} }} {{ spongeIn`{rb = 72, m = 33} 0x06 }};
+lG64 <- lanes_vs_fips "G 64" 1 {{ sha3_512L`{64} }} {{ sha3_512F`{64} }} {{ spongeIn`{rb = 72, m = 64} 0x06 }};
+lH800 <- lanes_vs_fips "H 800" 6 {{ sha3_256L`{800} }} {{ sha3_256F`{800} }} {{ spongeIn`{rb = 136, m = 800} 0x06 }};
+lH1184 <- lanes_vs_fips "H 1184" 9 {{ sha3_256L`{1184} }} {{ sha3_256F`{1184} }} {{ spongeIn`{rb = 136, m = 1184} 0x06 }};
+lH1568 <- lanes_vs_fips "H 1568" 12 {{ sha3_256L`{1568} }} {{ sha3_256F`{1568} }} {{ spongeIn`{rb = 136, m = 1568} 0x06 }};
+lJ800 <- lanes_vs_fips "J 800" 6 {{ shake256L`{32, 800} }} {{ shake256F`{32, 800} }} {{ spongeIn`{rb = 136, m = 800} 0x1f }};
+lJ1120 <- lanes_vs_fips "J 1120" 9 {{ shake256L`{32, 1120} }} {{ shake256F`{32, 1120} }} {{ spongeIn`{rb = 136, m = 1120} 0x1f }};
+lJ1600 <- lanes_vs_fips "J 1600" 12 {{ shake256L`{32, 1600} }} {{ shake256F`{32, 1600} }} {{ spongeIn`{rb = 136, m = 1600} 0x1f }};
+
+/* -- 2. The FIPS 202 copy against cryptol-specs ---------------------------- */
+
+cG33 <- step "copy G 33" bitwuzla {{ copyG`{33} }};
+cG64 <- step "copy G 64" bitwuzla {{ copyG`{64} }};
+cH800 <- step "copy H 800" bitwuzla {{ copyH`{800} }};
+cH1184 <- step "copy H 1184" bitwuzla {{ copyH`{1184} }};
+cH1568 <- step "copy H 1568" bitwuzla {{ copyH`{1568} }};
+cJ800 <- step "copy J 800" bitwuzla {{ copyJ`{800} }};
+cJ1120 <- step "copy J 1120" bitwuzla {{ copyJ`{1120} }};
+cJ1600 <- step "copy J 1600" bitwuzla {{ copyJ`{1600} }};
+print "Proved: goose-crypto's sponge is cryptol-specs' G, H and J at ML-KEM's lengths";

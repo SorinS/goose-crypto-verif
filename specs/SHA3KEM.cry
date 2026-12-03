@@ -1,0 +1,22 @@
+/*
+ * The SHA-3 and SHAKE calls of ML-KEM (FIPS 203 §4.1: G, H, J) at the
+ * lengths ML-KEM-512, -768 and -1024 hash, as KeccakF.cry's sponge
+ * (goose-crypto's lane form and the FIPS 202 copy) and as cryptol-specs
+ * defines them, for proofs/sha3.saw to show equal.
+ */
+module SHA3KEM where
+
+import KeccakF
+import Primitive::Keyless::Hash::SHA3::Instantiations::SHA3_256 as S256
+import Primitive::Keyless::Hash::SHA3::Instantiations::SHA3_512 as S512
+import Primitive::Keyless::Hash::SHA3::Instantiations::SHAKE256 as K256
+
+// The FIPS 202 copy is cryptol-specs' function.
+copyG : {m} (fin m) => [m][8] -> Bit
+copyG x = sha3_512F x == S512::hashBytes x
+
+copyH : {m} (fin m) => [m][8] -> Bit
+copyH x = sha3_256F x == S256::hashBytes x
+
+copyJ : {m} (fin m) => [m][8] -> Bit
+copyJ x = shake256F`{32} x == K256::xofBytes`{256} x
