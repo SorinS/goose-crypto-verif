@@ -1,0 +1,86 @@
+// goose-crypto's Keccak-f[1600] (bignum.sha3: keccak_round, keccak_xor_f
+// with nothing absorbed, which is keccak_f, and keccak_f2) against FIPS
+// 202's Keccak-f, specs/KeccakF.cry:
+//
+//   1. each of the 24 rounds of goose-crypto's lane form (roundImpl, as
+//      keccak_round writes it out) is FIPS 202's round on the state;
+//   2. the 24 together are FIPS 202's Keccak-f on the 1600-bit string;
+//   3. the C: keccak_round against roundImpl, then keccak_xor_f and
+//      keccak_f2 against the 24 rounds, with keccak_round as an override.
+
+enable_experimental;
+import "../specs/KeccakF.cry";
+
+let step name tac goal = do { print (str_concat "-- " name); time (prove_print tac goal); };
+
+/* -- 1, 2. goose-crypto's rounds are FIPS 202's ---------------------------- */
+
+print "-- the 24 rounds";
+rnd <- time (for (eval_list {{ [0 .. 23] : [24][5] }}) (\i ->
+    prove_print z3 {{ \l -> toState (roundImpl l (KECCAK_RC @ i)) == Rnd (toState l) (toInteger i) }}));
+flat <- step "flat" z3 {{ \s -> unflatten (flatten s) == s }};
+trip <- step "trip" z3 {{ \l -> toLanes (toState l) == l }};
+keccak_fips <- step "keccak_fips" (do {
+    l <- goal_intro "l";
+    for (eval_list {{ [0 .. 23] : [24][5] }}) (\i ->
+        goal_insert_and_specialize (nth rnd (eval_int i)) [{{ scanl roundImpl l KECCAK_RC @ i }}]);
+    goal_insert_and_specialize flat [{{ toState l }}];
+    goal_insert_and_specialize flat [{{ toState (keccakImpl l) }}];
+    goal_insert_and_specialize trip [{{ keccakImpl l }}];
+    w4_unint_z3 ["roundImpl", "Rnd"];
+  }) {{ \l -> keccakImpl l == toLanes (unflatten (Keccak_f (flatten (toState l)))) }};
+
+/* -- 3. the C -------------------------------------------------------------- */
+
+m <- llvm_load_module "../build/keccak.bc";
+let i64 = llvm_int 64;
+let rc_ptr = llvm_elem (llvm_elem (llvm_global "gs_globals_main") 10) 0;
+let rc_pre = do {
+    llvm_alloc_global "gs_globals_main";
+    llvm_points_to rc_ptr (llvm_term {{ KECCAK_RC }});
+};
+
+// keccak_round: 25 lanes, each behind its own pointer.
+let lane_ix = eval_list {{ [0 .. 24] : [25][8] }};
+let lanes_of = {{ \(x0 : [64]) (x1 : [64]) (x2 : [64]) (x3 : [64]) (x4 : [64]) (x5 : [64]) (x6 : [64]) (x7 : [64]) (x8 : [64]) (x9 : [64]) (x10 : [64]) (x11 : [64]) (x12 : [64]) (x13 : [64]) (x14 : [64]) (x15 : [64]) (x16 : [64]) (x17 : [64]) (x18 : [64]) (x19 : [64]) (x20 : [64]) (x21 : [64]) (x22 : [64]) (x23 : [64]) (x24 : [64]) -> [x0, x1, x2, x3, x4, x5, x6, x7, x8, x9, x10, x11, x12, x13, x14, x15, x16, x17, x18, x19, x20, x21, x22, x23, x24] }};
+let round_spec = do {
+    ps <- for lane_ix (\_ -> llvm_alloc_aligned 1 i64);
+    xs <- for lane_ix (\_ -> llvm_fresh_var "lane" i64);
+    for lane_ix (\k -> llvm_points_to (nth ps (eval_int k)) (llvm_term (nth xs (eval_int k))));
+    let l = term_apply lanes_of xs;
+    rc <- llvm_fresh_var "rc" i64;
+    llvm_execute_func (concat ps [llvm_term rc]);
+    for lane_ix (\k -> llvm_points_to (nth ps (eval_int k)) (llvm_term {{ roundImpl l rc @ k }}));
+    return ();
+};
+// keccak_xor_f(a, "", 0, 0): Keccak-f with nothing absorbed.
+let xor_f0_spec = do {
+    rc_pre;
+    a <- llvm_alloc_aligned 1 (llvm_alias "struct.a25_u64");
+    l <- llvm_fresh_var "l" (llvm_array 25 i64);
+    llvm_points_to a (llvm_struct_value [llvm_term l]);
+    llvm_execute_func [a, llvm_null, llvm_term {{ 0 : [64] }}, llvm_term {{ 0 : [64] }}, llvm_term {{ 0 : [64] }}];
+    llvm_points_to a (llvm_struct_value [llvm_term {{ keccakImpl l }}]);
+    llvm_points_to rc_ptr (llvm_term {{ KECCAK_RC }});
+};
+let f2_spec = do {
+    rc_pre;
+    a <- llvm_alloc_aligned 1 (llvm_alias "struct.a25_u64");
+    b <- llvm_alloc_aligned 1 (llvm_alias "struct.a25_u64");
+    la <- llvm_fresh_var "la" (llvm_array 25 i64);
+    lb <- llvm_fresh_var "lb" (llvm_array 25 i64);
+    llvm_points_to a (llvm_struct_value [llvm_term la]);
+    llvm_points_to b (llvm_struct_value [llvm_term lb]);
+    llvm_execute_func [a, b];
+    llvm_points_to a (llvm_struct_value [llvm_term {{ keccakImpl la }}]);
+    llvm_points_to b (llvm_struct_value [llvm_term {{ keccakImpl lb }}]);
+    llvm_points_to rc_ptr (llvm_term {{ KECCAK_RC }});
+};
+
+print "-- keccak_round";
+round_ov <- time (llvm_verify m "bignum_keccak_round_g6" [] true round_spec (w4_unint_z3 []));
+print "-- keccak_xor_f, nothing absorbed";
+xor_f0_ov <- time (llvm_verify m "bignum_keccak_xor_f_g6" [round_ov] true xor_f0_spec (w4_unint_z3 ["roundImpl"]));
+print "-- keccak_f2";
+f2_ov <- time (llvm_verify m "bignum_keccak_f2_g6" [round_ov] true f2_spec (w4_unint_z3 ["roundImpl"]));
+print "Proved: keccak_xor_f (keccak_f) and keccak_f2 are FIPS 202's Keccak-f[1600]";

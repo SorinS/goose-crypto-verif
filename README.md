@@ -21,6 +21,8 @@ algorithms: [Status](#status) lists what is proved and what is not.
   this repository rather than fetched from elsewhere.
   - `SHA256Compress.cry`: FIPS 180-4's compression. `SHA256Impl.cry`:
     goose-crypto's way of computing it, term for term.
+  - `KeccakF.cry`: FIPS 202's Keccak-f[1600] (cryptol-specs' step mappings,
+    copied for b = 1600), and goose-crypto's round on 25 lanes.
   - `ChaCha20Words.cry`: RFC 8439's block function as words, and the
     four-block layout of goose-crypto's kernel.
   - `MLKEMPoly.cry`: FIPS 203's encodings and compression, and bit-vector
@@ -73,6 +75,7 @@ an override:
 |---|---|---|---|
 | ChaCha20 | `chacha_qr`, `chacha_dround`, `chacha20_block`, `chacha20_blocks4` | cryptol-specs' RFC ChaCha20 (`qround`, `cdround`, `stream`) | 4 s |
 | SHA-256 | `sha256_round`, `_8`, `_16`, `_sched`, `sha256_blocks1` (1 and 2 blocks), the harness's `blocks1` | `SHA256Impl.cry`, itself proved equal to FIPS 180-4's compression (`SHA256Compress.cry`) round by round | 7 s |
+| Keccak-f[1600] | `keccak_round`, `keccak_xor_f` with nothing absorbed (which is `keccak_f`), `keccak_f2` | `KeccakF.cry`'s lane form, proved equal to FIPS 202's Keccak-f round by round (`proofs/keccak.saw`) | 1 min |
 | ML-KEM | `mlkem_canon`, `_compress`, `_decompress` (d = 4, 5, 10, 11), `_pack`, `_unpack` (and d = 12), `mlkem_encode12`, `_decode12`, `_compress_poly`, `_decompress_poly` | `MLKEMPoly.cry`'s bit-vector forms, each proved equal to its FIPS 203 function | 4 min |
 | ML-KEM NTT | `mlkem_ntt`, `mlkem_ntt_inv`, the layer functions they call, `mlkem_fqmul`, `mlkem_mont`, `mlkem_barrett` | `MLKEMNTT.cry`'s i16 forms, proved to be FIPS 203's NTT (`NTT`) and R times its NTT^-1 (`NTTInv`) for coefficients in (−q, q), through a residue form and Z q, layer by layer (`proofs/mlkem_ntt.saw`) | 51 min |
 | ML-KEM base multiplication | `mlkem_basemul_acc` (k = 2, 3, 4), with `mlkem_fqmul`, `mlkem_mont`, `mlkem_barrett` | `MLKEMBaseMul.cry`'s i16 form, proved to be R^-1 times FIPS 203's sum of k `MultiplyNTTs` products, for a's coefficients in [0, 2^12) and b's below q/2, through residues and Z q, a coefficient pair at a time (`proofs/mlkem_basemul.saw`) | 11 min |
@@ -134,7 +137,9 @@ whole ones. In particular:
   the proved functions (sampling, hashing, key generation, encapsulation
   and decapsulation), and the step from the per-coefficient encoding
   lemmas to whole polynomials.
-- **Every other algorithm:** SHA-1, SHA-384/512, SHA-3 and SHAKE,
+- **SHA-3 and SHAKE above Keccak-f:** absorbing (`keccak_xor_f` with lanes
+  to absorb), padding and squeezing, and the streaming hasher.
+- **Every other algorithm:** SHA-1, SHA-384/512,
   BLAKE2, HMAC, CMAC, Poly1305; AES, GCM, Camellia, AES Key Wrap and the
   legacy ciphers; HKDF, PBKDF2, scrypt, Argon2, bcrypt; X25519, Ed25519,
   X448, Ed448, the NIST and brainpool curves (ECDH, ECDSA), RSA, DSA,

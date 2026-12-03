@@ -1,0 +1,173 @@
+/*
+ * Keccak-f[1600] (FIPS 202): the permutation as FIPS 202 defines it, and as
+ * goose-crypto computes it, on 25 64-bit lanes, a round at a time.
+ *
+ * The FIPS functions below are cryptol-specs'
+ * Primitive/Keyless/Hash/SHA3/Specification.cry, whose step mappings are
+ * private to its parameterized module: copied here for b = 1600 (w = 64,
+ * ell = 6, nr = 24), the Greek names spelled out. Copyright (c) 2013-2025
+ * Galois Inc., BSD 3-Clause (see cryptol-specs' LICENSE).
+ */
+module KeccakF where
+
+/* -- FIPS 202, from cryptol-specs, b = 1600 --------------------------------- */
+
+type State = [5][5][64]
+
+unflatten : [1600] -> State
+unflatten S = transpose (groupBy (reverse (groupBy`{64} (reverse S))))
+
+flatten : State -> [1600]
+flatten A = reverse (join (reverse (join (transpose A))))
+
+theta : State -> State
+theta A = A' where
+    C = [ A@x@0 ^ A@x@1 ^ A@x@2 ^ A@x@3 ^ A@x@4 | x <- [0..4] ]
+    D = [ C @ ((x - 1) % 5) ^ (C @ ((x + 1) % 5) <<< 1) | x <- [0..4] ]
+    A' = [[ A@x@y ^ D@x | y <- [0..4]] | x <- [0..4] ]
+
+rho : State -> State
+rho A = groupBy [ a <<< offset | a <- join A | offset <- t_offsets ]
+  where
+    t_offsets = [
+        0x000, 0x024, 0x003, 0x069, 0x0d2,
+        0x001, 0x12c, 0x00a, 0x02d, 0x042,
+        0x0be, 0x006, 0x0ab, 0x00f, 0x0fd,
+        0x01c, 0x037, 0x099, 0x015, 0x078,
+        0x05b, 0x114, 0x0e7, 0x088, 0x04e
+    ] : [25][12]
+
+pi : State -> State
+pi A = [[ A @((x + 3 * y) % 5) @x | y <- [0..4]] | x <- [0..4]]
+
+chi : State -> State
+chi A = [[ A @x @y ^ (~A @((x + 1) % 5) @y && A @((x + 2) % 5) @y) | y <- [0..4]] | x <- [0..4]]
+
+rc_hardcoded : Integer -> Bit
+rc_hardcoded t = constants @ t'
+  where
+    constants = join [ 0x80b1e87f90a7d57062b32fde6ee54a25, 0xa339e361175edf0d35b504ec9303a471 ]
+    t' = fromInteger (t % 255) : [8]
+
+iota : State -> Integer -> State
+iota A ir = [[ if (x == 0) && (y == 0) then A@0@0 ^ RC else A@x@y | y <- [0..4]] | x <- [0..4]]
+  where
+    RCs = [zero] # [ RC' ^ (zext`{64} [rc_hardcoded (toInteger j + 7 * ir)] << (2^^j - 1))
+                   | RC' <- RCs | j <- [0 .. 6 : [3]] ]
+    RC = RCs ! 0 : [64]
+
+Rnd : State -> Integer -> State
+Rnd A ir = iota (chi (pi (rho (theta A)))) ir
+
+// Keccak-p[1600, 24], which is Keccak-f[1600].
+Keccak_f : [1600] -> [1600]
+Keccak_f S = flatten (As ! 0)
+  where
+    As = [unflatten S] # [ Rnd A (24 - r) | A <- As | r <- [24, 23 .. 1 : Integer] ]
+
+/* -- goose-crypto's form: 25 lanes, lane x + 5y the u64 at a[x + 5y] -------- */
+
+type Lanes = [25][64]
+
+// The spec's state of the lanes: unflatten reverses each lane's bits, so its
+// A@x@y is the lane's 64-bit value as Cryptol writes it.
+toState : Lanes -> State
+toState l = [[ l @ (x + 5 * y) | y <- [0 .. 4 : [8]]] | x <- [0 .. 4 : [8]]]
+
+toLanes : State -> Lanes
+toLanes A = [ A @ (i % 5) @ (i / 5) | i <- [0 .. 24 : [8]] ]
+
+// KECCAK_RC.
+KECCAK_RC : [24][64]
+KECCAK_RC = [
+    0x0000000000000001, 0x0000000000008082, 0x800000000000808a, 0x8000000080008000,
+    0x000000000000808b, 0x0000000080000001, 0x8000000080008081, 0x8000000000008009,
+    0x000000000000008a, 0x0000000000000088, 0x0000000080008009, 0x000000008000000a,
+    0x000000008000808b, 0x800000000000008b, 0x8000000000008089, 0x8000000000008003,
+    0x8000000000008002, 0x8000000000000080, 0x000000000000800a, 0x800000008000000a,
+    0x8000000080008081, 0x8000000000008080, 0x0000000080000001, 0x8000000080008008
+]
+
+// keccak_round, transcribed: theta's parities c and mixes d, then each
+// output plane from its five rotated lanes through chi, iota on lane 0.
+roundImpl : Lanes -> [64] -> Lanes
+roundImpl a rc = [e0, e1, e2, e3, e4, e5, e6, e7, e8, e9, e10, e11, e12,
+                  e13, e14, e15, e16, e17, e18, e19, e20, e21, e22, e23, e24]
+  where
+    c0 = a@0 ^ a@5 ^ a@10 ^ a@15 ^ a@20
+    c1 = a@1 ^ a@6 ^ a@11 ^ a@16 ^ a@21
+    c2 = a@2 ^ a@7 ^ a@12 ^ a@17 ^ a@22
+    c3 = a@3 ^ a@8 ^ a@13 ^ a@18 ^ a@23
+    c4 = a@4 ^ a@9 ^ a@14 ^ a@19 ^ a@24
+    d0 = c4 ^ (c1 <<< 1)
+    d1 = c0 ^ (c2 <<< 1)
+    d2 = c1 ^ (c3 <<< 1)
+    d3 = c2 ^ (c4 <<< 1)
+    d4 = c3 ^ (c0 <<< 1)
+    b0_0 = a@0 ^ d0
+    b1_0 = (a@6 ^ d1) <<< 44
+    b2_0 = (a@12 ^ d2) <<< 43
+    b3_0 = (a@18 ^ d3) <<< 21
+    b4_0 = (a@24 ^ d4) <<< 14
+    e0 = b0_0 ^ (~b1_0 && b2_0) ^ rc
+    e1 = b1_0 ^ (~b2_0 && b3_0)
+    e2 = b2_0 ^ (~b3_0 && b4_0)
+    e3 = b3_0 ^ (~b4_0 && b0_0)
+    e4 = b4_0 ^ (~b0_0 && b1_0)
+    b0_1 = (a@3 ^ d3) <<< 28
+    b1_1 = (a@9 ^ d4) <<< 20
+    b2_1 = (a@10 ^ d0) <<< 3
+    b3_1 = (a@16 ^ d1) <<< 45
+    b4_1 = (a@22 ^ d2) <<< 61
+    e5 = b0_1 ^ (~b1_1 && b2_1)
+    e6 = b1_1 ^ (~b2_1 && b3_1)
+    e7 = b2_1 ^ (~b3_1 && b4_1)
+    e8 = b3_1 ^ (~b4_1 && b0_1)
+    e9 = b4_1 ^ (~b0_1 && b1_1)
+    b0_2 = (a@1 ^ d1) <<< 1
+    b1_2 = (a@7 ^ d2) <<< 6
+    b2_2 = (a@13 ^ d3) <<< 25
+    b3_2 = (a@19 ^ d4) <<< 8
+    b4_2 = (a@20 ^ d0) <<< 18
+    e10 = b0_2 ^ (~b1_2 && b2_2)
+    e11 = b1_2 ^ (~b2_2 && b3_2)
+    e12 = b2_2 ^ (~b3_2 && b4_2)
+    e13 = b3_2 ^ (~b4_2 && b0_2)
+    e14 = b4_2 ^ (~b0_2 && b1_2)
+    b0_3 = (a@4 ^ d4) <<< 27
+    b1_3 = (a@5 ^ d0) <<< 36
+    b2_3 = (a@11 ^ d1) <<< 10
+    b3_3 = (a@17 ^ d2) <<< 15
+    b4_3 = (a@23 ^ d3) <<< 56
+    e15 = b0_3 ^ (~b1_3 && b2_3)
+    e16 = b1_3 ^ (~b2_3 && b3_3)
+    e17 = b2_3 ^ (~b3_3 && b4_3)
+    e18 = b3_3 ^ (~b4_3 && b0_3)
+    e19 = b4_3 ^ (~b0_3 && b1_3)
+    b0_4 = (a@2 ^ d2) <<< 62
+    b1_4 = (a@8 ^ d3) <<< 55
+    b2_4 = (a@14 ^ d4) <<< 39
+    b3_4 = (a@15 ^ d0) <<< 41
+    b4_4 = (a@21 ^ d1) <<< 2
+    e20 = b0_4 ^ (~b1_4 && b2_4)
+    e21 = b1_4 ^ (~b2_4 && b3_4)
+    e22 = b2_4 ^ (~b3_4 && b4_4)
+    e23 = b3_4 ^ (~b4_4 && b0_4)
+    e24 = b4_4 ^ (~b0_4 && b1_4)
+
+// The 24 rounds, as keccak_f and keccak_f2 run them.
+keccakImpl : Lanes -> Lanes
+keccakImpl a = foldl roundImpl a KECCAK_RC
+
+/* -- The two agree -------------------------------------------------------- */
+
+// Round i of goose-crypto's form is FIPS 202's round i on the state.
+property roundIsFIPS (l : Lanes) (i : [5]) =
+    i < 24 ==> toState (roundImpl l (KECCAK_RC @ i)) == Rnd (toState l) (toInteger i)
+
+// The whole permutation, on the lanes as FIPS 202's 1600-bit string has
+// them.
+property keccakIsFIPS (l : Lanes) =
+    keccakImpl l == toLanes (unflatten (Keccak_f (flatten (toState l))))
+
+property lanesRoundTrip (l : Lanes) = toLanes (toState l) == l
