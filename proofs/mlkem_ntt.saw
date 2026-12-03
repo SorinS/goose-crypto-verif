@@ -1,0 +1,405 @@
+// goose-crypto's ML-KEM NTT (bignum.mlkem) against FIPS 203, in steps that
+// each stay inside one theory (specs/MLKEMNTT.cry says why):
+//
+//   1. scalar lemmas on bit-vectors: a twiddle product (fqmul by each table
+//      entry) is multiplication of residues, the butterfly's sum and
+//      difference add residues, Barrett keeps the residue;
+//   2. each layer as goose-crypto computes it, on i16s, against the same
+//      layer on residues in [0, q), with the arithmetic uninterpreted and
+//      the lemmas of step 1 inserted at each butterfly;
+//   3. each layer on residues against FIPS 203's layer in Z q, through
+//      lemmas about one 12-bit value (proved for all 4096 values, then
+//      lifted) and one lemma per butterfly;
+//   4. the seven layers together against FIPS 203's NTT and NTT^-1;
+//   5. the C (mlkem_ntt, mlkem_ntt_inv and the functions they call)
+//      against the i16 forms of step 2.
+//
+// Solvers do not relate computed bit-vectors to integers at these ranges,
+// so no goal here mixes the two, and none leaves a solver to carry Z q's
+// equality through an uninterpreted function: those steps are rewriting.
+
+enable_experimental;
+import "../specs/MLKEMNTT.cry";
+
+let unint = ["fqmulBV", "barrettBV", "canon", "addq", "subq", "mulq"];
+
+/* -- 1. Scalar lemmas ------------------------------------------------------ */
+
+// One per twiddle: ZETAS[k] for k = 1 .. 127 (entry 0 is never used).
+let tw_lemma k = prove_print bitwuzla
+    {{ \y -> twLemma (ZETAS @ (`k : [8])) (zetaR @ (`k : [8])) y }};
+tw <- for (eval_list {{ [1 .. 127] : [127][8] }}) (\k -> do {
+    let kk = eval_int k;
+    tw_lemma kk;
+});
+let tw_at k = nth tw (eval_int {{ k - 1 : [8] }});
+
+add_thm <- prove_print bitwuzla {{ \x t -> addLemma x t }};
+barrett_thm <- prove_print bitwuzla {{ \a -> barrettLemma a }};
+print "Proved: the twiddle, butterfly and Barrett lemmas";
+
+/* -- 2. Layers: i16s against residues --------------------------------------- */
+
+// Butterfly n of a layer of half-length len: block n / len, index n % len;
+// its coefficients are f[s + j] and f[s + len + j].
+let lo len n = {{ 2 * `len * (zext n / `len) + zext n % `len : [16] }};
+let hi len n = {{ 2 * `len * (zext n / `len) + `len + zext n % `len : [16] }};
+let butterflies = eval_list {{ [0 .. 127] : [128][8] }};
+
+// Forward layer len from twiddle k0, inputs below L q: outputs below
+// (L + 1) q, and their residues are nttLayerRef's.
+let fwd_layer len k0 L = prove_print (do {
+    f <- goal_intro "f";
+    for butterflies (\n -> do {
+        let il = lo len n;
+        let ih = hi len n;
+        let x = {{ f @ il }};
+        let y = {{ f @ ih }};
+        let k = eval_int {{ `k0 + zext n / `len : [16] }};
+        goal_insert_and_specialize (tw_at {{ `k : [8] }}) [y];
+        goal_insert_and_specialize add_thm [x, {{ fqmulBV (ZETAS @ (`k : [8])) y }}];
+    });
+    w4_unint_z3 unint;
+  }) {{ \f -> all (\v -> inr v (`L * 3329)) f ==>
+           (map canon (nttLayerBV`{len} `k0 f) == nttLayerRef`{len} `k0 (map canon f)
+            /\ all (\v -> inr v ((`L + 1) * 3329)) (nttLayerBV`{len} `k0 f)) }};
+
+// Inverse layer len from twiddle k0 (counting down), inputs in (-q, q):
+// outputs in (-q, q), and their residues are invLayerRef's.
+let inv_layer len k0 = prove_print (do {
+    f <- goal_intro "f";
+    for butterflies (\n -> do {
+        let il = lo len n;
+        let ih = hi len n;
+        let x = {{ f @ il }};
+        let y = {{ f @ ih }};
+        let k = eval_int {{ `k0 - zext n / `len : [16] }};
+        goal_insert_and_specialize add_thm [x, y];
+        goal_insert_and_specialize add_thm [y, x];
+        goal_insert_and_specialize barrett_thm [{{ x + y }}];
+        goal_insert_and_specialize (tw_at {{ `k : [8] }}) [{{ y - x }}];
+    });
+    w4_unint_z3 unint;
+  }) {{ \f -> all (\v -> inr v 3329) f ==>
+           (map canon (invLayerBV`{len} `k0 f) == invLayerRef`{len} `k0 (map canon f)
+            /\ all (\v -> inr v 3329) (invLayerBV`{len} `k0 f)) }};
+
+fwd1 <- fwd_layer 128 1 1;
+fwd2 <- fwd_layer 64 2 2;
+fwd3 <- fwd_layer 32 4 3;
+fwd4 <- fwd_layer 16 8 4;
+fwd5 <- fwd_layer 8 16 5;
+fwd6 <- fwd_layer 4 32 6;
+fwd7 <- fwd_layer 2 64 7;
+inv1 <- inv_layer 2 127;
+inv2 <- inv_layer 4 63;
+inv3 <- inv_layer 8 31;
+inv4 <- inv_layer 16 15;
+inv5 <- inv_layer 32 7;
+inv6 <- inv_layer 64 3;
+inv7 <- inv_layer 128 1;
+print "Proved: the 14 layers against their residue forms";
+
+/* -- 3. Layers: residues against Z q ---------------------------------------- */
+
+red13 <- prove_print z3 {{ \(s : [13]) -> redLemma s }};
+drop13 <- prove_print z3 {{ \(s : [13]) -> dropLemma s }};
+sum_thm <- prove_print z3 {{ \a b -> sumLemma a b }};
+sub_add <- prove_print bitwuzla {{ \a b -> subAdd a b }};
+// Negation in Z q: for all 4096 values by evaluation, then for a symbolic
+// b with negZ uninterpreted (as the twiddle products below).
+neg_tab <- prove_print z3 {{ all negZ [0 .. 4095 : [12]] }};
+neg_thm <- prove_print (do { goal_insert neg_tab; w4_unint_bitwuzla ["negZ"]; }) {{ \b -> negZ b }};
+
+phi_add <- prove_print (do {
+    a <- goal_intro "a";
+    b <- goal_intro "b";
+    let s = {{ zext a + zext b : [13] }};
+    goal_insert_and_specialize sum_thm [a, b];
+    goal_insert_and_specialize red13 [s];
+    goal_insert_and_specialize drop13 [{{ s % 3329 }}];
+    w4_unint_z3 ["phiN"];
+  }) {{ \a b -> phiAdd a b }};
+phi_sub <- prove_print (do {
+    a <- goal_intro "a";
+    b <- goal_intro "b";
+    goal_insert_and_specialize sub_add [a, b];
+    goal_insert_and_specialize phi_add [a, {{ negq b }}];
+    goal_insert_and_specialize neg_thm [b];
+    w4_unint_z3 ["phiN", "addq", "subq", "negq"];
+  }) {{ \a b -> phiSub a b }};
+// Multiplication by a twiddle's residue is multiplication by FIPS's
+// twiddle, one lemma per table entry: true for each of the 4096 values of
+// b by evaluation, then for a symbolic b with mulZ uninterpreted, which
+// leaves bitwuzla only congruence (specs/MLKEMNTT.cry says why).
+let by_table tab goal = prove_print (do { goal_insert tab; w4_unint_bitwuzla ["mulZ", "mul512Z"]; }) goal;
+print "   the twiddle products";
+mulk <- for (eval_list {{ [1 .. 127] : [127][8] }}) (\k -> do {
+    print (str_concat "   twiddle " (show (eval_int k)));
+    tab <- prove_print z3 {{ all (\x -> mulZ k x) [0 .. 4095 : [12]] }};
+    by_table tab {{ \b -> mulZ k b }};
+});
+let mul_at k = nth mulk (eval_int {{ k - 1 : [8] }});
+
+let unint_z = ["phiN", "addq", "subq", "mulq"];
+
+// Each twiddle's butterflies into Z q, forward and inverse, from phi_add,
+// phi_sub and its product; the layers then only match these. Yices (or
+// cvc5) proves each in seconds; SAW's z3 (4.8.14) does not finish some
+// (k = 2's inverse ran past 3 minutes), though z3 4.8.8 does.
+print "   the butterflies";
+fwd_bfly <- for (eval_list {{ [1 .. 127] : [127][8] }}) (\k -> do {
+    print (str_concat "   fwd butterfly " (show (eval_int k)));
+    prove_print (do {
+        x <- goal_intro "x";
+        y <- goal_intro "y";
+        let t = {{ mulq (zetaR @ k) y }};
+        goal_insert_and_specialize (mul_at k) [y];
+        goal_insert_and_specialize phi_add [x, t];
+        goal_insert_and_specialize phi_sub [x, t];
+        w4_unint_yices unint_z;
+      }) {{ \x y -> fwdBfly k x y }}; });
+inv_bfly <- for (eval_list {{ [1 .. 127] : [127][8] }}) (\k -> do {
+    print (str_concat "   inv butterfly " (show (eval_int k)));
+    prove_print (do {
+        x <- goal_intro "x";
+        y <- goal_intro "y";
+        goal_insert_and_specialize phi_add [x, y];
+        goal_insert_and_specialize phi_sub [y, x];
+        goal_insert_and_specialize (mul_at k) [{{ subq y x }}];
+        w4_unint_yices unint_z;
+      }) {{ \x y -> invBfly k x y }}; });
+
+let unint_layer = concat unint_z ["bflyAddZ", "bflySubZ", "invAddZ", "invSubZ"];
+
+let fwd_cross len k0 = do { print (str_concat "   forward layer, len " (show len)); prove_print (do {
+    f <- goal_intro "f";
+    for butterflies (\n -> do {
+        let k = eval_int {{ `k0 + zext n / `len : [16] }};
+        let il = lo len n;
+        let ih = hi len n;
+        goal_insert_and_specialize (nth fwd_bfly (eval_int {{ `k - 1 : [8] }})) [{{ f @ il }}, {{ f @ ih }}];
+    });
+    w4_unint_z3 unint_layer;
+  }) {{ \f -> map phiN (nttLayerRef`{len} `k0 f) == nttLayerZ`{len} `k0 (map phiN f) }}; };
+
+let inv_cross len k0 = do { print (str_concat "   inverse layer, len " (show len)); prove_print (do {
+    f <- goal_intro "f";
+    for butterflies (\n -> do {
+        let k = eval_int {{ `k0 - zext n / `len : [16] }};
+        let il = lo len n;
+        let ih = hi len n;
+        goal_insert_and_specialize (nth inv_bfly (eval_int {{ `k - 1 : [8] }})) [{{ f @ il }}, {{ f @ ih }}];
+    });
+    w4_unint_z3 unint_layer;
+  }) {{ \f -> map phiN (invLayerRef`{len} `k0 f) == invLayerZ`{len} `k0 (map phiN f) }}; };
+
+fz1 <- fwd_cross 128 1;
+fz2 <- fwd_cross 64 2;
+fz3 <- fwd_cross 32 4;
+fz4 <- fwd_cross 16 8;
+fz5 <- fwd_cross 8 16;
+fz6 <- fwd_cross 4 32;
+fz7 <- fwd_cross 2 64;
+iz1 <- inv_cross 2 127;
+iz2 <- inv_cross 4 63;
+iz3 <- inv_cross 8 31;
+iz4 <- inv_cross 16 15;
+iz5 <- inv_cross 32 7;
+iz6 <- inv_cross 64 3;
+iz7 <- inv_cross 128 1;
+print "Proved: the 14 residue layers against FIPS 203's arithmetic in Z q";
+
+/* -- 4. The whole transforms ------------------------------------------------ */
+
+scale_thm <- prove_print bitwuzla {{ \y -> scaleLemma y }};
+tab512 <- prove_print z3 {{ all mul512Z [0 .. 4095 : [12]] }};
+mul512 <- by_table tab512 {{ \b -> mul512Z b }};
+iter_ntt <- prove_print z3 {{ \f -> NTT f == nttZ f }};
+// FIPS 203's NTT^-1 scales by recip 128, which SAW cannot evaluate in Z q
+// ("Unimplemented: recip IntMod"). Its value is admitted, as Cryptol
+// evaluates it, and rewritten in; 128 * 3303 == 1 makes it the one inverse
+// there is, q being prime.
+inv128 <- prove_print z3 {{ (128 * 3303 : Z q) == 1 }};
+recip128 <- prove_print (admit "recip 128 is 3303 in Z q: Cryptol evaluates it so, and inv128")
+    {{ (recip 128 : Z q) == 3303 }};
+let no_recip = simplify (addsimp recip128 empty_ss);
+iter_inv <- prove_print (do { unfolding ["NTTInv", "fast_invntt"]; no_recip; w4_unint_z3 []; }) {{ \f -> NTTInv f == [ x * 3303 | x <- invnttZ' f ] }};
+let coefs = eval_list {{ [0 .. 255] : [256][8] }};
+
+// Each transform in three goals, each only congruence: the i16 layers
+// against the residue layers (and the bounds), the residue layers against
+// Z q, then the two with Barrett (or the final scaling) and FIPS 203's form.
+print "-- the forward transform";
+ntt_bv <- prove_print (do {
+    f <- goal_intro "f";
+    let g1 = {{ nttLayerBV`{128} 1 f }};
+    let g2 = {{ nttLayerBV`{64} 2 g1 }};
+    let g3 = {{ nttLayerBV`{32} 4 g2 }};
+    let g4 = {{ nttLayerBV`{16} 8 g3 }};
+    let g5 = {{ nttLayerBV`{8} 16 g4 }};
+    let g6 = {{ nttLayerBV`{4} 32 g5 }};
+    goal_insert_and_specialize fwd1 [f];
+    goal_insert_and_specialize fwd2 [g1];
+    goal_insert_and_specialize fwd3 [g2];
+    goal_insert_and_specialize fwd4 [g3];
+    goal_insert_and_specialize fwd5 [g4];
+    goal_insert_and_specialize fwd6 [g5];
+    goal_insert_and_specialize fwd7 [g6];
+    w4_unint_z3 ["nttLayerBV", "nttLayerRef", "canon"];
+  }) {{ \f -> all (\x -> inr x 3329) f ==>
+           (map canon (nttLayersBV f) == nttRef (map canon f) /\ all (\x -> inr x 26632) (nttLayersBV f)) }};
+// The residue layers are rewritten into the Z q layers, outermost first:
+// solvers see Z q's equality modulo q, but an uninterpreted layer's
+// argument as integers, so they cannot chain these lemmas themselves.
+// (The lemmas are stated residues first: z3 proves the layers so in about
+// 9 s each, and the same goals the other way round not in an hour.)
+ntt_z <- prove_print (do {
+    unfolding ["nttZ", "nttRef"];
+    simplify (addsimps [fz1, fz2, fz3, fz4, fz5, fz6, fz7] empty_ss);
+    w4_unint_z3 ["nttLayerRef", "nttLayerZ", "phiN"];
+  }) {{ \r -> nttZ (map phiN r) == map phiN (nttRef r) }};
+// NTT and nttZ rewritten away (iter_ntt, ntt_z); what is left is
+// congruence over bit-vectors.
+ntt_correct <- prove_print (do {
+    unfolding ["nttCorrect"];
+    simplify (addsimps [iter_ntt, ntt_z] empty_ss);
+    f <- goal_intro "f";
+    goal_insert_and_specialize ntt_bv [f];
+    for coefs (\i -> goal_insert_and_specialize barrett_thm [{{ nttLayersBV f @ i }}]);
+    w4_unint_z3 ["nttLayersBV", "nttRef", "barrettBV", "canon", "phiN"];
+  }) {{ \f -> nttCorrect f }};
+print "Proved: nttBV is FIPS 203's NTT";
+
+print "-- the inverse transform";
+inv_bv <- prove_print (do {
+    f <- goal_intro "f";
+    let g1 = {{ invLayerBV`{2} 127 f }};
+    let g2 = {{ invLayerBV`{4} 63 g1 }};
+    let g3 = {{ invLayerBV`{8} 31 g2 }};
+    let g4 = {{ invLayerBV`{16} 15 g3 }};
+    let g5 = {{ invLayerBV`{32} 7 g4 }};
+    let g6 = {{ invLayerBV`{64} 3 g5 }};
+    goal_insert_and_specialize inv1 [f];
+    goal_insert_and_specialize inv2 [g1];
+    goal_insert_and_specialize inv3 [g2];
+    goal_insert_and_specialize inv4 [g3];
+    goal_insert_and_specialize inv5 [g4];
+    goal_insert_and_specialize inv6 [g5];
+    goal_insert_and_specialize inv7 [g6];
+    w4_unint_z3 ["invLayerBV", "invLayerRef", "canon"];
+  }) {{ \f -> all (\x -> inr x 3329) f ==>
+           (map canon (invLayersBV f) == invRef (map canon f) /\ all (\x -> inr x 3329) (invLayersBV f)) }};
+inv_z <- prove_print (do {
+    unfolding ["invnttZ'", "invRef"];
+    simplify (addsimps [iz1, iz2, iz3, iz4, iz5, iz6, iz7] empty_ss);
+    w4_unint_z3 ["invLayerRef", "invLayerZ", "phiN"];
+  }) {{ \r -> invnttZ' (map phiN r) == map phiN (invRef r) }};
+scale_z <- prove_print (w4_unint_yices []) {{ \w -> scaleZ w }};
+// The final scaling, on i16s: fqmul by 1441 is mulq 512 of the residue.
+inv_canon <- prove_print (do {
+    f <- goal_intro "f";
+    goal_insert_and_specialize inv_bv [f];
+    for coefs (\i -> goal_insert_and_specialize scale_thm [{{ invLayersBV f @ i }}]);
+    w4_unint_z3 ["invLayersBV", "invRef", "fqmulBV", "mulq", "canon"];
+  }) {{ \f -> all (\x -> inr x 3329) f ==>
+           (map canon (invBV f) == map (mulq 512) (invRef (map canon f)) /\ all (\x -> inr x 3329) (invBV f)) }};
+// NTTInv and invnttZ' are rewritten away (iter_inv, inv_z), as ntt_z does:
+// a solver cannot carry Z q's equality into 512 * and 65536 * of their
+// results. What is left matches mul512 and scale_z at each coefficient.
+inv_correct <- prove_print (do {
+    unfolding ["invCorrect"];
+    simplify (addsimps [iter_inv, inv_z] empty_ss);
+    f <- goal_intro "f";
+    let r = {{ invRef (map canon f) }};
+    goal_insert_and_specialize inv_canon [f];
+    for coefs (\i -> do {
+        goal_insert_and_specialize mul512 [{{ r @ i }}];
+        goal_insert_and_specialize scale_z [{{ phiN (r @ i) }}];
+    });
+    w4_unint_z3 ["invLayersBV", "invRef", "fqmulBV", "mulq", "canon", "phiN"];
+  }) {{ \f -> invCorrect f }};
+print "Proved: invBV is R times FIPS 203's NTT^-1";
+
+/* -- 5. The C against the bit-vector forms ---------------------------------- */
+
+m <- llvm_load_module "../build/mlkem.bc";
+let i16 = llvm_int 16;
+let i32 = llvm_int 32;
+let i64 = llvm_int 64;
+
+// MLKEM_ZETAS, in goose's struct of globals (field 15 of gs_globals_t),
+// which the program's start-up fills: the proofs assume the table, and
+// specs/MLKEMNTT.cry's ZETAS is the source's, checked against FIPS 203's
+// twiddles by the twiddle lemmas of step 1.
+let zetas_ptr = llvm_elem (llvm_elem (llvm_global "gs_globals_main") 15) 0;
+let zetas_pre = do {
+    llvm_alloc_global "gs_globals_main";
+    llvm_points_to zetas_ptr (llvm_term {{ ZETAS }});
+};
+let zetas_post = llvm_points_to zetas_ptr (llvm_term {{ ZETAS }});
+
+// A polynomial in place: 256 i16s behind a 1-byte-aligned pointer.
+let poly name = do {
+    f <- llvm_fresh_var name (llvm_array 256 i16);
+    p <- llvm_alloc_aligned 1 (llvm_array 256 i16);
+    llvm_points_to p (llvm_term f);
+    return (f, p);
+};
+
+let mont_spec = do {
+    a <- llvm_fresh_var "a" i32;
+    llvm_execute_func [llvm_term a];
+    llvm_return (llvm_term {{ montBV a }});
+};
+let barrett_spec = do {
+    a <- llvm_fresh_var "a" i16;
+    llvm_execute_func [llvm_term a];
+    llvm_return (llvm_term {{ barrettBV a }});
+};
+let fqmul_spec = do {
+    a <- llvm_fresh_var "a" i16;
+    b <- llvm_fresh_var "b" i16;
+    llvm_execute_func [llvm_term a, llvm_term b];
+    llvm_return (llvm_term {{ fqmulBV a b }});
+};
+let layer_spec len k = do {
+    zetas_pre;
+    (f, p) <- poly "f";
+    llvm_execute_func [p, llvm_term {{ 256 : [64] }}, llvm_term {{ `len : [64] }}, llvm_term {{ `k : [64] }}];
+    llvm_points_to p (llvm_term {{ nttLayerBV`{len} `k f }});
+    zetas_post;
+};
+let inv_layer_spec len k = do {
+    zetas_pre;
+    (f, p) <- poly "f";
+    llvm_execute_func [p, llvm_term {{ 256 : [64] }}, llvm_term {{ `len : [64] }}, llvm_term {{ `k : [64] }}];
+    llvm_points_to p (llvm_term {{ invLayerBV`{len} `k f }});
+    zetas_post;
+};
+let ntt_spec = do {
+    zetas_pre;
+    (f, p) <- poly "f";
+    llvm_execute_func [p, llvm_term {{ 256 : [64] }}];
+    llvm_points_to p (llvm_term {{ nttBV f }});
+    zetas_post;
+};
+let ntt_inv_spec = do {
+    zetas_pre;
+    (f, p) <- poly "f";
+    llvm_execute_func [p, llvm_term {{ 256 : [64] }}];
+    llvm_points_to p (llvm_term {{ invBV f }});
+    zetas_post;
+};
+
+mont_ov <- llvm_verify m "bignum_mlkem_mont_g6" [] true mont_spec (w4_unint_z3 []);
+barrett_ov <- llvm_verify m "bignum_mlkem_barrett_g6" [] true barrett_spec (w4_unint_z3 []);
+fqmul_ov <- llvm_verify m "bignum_mlkem_fqmul_g6" [mont_ov] true fqmul_spec (w4_unint_z3 ["montBV"]);
+fwd_ovs <- for [(128, 1), (64, 2), (32, 4), (16, 8), (8, 16), (4, 32), (2, 64)] (\(len, k) ->
+    llvm_verify m "bignum_mlkem_ntt_layer_g6" [fqmul_ov] true (layer_spec len k) (w4_unint_z3 ["fqmulBV"]));
+inv_ovs <- for [(2, 127), (4, 63), (8, 31), (16, 15), (32, 7), (64, 3), (128, 1)] (\(len, k) ->
+    llvm_verify m "bignum_mlkem_ntt_inv_layer_g6" [fqmul_ov, barrett_ov] true (inv_layer_spec len k)
+        (w4_unint_z3 ["fqmulBV", "barrettBV"]));
+llvm_verify m "ntt_g" (concat fwd_ovs [barrett_ov]) true ntt_spec (w4_unint_z3 ["nttLayerBV", "barrettBV"]);
+llvm_verify m "ntt_inv_g" (concat inv_ovs [fqmul_ov]) true ntt_inv_spec (w4_unint_z3 ["invLayerBV", "fqmulBV"]);
+print "Proved: mlkem_ntt and mlkem_ntt_inv compute nttBV and invBV";

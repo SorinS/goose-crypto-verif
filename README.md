@@ -69,6 +69,7 @@ an override:
 | ChaCha20 | `chacha_qr`, `chacha_dround`, `chacha20_block`, `chacha20_blocks4` | cryptol-specs' RFC ChaCha20 (`qround`, `cdround`, `stream`) | 4 s |
 | SHA-256 | `sha256_round`, `_8`, `_16`, `_sched`, `sha256_blocks1` (1 and 2 blocks), the harness's `blocks1` | `SHA256Impl.cry`, itself proved equal to FIPS 180-4's compression (`SHA256Compress.cry`) round by round | 7 s |
 | ML-KEM | `mlkem_canon`, `_compress`, `_decompress` (d = 4, 5, 10, 11), `_pack`, `_unpack` (and d = 12), `mlkem_encode12`, `_decode12`, `_compress_poly`, `_decompress_poly` | `MLKEMPoly.cry`'s bit-vector forms, each proved equal to its FIPS 203 function | 4 min |
+| ML-KEM NTT | `mlkem_ntt`, `mlkem_ntt_inv`, the layer functions they call, `mlkem_fqmul`, `mlkem_mont`, `mlkem_barrett` | `MLKEMNTT.cry`'s i16 forms, proved to be FIPS 203's NTT (`NTT`) and R times its NTT^-1 (`NTTInv`) for coefficients in (−q, q), through a residue form and Z q, layer by layer (`proofs/mlkem_ntt.saw`) | 51 min |
 
 Each proof also shows that the function cannot reach the runtime's
 failures (bounds, asserts) on the inputs it covers.
@@ -91,6 +92,13 @@ What is checked rather than proved:
   functions are then FIPS 203's (`ByteEncode_d (Compress_d f)` with f's
   coefficients mod q) follows by applying those lemmas pointwise; the step
   is not yet mechanized.
+- The NTT proof admits one fact: that `recip 128` in Z q is 3303. FIPS
+  203's NTT^-1 multiplies by it, and SAW cannot evaluate `recip` in Z q
+  ("Unimplemented: recip IntMod"). Cryptol evaluates it to 3303, and the
+  proof shows 128 · 3303 = 1, so 3303 is the only possible value (q is
+  prime).
+- The NTT proofs hold for input coefficients in (−q, q), as goose-crypto's
+  ML-KEM supplies them; that its callers do is not proved.
 
 Where goose-crypto differs from FIPS 203 on purpose, the proofs say so:
 `mlkem_decode12` returns the 12-bit values unreduced (FIPS 203's
@@ -113,7 +121,7 @@ whole ones. In particular:
 - **The rest of each proved algorithm.** ChaCha20: the keystream XOR over
   a message and the counter; Poly1305, so not ChaCha20-Poly1305. SHA-256:
   padding, the streaming hasher, and HMAC on top. ML-KEM: the NTT, inverse
-  NTT and base multiplication (in progress), and the KEM above them.
+  base multiplication, and the KEM above them.
 - **Every other algorithm:** SHA-1, SHA-384/512, SHA-3 and SHAKE,
   BLAKE2, HMAC, CMAC, Poly1305; AES, GCM, Camellia, AES Key Wrap and the
   legacy ciphers; HKDF, PBKDF2, scrypt, Argon2, bcrypt; X25519, Ed25519,
