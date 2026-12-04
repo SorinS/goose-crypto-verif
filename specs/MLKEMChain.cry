@@ -12,7 +12,7 @@ import MLKEMNTT (q, phiN, canon, inr, barrettBV, fqmulBV, mulq, toZqS, invLayerZ
 import MLKEMBaseMul (basemulBV, sumNTTs, polyZ)
 import MLKEMPoly as P
 import MLKEMSample (SampleNTT, SamplePolyCBD, PRF)
-import MLKEMKPKE (sampleBV, cbdPoly, noiseBV, matrixBV, encode12BV)
+import MLKEMKPKE (sampleBV, cbdPoly, noiseBV, matrixBV, encode12BV, compressPolyBV)
 
 // Decompress_d: the bit-vector form's residue is FIPS 203's, below q.
 decompOK : {d} (1 <= d, d < 12) => [d] -> Bit
@@ -216,3 +216,113 @@ keygenFh rho sigma = (join [ P::ByteEncode12 ti | ti <- tHatF`{k, eta1} rho sigm
 
 keygenBVh : {k, eta1} (fin k, k >= 1, 127 >= k, 2 <= eta1, eta1 <= 3) => [32][8] -> [32][8] -> ([384 * k + 32][8], [384 * k][8])
 keygenBVh rho sigma = (join [ encode12BV t | t <- tsK`{k, eta1} rho sigma ] # rho, join [ encode12BV si | si <- take`{k} (seBV`{k, eta1} sigma) ])
+
+/* -- Encryption, through helpers both sides share ------------------------------- */
+
+// barrett(x + z), and barrett(x + z + b), a coefficient: the residues add.
+uCoef : [16] -> [16] -> Bit
+uCoef x z = (inr x 3329 /\ inr z 3329) ==>
+    (phiN (canon t) == phiN (canon x) + phiN (canon z) /\ inr t 1665)
+  where t = barrettBV (x + z)
+
+vCoef : [16] -> [16] -> [16] -> Bit
+vCoef x z b = (inr x 3329 /\ inr z 3329 /\ inr b 3329) ==>
+    (phiN (canon t) == phiN (canon x) + phiN (canon z) + phiN (canon b) /\ inr t 1665)
+  where t = barrettBV (x + z + b)
+
+// Compress_d then ByteEncode_d, FIPS 203's.
+compF : {d} (1 <= d, d < 12) => [256](Z q) -> [32 * d][8]
+compF f = P::ByteEncode`{d} [ P::Compress`{d} x | x <- f ]
+
+// The transposed matrix, entry (i, j) SampleNTT(rho || i || j).
+aHatTF : {k} (fin k, k >= 1, 255 >= k) => [32][8] -> [k][k][256](Z q)
+aHatTF rho = [ [ SampleNTT (rho # [i] # [j]) | j <- [0 .. k - 1] : [k][8] ] | i <- [0 .. k - 1] : [k][8] ]
+
+aHatTZ : {k} (fin k, k >= 1, 255 >= k) => [32][8] -> [k][k][256](Z q)
+aHatTZ rho = [ [ polyZ (sampleBV rho i j) | j <- [0 .. k - 1] : [k][8] ] | i <- [0 .. k - 1] : [k][8] ]
+
+// e1 (nonces k .. 2k - 1, eta 2), FIPS 203's.
+e1F : {k} (fin k, k >= 1, 127 >= k) => [32][8] -> [k][256](Z q)
+e1F r = [ cbdF`{2} r n | n <- [k .. 2 * k - 1] : [k][8] ]
+
+// mlkem_noise(r, 2k + 1, k, eta1): y, e1, e2.
+noiseE : {k, eta1} (fin k, k >= 1, 127 >= k, 2 <= eta1, eta1 <= 3) => [32][8] -> [2 * k + 1][256][16]
+noiseE r = noiseBV`{2 * k + 1, k, eta1} r
+
+yBV : {k, eta1} (fin k, k >= 1, 127 >= k, 2 <= eta1, eta1 <= 3) => [32][8] -> [k][256][16]
+yBV r = map nttBV (take`{k} (noiseE`{k, eta1} r))
+
+yHatZ : {k, eta1} (fin k, k >= 1, 127 >= k, 2 <= eta1, eta1 <= 3) => [32][8] -> [k][256](Z q)
+yHatZ r = [ polyZ x | x <- yBV`{k, eta1} r ]
+
+e1BV : {k, eta1} (fin k, k >= 1, 127 >= k, 2 <= eta1, eta1 <= 3) => [32][8] -> [k][256][16]
+e1BV r = take`{front = k, back = 1} (drop`{front = k} (noiseE`{k, eta1} r))
+
+e1Z : {k, eta1} (fin k, k >= 1, 127 >= k, 2 <= eta1, eta1 <= 3) => [32][8] -> [k][256](Z q)
+e1Z r = [ polyZ x | x <- e1BV`{k, eta1} r ]
+
+// Decompress_1 of m's bits, as kpke_encrypt computes them.
+mbitV : [32][8] -> [256][16]
+mbitV m = [ (0 - zext (((m @ (x / 8)) >> (x % 8)) && 1)) && (1665 : [16]) | x <- [0 .. 255] : [256][16] ]
+
+// u's row and v, FIPS 203's and goose-crypto's.
+uRowF : {k} (fin k, k >= 1) => [k][256](Z q) -> [k][256](Z q) -> [256](Z q) -> [256](Z q)
+uRowF row y e = NTTInv (sumNTTs row y) + e
+
+uRowBV : [256][16] -> [256][16] -> [256][16]
+uRowBV w e = [ barrettBV (x + z) | x <- w | z <- e ]
+
+vF : {k} (fin k, k >= 1) => [k][256](Z q) -> [k][256](Z q) -> [256](Z q) -> [256](Z q) -> [256](Z q)
+vF t y e2 mu = NTTInv (sumNTTs t y) + e2 + mu
+
+vRowBV : [256][16] -> [256][16] -> [256][16] -> [256][16]
+vRowBV w e mb = [ barrettBV (x + z + b) | x <- w | z <- e | b <- mb ]
+
+// Row i of the transposed matrix, SampleNTT(rho || i || j), both ways.
+aRowTF : {k} (fin k, k >= 1, 255 >= k) => [32][8] -> [8] -> [k][256](Z q)
+aRowTF rho i = [ SampleNTT (rho # [i] # [j]) | j <- [0 .. k - 1] : [k][8] ]
+
+aRowZ : {k} (fin k, k >= 1, 255 >= k) => [32][8] -> [8] -> [k][256](Z q)
+aRowZ rho i = [ polyZ (sampleBV rho i j) | j <- [0 .. k - 1] : [k][8] ]
+
+aRowBV : {k} (fin k, k >= 1, 255 >= k) => [32][8] -> [8] -> [k][256][16]
+aRowBV rho i = [ sampleBV rho i j | j <- [0 .. k - 1] : [k][8] ]
+
+// The base multiplications u's row i and v take NTT^-1 of.
+bmU : {k, eta1} (fin k, k >= 1, 127 >= k, 2 <= eta1, eta1 <= 3) => [32][8] -> [32][8] -> [8] -> [256][16]
+bmU rho r i = basemulBV (aRowBV`{k} rho i) (yBV`{k, eta1} r)
+
+bmV : {k, eta1} (fin k, k >= 1, 127 >= k, 2 <= eta1, eta1 <= 3) => [384 * k][8] -> [32][8] -> [256][16]
+bmV dk r = basemulBV [ sBV di | di <- split`{k} dk ] (yBV`{k, eta1} r)
+
+// K-PKE.Encrypt, both ways. u's row i is written over i, so that each
+// rule's left-hand side appears in the goal as it is.
+encryptFh : {k, eta1, du, dv} (fin k, k >= 1, 85 >= k, 2 <= eta1, eta1 <= 3, 1 <= du, du < 12, 1 <= dv, dv < 12)
+         => [384 * k + 32][8] -> [32][8] -> [32][8] -> [32 * (du * k + dv)][8]
+encryptFh ek m r = join [ compF`{du} (uRowF (aRowTF`{k} rho i) (sHatKF`{k, eta1} r) (cbdF`{2} r (`k + i))) | i <- [0 .. k - 1] : [k][8] ]
+                   # compF`{dv} (vF (sHatF`{k} (take`{384 * k} ek)) (sHatKF`{k, eta1} r) (cbdF`{2} r (2 * `k)) (uDec`{1} m))
+  where rho = drop`{384 * k} ek : [32][8]
+
+encryptBVh : {k, eta1, du, dv} (fin k, k >= 1, 85 >= k, 2 <= eta1, eta1 <= 3, 1 <= du, du < 12, 1 <= dv, dv < 12)
+          => [384 * k + 32][8] -> [32][8] -> [32][8] -> [32 * (du * k + dv)][8]
+encryptBVh ek m r = join [ compressPolyBV`{du} (uRowBV (invBV (basemulBV row (yBV`{k, eta1} r))) e1i) | row <- split`{k} (matrixBV`{k} True rho) | e1i <- e1BV`{k, eta1} r ]
+                    # compressPolyBV`{dv} (vRowBV (invBV (basemulBV [ sBV ti | ti <- split`{k} (take`{384 * k} ek) ] (yBV`{k, eta1} r))) (noiseE`{k, eta1} r @ (2 * `k : [16])) (mbitV m))
+  where rho = drop`{384 * k} ek : [32][8]
+
+// Compress_d of a centered coefficient's residue, as compress_poly does it.
+compCoef : {d} (1 <= d, d < 12) => [16] -> Bit
+compCoef x = inr x `q ==> P::Compress`{d} (phiN (canon x)) == P::compressBV`{d} (P::canon x)
+
+// Compress_d of a sum of residues, as compress_poly does it on barrett's.
+compAdd2 : {d} (1 <= d, d < 12) => [16] -> [16] -> Bit
+compAdd2 x z = (inr x 3329 /\ inr z 3329) ==>
+    P::Compress`{d} (phiN (canon x) + phiN (canon z)) == P::compressBV`{d} (P::canon (barrettBV (x + z)))
+
+compAdd3 : {d} (1 <= d, d < 12) => [16] -> [16] -> [16] -> Bit
+compAdd3 x z b = (inr x 3329 /\ inr z 3329 /\ inr b 3329) ==>
+    P::Compress`{d} (phiN (canon x) + phiN (canon z) + phiN (canon b)) == P::compressBV`{d} (P::canon (barrettBV (x + z + b)))
+
+// Compress_d of an integer: FIPS 203's Compress_d is this of fromZ x, so
+// that its congruence is one of integers (no solver finishes it on Z q).
+cmpI : {d} (d < width q) => Integer -> [d]
+cmpI n = fromInteger (P::roundNearest (((2 ^^ `d) /. `q) * fromInteger n))

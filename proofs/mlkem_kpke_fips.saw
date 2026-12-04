@@ -28,6 +28,21 @@
 //   ByteEncode_12               -> encode12BV (residues, a coefficient at
 //                                  a time)
 //
+// Encryption: as key generation for the matrix (transposed), y, e1 and e2,
+// and as decryption for t, then per row of u and for v
+//
+//   A^T_i . y-hat               -> R basemulBV (basemulCorrect)
+//   NTT^-1 (R f)                -> R NTT^-1 f, then invBV (invCorrect)
+//   Decompress_1 (ByteDecode_1 m) -> kpke_encrypt's mask on 1665
+//   Compress_d (u_i + e1_i), Compress_d (v + e2 + mu), ByteEncode_d
+//                               -> compress_poly (barrett (...)), a
+//                                  coefficient at a time
+//
+// Each of these rules is stated for the shape it has in the goal (row i of
+// the matrix, y from r, ...), so that it holds without conditions and the
+// rewriter can use it: no solver here gets a Z q polynomial equation
+// through an uninterpreted function (not even x == y ==> f x == f y).
+//
 // The NTT, NTT^-1, base multiplication and CBD theorems are proved in the
 // files named and cited here (admitted), in the one block below.
 //
@@ -61,6 +76,8 @@ decomp5 <- decomp_lift 5 2;
 decomp10 <- decomp_lift 10 3;
 decomp11 <- decomp_lift 11 4;
 comp1 <- lift "compress 1" (nth comp_tabs 0) {{ \r -> compOK`{1} r }} ["compOK"];
+decomp1 <- decomp_lift 1 0;
+decode1 <- step "decode 1" z3 {{ \b -> decodeOK`{1} b }};
 decode4 <- step "decode 4" z3 {{ \b -> decodeOK`{4} b }};
 decode5 <- step "decode 5" z3 {{ \b -> decodeOK`{5} b }};
 decode10 <- step "decode 10" z3 {{ \b -> decodeOK`{10} b }};
@@ -354,7 +371,9 @@ let cbd_rules eta ok rng eta_w un = do {
         goal_insert_and_specialize ntt_gen [{{ cbdPoly`{eta} s b }}];
         w4_unint_yices ["NTT", "nttBV", "polyZ", "cbdPoly", "cbdF"];
       }) {{ \s b -> NTT (polyZ (cbdPoly`{eta} s b)) == polyZ (nttBV (cbdPoly`{eta} s b)) }};
-    return [eq, ntt];
+    rng <- step "  its range" (do { s <- goal_intro "s"; b <- goal_intro "b"; goal_insert_and_specialize both [s, b]; w4_unint_yices ["cbdF", "polyZ", "cbdPoly"]; })
+      {{ \s b -> all (\x -> inr x 3329) (cbdPoly`{eta} s b) }};
+    return [eq, ntt, rng];
 };
 cbd2r <- cbd_rules 2 cbd2_ok cbd2rng (\s b -> {{ take`{16} (keccakImpl (prfInit s b)) }}) ["cbdEta2"];
 cbd3r <- cbd_rules 3 cbd3_ok cbd3rng (\s b -> {{ take`{17} (keccakImpl (prfInit s b)) # take`{7} (keccakImpl (keccakImpl (prfInit s b))) }}) ["cbdEta3"];
@@ -461,6 +480,234 @@ let keygen k eta1 cbdr bm_gen bm_rng = do {
       }) {{ \d -> kpkeKeyGenWithBV`{k, eta1} (matrixBV`{k} False (G (d # [`k])).0) (G (d # [`k])).0 (G (d # [`k])).1 == KeyGenPKE`{k, eta1} d }};
 };
 
+
+/* -- encryption, a coefficient at a time ---------------------------------------- */
+
+ucoef <- step "u, a coefficient" (do {
+    x <- goal_intro "x";
+    z <- goal_intro "z";
+    goal_insert_and_specialize add_thm [x, z];
+    goal_insert_and_specialize barrett_thm [{{ x + z }}];
+    goal_insert_and_specialize phi_add [{{ canon x }}, {{ canon z }}];
+    unfolding ["uCoef", "addLemma", "barrettLemma", "phiAdd"];
+    w4_unint_z3 ["barrettBV", "canon", "phiN", "addq"];
+  }) {{ \x z -> uCoef x z }};
+vcoef <- step "v, a coefficient" (do {
+    x <- goal_intro "x";
+    z <- goal_intro "z";
+    b <- goal_intro "b";
+    goal_insert_and_specialize add_thm [x, z];
+    goal_insert_and_specialize add_thm [{{ x + z }}, b];
+    goal_insert_and_specialize barrett_thm [{{ x + z + b }}];
+    goal_insert_and_specialize phi_add [{{ canon x }}, {{ canon z }}];
+    goal_insert_and_specialize phi_add [{{ canon (x + z) }}, {{ canon b }}];
+    unfolding ["vCoef", "addLemma", "barrettLemma", "phiAdd"];
+    w4_unint_z3 ["barrettBV", "canon", "phiN", "addq"];
+  }) {{ \x z b -> vCoef x z b }};
+fz <- step "fromZ congruence" (unint_yices []) {{ \(x : Z q) y -> x == y ==> fromZ x == fromZ y }};
+// Compress_d (u_i + e1_i) and Compress_d (v + e2 + mu), then ByteEncode_d,
+// as compress_poly computes them, for d = du and dv.
+let comp_rules d i = do {
+    comp <- lift (str_concat "compress " (show d)) (nth comp_tabs i) {{ \r -> compOK`{d} r }} ["compOK"];
+    enc <- step (str_concat "encode " (show d)) z3 {{ \f -> encodeOK`{d} f }};
+    coef <- step (str_concat "Compress, a coefficient, d = " (show d)) (do {
+        x <- goal_intro "x";
+        goal_insert_and_specialize canon_ok [x];
+        goal_insert_and_specialize comp [{{ canon x }}];
+        goal_insert_and_specialize canonlt [x];
+        unfolding ["compCoef", "compOK", "canonOK"];
+        w4_unint_yices ["canon", "P::canon", "phiN", "P::Compress", "P::compressBV", "P::toZq"];
+      }) {{ \x -> compCoef`{d} x }};
+    cdef <- step "  Compress is cmpI" (do { unfolding ["P::Compress", "cmpI"]; unint_yices []; }) {{ \(x : Z q) -> P::Compress`{d} x == cmpI`{d} (fromZ x) }};
+    cong <- step "  its congruence" (do {
+        x <- goal_intro "x";
+        y <- goal_intro "y";
+        goal_insert_and_specialize fz [x, y];
+        goal_insert_and_specialize cdef [x];
+        goal_insert_and_specialize cdef [y];
+        unint_yices ["cmpI", "P::Compress"];
+      }) {{ \(x : Z q) y -> x == y ==> P::Compress`{d} x == P::Compress`{d} y }};
+    cadd2 <- step "  of a sum of two" (do {
+        x <- goal_intro "x";
+        z <- goal_intro "z";
+        goal_insert_and_specialize ucoef [x, z];
+        goal_insert_and_specialize coef [{{ barrettBV (x + z) }}];
+        goal_insert_and_specialize cong [{{ phiN (canon (barrettBV (x + z))) }}, {{ phiN (canon x) + phiN (canon z) }}];
+        unfolding ["compAdd2", "uCoef", "compCoef"];
+        w4_unint_z3 ["barrettBV", "canon", "phiN", "P::canon", "P::Compress", "P::compressBV"];
+      }) {{ \x z -> compAdd2`{d} x z }};
+    cadd3 <- step "  of a sum of three" (do {
+        x <- goal_intro "x";
+        z <- goal_intro "z";
+        b <- goal_intro "b";
+        goal_insert_and_specialize vcoef [x, z, b];
+        goal_insert_and_specialize coef [{{ barrettBV (x + z + b) }}];
+        goal_insert_and_specialize cong [{{ phiN (canon (barrettBV (x + z + b))) }}, {{ phiN (canon x) + phiN (canon z) + phiN (canon b) }}];
+        unfolding ["compAdd3", "vCoef", "compCoef"];
+        w4_unint_z3 ["barrettBV", "canon", "phiN", "P::canon", "P::Compress", "P::compressBV"];
+      }) {{ \x z b -> compAdd3`{d} x z b }};
+    p2 <- step "  a polynomial, u_i + e1_i" (do {
+        w <- goal_intro "w";
+        e <- goal_intro "e";
+        goal_insert_and_specialize enc [{{ [ P::compressBV`{d} (P::canon (barrettBV (x + z))) | x <- w | z <- e ] }}];
+        for coefs (\i -> goal_insert_and_specialize cadd2 [{{ w @ i }}, {{ e @ i }}]);
+        unfolding ["compF", "compressPolyBV", "polyZ", "uRowBV", "compAdd2", "encodeOK"];
+        unint_z3 ["P::ByteEncode", "P::encodeBV", "P::Compress", "P::compressBV", "phiN", "canon", "P::canon", "barrettBV"];
+      }) {{ \w e -> (all (\x -> inr x 3329) w /\ all (\x -> inr x 3329) e) ==> compF`{d} (polyZ w + polyZ e) == compressPolyBV`{d} (uRowBV w e) }};
+    p3 <- step "  a polynomial, v + e2 + mu" (do {
+        w <- goal_intro "w";
+        e <- goal_intro "e";
+        b <- goal_intro "b";
+        goal_insert_and_specialize enc [{{ [ P::compressBV`{d} (P::canon (barrettBV (x + z + y))) | x <- w | z <- e | y <- b ] }}];
+        for coefs (\i -> goal_insert_and_specialize cadd3 [{{ w @ i }}, {{ e @ i }}, {{ b @ i }}]);
+        unfolding ["compF", "compressPolyBV", "polyZ", "vRowBV", "compAdd3", "encodeOK"];
+        unint_z3 ["P::ByteEncode", "P::encodeBV", "P::Compress", "P::compressBV", "phiN", "canon", "P::canon", "barrettBV"];
+      }) {{ \w e b -> (all (\x -> inr x 3329) w /\ all (\x -> inr x 3329) e /\ all (\x -> inr x 3329) b) ==> compF`{d} (polyZ w + polyZ e + polyZ b) == compressPolyBV`{d} (vRowBV w e b) }};
+    return [p2, p3];
+};
+comp10 <- comp_rules 10 3;
+comp11 <- comp_rules 11 4;
+comp4 <- comp_rules 4 1;
+comp5 <- comp_rules 5 2;
+
+rud1 <- poly_rule 1 decomp1 decode1;
+mbitb <- step "Decompress_1 as kpke_encrypt's mask" (do { unfolding ["uBV"]; w4_unint_yices []; })
+  {{ \m -> uBV`{1} m == mbitV m /\ all (\x -> inr x 3329) (mbitV m) }};
+mbiteq <- step "  the equation" (do { m <- goal_intro "m"; goal_insert_and_specialize mbitb [m]; w4_unint_yices ["uBV", "mbitV"]; }) {{ \m -> uBV`{1} m == mbitV m }};
+mbrange <- step "  its range" (do { m <- goal_intro "m"; goal_insert_and_specialize mbitb [m]; w4_unint_yices ["uBV", "mbitV"]; }) {{ \m -> all (\x -> inr x 3329) (mbitV m) }};
+sampeq <- step "SampleNTT to sampleBV, the equation" (do { rho <- goal_intro "rho"; x <- goal_intro "x"; y <- goal_intro "y"; goal_insert_and_specialize samp [rho, x, y]; w4_unint_yices ["SampleNTT", "polyZ", "sampleBV"]; })
+  {{ \rho x y -> SampleNTT (rho # [x] # [y]) == polyZ (sampleBV rho x y) }};
+
+/* -- encryption, for one parameter set --------------------------------------------- */
+
+let encrypt k eta1 du dv cbde cbd2 compu compv bm_gen bm_rng = do {
+    print (str_concat "== encryption, k = " (show k));
+    let sp = eval_list {{ [0 .. k - 1] : [k][8] }};
+    let caddp2 = nth compu 0;
+    let caddp3 = nth compv 1;
+    let cbd2eq = nth cbd2 0;
+    let cbdr2 = nth cbd2 2;
+    arowt <- step "A^T's row" (do { unfolding ["aRowTF", "aRowZ"]; simplify (addsimps [sampeq] empty_ss); w4_unint_yices ["polyZ", "sampleBV"]; })
+      {{ \rho i -> aRowTF`{k} rho i == aRowZ`{k} rho i }};
+    yhat <- step "y-hat" (do {
+        unfolding ["sHatKF"];
+        simplify (addsimps [nth cbde 0] empty_ss);
+        simplify (addsimps [nth cbde 1] empty_ss);
+        unfolding ["yHatZ", "yBV", "noiseE", "noiseBV"];
+        w4_unint_yices ["polyZ", "nttBV", "cbdPoly"];
+      }) {{ \r -> sHatKF`{k, eta1} r == yHatZ`{k, eta1} r }};
+    shatd <- step "t-hat" (do { unfolding ["sHatF", "sHatZ"]; simplify (addsimps [rsdec] empty_ss); w4_unint_yices ["polyZ", "sBV"]; })
+      {{ \dk -> sHatF`{k} dk == sHatZ`{k} dk }};
+    yrange <- step "y's range" (do {
+        r <- goal_intro "r";
+        for sp (\j -> goal_insert_and_specialize ntt_range [{{ noiseE`{k, eta1} r @ j }}]);
+        unfolding ["yBV"];
+        w4_unint_yices ["nttBV", "noiseE"];
+      }) {{ \r -> all (all (\x -> inr x 1665)) (yBV`{k, eta1} r) }};
+    rdotu <- step "A^T_i . y-hat" (do {
+        rho <- goal_intro "rho";
+        r <- goal_intro "r";
+        i <- goal_intro "i";
+        goal_insert_and_specialize bm_gen [{{ aRowBV`{k} rho i }}, {{ yBV`{k, eta1} r }}];
+        goal_insert_and_specialize yrange [r];
+        for sp (\j -> goal_insert_and_specialize samprange [rho, i, j]);
+        unfolding ["aRowZ", "aRowBV", "yHatZ", "bmU"];
+        w4_unint_z3 ["sumNTTs", "basemulBV", "polyZ", "scaleR", "sampleBV", "yBV"];
+      }) {{ \rho r i -> sumNTTs (aRowZ`{k} rho i) (yHatZ`{k, eta1} r) == scaleR (polyZ (bmU`{k, eta1} rho r i)) }};
+    bmurange <- step "  its range" (do {
+        rho <- goal_intro "rho";
+        r <- goal_intro "r";
+        i <- goal_intro "i";
+        goal_insert_and_specialize bm_rng [{{ aRowBV`{k} rho i }}, {{ yBV`{k, eta1} r }}];
+        goal_insert_and_specialize yrange [r];
+        for sp (\j -> goal_insert_and_specialize samprange [rho, i, j]);
+        unfolding ["aRowBV", "bmU"];
+        w4_unint_z3 ["basemulBV", "sampleBV", "yBV"];
+      }) {{ \rho r i -> all (\x -> inr x 3329) (bmU`{k, eta1} rho r i) }};
+    rinvu <- step "  NTT^-1 of it" (do {
+        rho <- goal_intro "rho";
+        r <- goal_intro "r";
+        i <- goal_intro "i";
+        goal_insert_and_specialize bmurange [rho, r, i];
+        goal_insert_and_specialize inv_gen [{{ bmU`{k, eta1} rho r i }}];
+        w4_unint_z3 ["NTTInv", "polyZ", "invBV", "bmU", "scaleR"];
+      }) {{ \rho r i -> scaleR (NTTInv (polyZ (bmU`{k, eta1} rho r i))) == polyZ (invBV (bmU`{k, eta1} rho r i)) }};
+    rcompu <- step "  u_i, compressed" (do {
+        rho <- goal_intro "rho";
+        r <- goal_intro "r";
+        i <- goal_intro "i";
+        n <- goal_intro "n";
+        goal_insert_and_specialize bmurange [rho, r, i];
+        goal_insert_and_specialize inv_gen [{{ bmU`{k, eta1} rho r i }}];
+        goal_insert_and_specialize cbdr2 [r, n];
+        goal_insert_and_specialize caddp2 [{{ invBV (bmU`{k, eta1} rho r i) }}, {{ cbdPoly`{2} r n }}];
+        w4_unint_z3 ["NTTInv", "polyZ", "invBV", "bmU", "scaleR", "compF", "compressPolyBV", "uRowBV", "cbdPoly"];
+      }) {{ \rho r i n -> compF`{du} (polyZ (invBV (bmU`{k, eta1} rho r i)) + polyZ (cbdPoly`{2} r n)) == compressPolyBV`{du} (uRowBV (invBV (bmU`{k, eta1} rho r i)) (cbdPoly`{2} r n)) }};
+    rdotv <- step "t-hat . y-hat" (do {
+        dk <- goal_intro "dk";
+        r <- goal_intro "r";
+        goal_insert_and_specialize bm_gen [{{ [ sBV di | di <- split`{k} dk ] }}, {{ yBV`{k, eta1} r }}];
+        goal_insert_and_specialize yrange [r];
+        for sp (\j -> goal_insert_and_specialize srange [{{ split`{k} dk @ j }}]);
+        unfolding ["sHatZ", "yHatZ", "bmV", "sRange"];
+        unint_yices ["sumNTTs", "basemulBV", "polyZ", "scaleR", "sBV", "yBV"];
+      }) {{ \dk r -> sumNTTs (sHatZ`{k} dk) (yHatZ`{k, eta1} r) == scaleR (polyZ (bmV`{k, eta1} dk r)) }};
+    bmvrange <- step "  its range" (do {
+        dk <- goal_intro "dk";
+        r <- goal_intro "r";
+        goal_insert_and_specialize bm_rng [{{ [ sBV di | di <- split`{k} dk ] }}, {{ yBV`{k, eta1} r }}];
+        goal_insert_and_specialize yrange [r];
+        for sp (\j -> goal_insert_and_specialize srange [{{ split`{k} dk @ j }}]);
+        unfolding ["bmV", "sRange"];
+        unint_yices ["basemulBV", "sBV", "yBV"];
+      }) {{ \dk r -> all (\x -> inr x 3329) (bmV`{k, eta1} dk r) }};
+    rinvv <- step "  NTT^-1 of it" (do {
+        dk <- goal_intro "dk";
+        r <- goal_intro "r";
+        goal_insert_and_specialize bmvrange [dk, r];
+        goal_insert_and_specialize inv_gen [{{ bmV`{k, eta1} dk r }}];
+        w4_unint_z3 ["NTTInv", "polyZ", "invBV", "bmV", "scaleR"];
+      }) {{ \dk r -> scaleR (NTTInv (polyZ (bmV`{k, eta1} dk r))) == polyZ (invBV (bmV`{k, eta1} dk r)) }};
+    rcompv <- step "  v, compressed" (do {
+        dk <- goal_intro "dk";
+        r <- goal_intro "r";
+        m <- goal_intro "m";
+        n <- goal_intro "n";
+        goal_insert_and_specialize bmvrange [dk, r];
+        goal_insert_and_specialize inv_gen [{{ bmV`{k, eta1} dk r }}];
+        goal_insert_and_specialize cbdr2 [r, n];
+        goal_insert_and_specialize mbrange [m];
+        goal_insert_and_specialize caddp3 [{{ invBV (bmV`{k, eta1} dk r) }}, {{ cbdPoly`{2} r n }}, {{ mbitV m }}];
+        w4_unint_z3 ["NTTInv", "polyZ", "invBV", "bmV", "scaleR", "compF", "compressPolyBV", "vRowBV", "cbdPoly", "mbitV"];
+      }) {{ \dk r m n -> compF`{dv} (polyZ (invBV (bmV`{k, eta1} dk r)) + polyZ (cbdPoly`{2} r n) + polyZ (mbitV m)) == compressPolyBV`{dv} (vRowBV (invBV (bmV`{k, eta1} dk r)) (cbdPoly`{2} r n) (mbitV m)) }};
+    chain <- step "the chain" (do {
+        unfolding ["encryptFh", "uRowF", "vF"];
+        simplify (addsimps [arowt, yhat, shatd, cbd2eq, rud1] empty_ss);
+        simplify (addsimps [mbiteq] empty_ss);
+        simplify (addsimps [rdotu, rdotv] empty_ss);
+        simplify (addsimps [inv_lin] empty_ss);
+        simplify (addsimps [rinvu, rinvv] empty_ss);
+        simplify (addsimps [rcompu, rcompv] empty_ss);
+        unfolding ["encryptBVh", "bmU", "bmV", "aRowBV", "matrixBV", "e1BV", "noiseE", "noiseBV", "yBV"];
+        w4_unint_yices ["compressPolyBV", "uRowBV", "vRowBV", "invBV", "basemulBV", "sampleBV", "cbdPoly", "nttBV", "sBV", "mbitV"];
+      }) {{ \ek m r -> encryptFh`{k, eta1, du, dv} ek m r == encryptBVh`{k, eta1, du, dv} ek m r }};
+    bf <- step "EncryptPKE is encryptFh" (do {
+        unfolding ["EncryptPKE", "encryptFh", "compF", "uRowF", "vF", "aRowTF", "sHatKF", "cbdF", "sHatF", "uDec"];
+        w4_unint_yices ["SampleNTT", "SamplePolyCBD", "PRF", "NTT", "NTTInv", "sumNTTs", "P::ByteEncode", "P::Compress", "P::ByteDecode12", "P::ByteDecode", "P::Decompress"];
+      }) {{ \ek m r -> EncryptPKE`{k, eta1, du, dv} ek m r == encryptFh`{k, eta1, du, dv} ek m r }};
+    bbv <- step "kpkeEncryptBV is encryptBVh" (w4_unint_z3 ["nttBV", "invBV", "basemulBV", "barrettBV", "compressPolyBV", "sampleBV", "cbdPoly", "P::decodeBV"])
+      {{ \ek m r -> kpkeEncryptBV`{k, eta1, du, dv} ek m r == encryptBVh`{k, eta1, du, dv} ek m r }};
+    step "kpkeEncryptBV is EncryptPKE" (do {
+        ek <- goal_intro "ek";
+        m <- goal_intro "m";
+        r <- goal_intro "r";
+        goal_insert_and_specialize chain [ek, m, r];
+        goal_insert_and_specialize bf [ek, m, r];
+        goal_insert_and_specialize bbv [ek, m, r];
+        w4_unint_yices ["EncryptPKE", "encryptFh", "encryptBVh", "kpkeEncryptBV"];
+      }) {{ \ek m r -> kpkeEncryptBV`{k, eta1, du, dv} ek m r == EncryptPKE`{k, eta1, du, dv} ek m r }};
+};
+
 /* -- the three parameter sets ------------------------------------------------------ */
 
 rud10 <- poly_rule 10 decomp10 decode10;
@@ -468,8 +715,12 @@ rud11 <- poly_rule 11 decomp11 decode11;
 rud4 <- poly_rule 4 decomp4 decode4;
 rud5 <- poly_rule 5 decomp5 decode5;
 for [(2, 3, 10, 4), (3, 2, 10, 4), (4, 2, 11, 5)] (\(k, eta1, du, dv) -> do {
+    let is10 = eval_bool {{ `du == (10 : Integer) }};
+    let is4 = eval_bool {{ `dv == (4 : Integer) }};
+    let cbde = if eval_bool {{ `eta1 == (2 : Integer) }} then cbd2r else cbd3r;
     (bm_gen, bm_rng) <- bm_rules k;
-    decrypt k du dv (if eval_bool {{ `du == (10 : Integer) }} then rud10 else rud11) (if eval_bool {{ `dv == (4 : Integer) }} then rud4 else rud5) bm_gen bm_rng;
-    keygen k eta1 (if eval_bool {{ `eta1 == (2 : Integer) }} then cbd2r else cbd3r) bm_gen bm_rng;
+    decrypt k du dv (if is10 then rud10 else rud11) (if is4 then rud4 else rud5) bm_gen bm_rng;
+    keygen k eta1 cbde bm_gen bm_rng;
+    encrypt k eta1 du dv cbde cbd2r (if is10 then comp10 else comp11) (if is4 then comp4 else comp5) bm_gen bm_rng;
 });
-print "Proved: kpkeKeyGenWithBV and kpkeDecryptBV are FIPS 203's K-PKE.KeyGen and K-PKE.Decrypt, k = 2, 3, 4";
+print "Proved: kpkeKeyGenWithBV, kpkeEncryptBV and kpkeDecryptBV are FIPS 203's K-PKE.KeyGen, K-PKE.Encrypt and K-PKE.Decrypt, k = 2, 3, 4";
