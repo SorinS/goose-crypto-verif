@@ -1,0 +1,263 @@
+// K-PKE.Decrypt (FIPS 203 Algorithm 15) is what goose-crypto's
+// kpke_decrypt computes, at the Cryptol level: specs/MLKEMKPKE.cry's
+// kpkeDecryptBV, which proofs/mlkem_kpke.saw proves the C computes, equals
+// specs/MLKEMFIPS.cry's DecryptPKE, the copy of cryptol-specs' K-PKE.Decrypt,
+// for ML-KEM-512, -768 and -1024.
+//
+// The chain, through specs/MLKEMChain.cry's helpers: each step is a rewrite
+// rule from FIPS 203's side to goose-crypto's, over named applications so
+// that rewriting never matches inside a comprehension:
+//
+//   ByteDecode and Decompress   -> decodeBV and decompressBV (tables)
+//   NTT of u                    -> nttBV (nttCorrect)
+//   s-hat . u-hat               -> R basemulBV (basemulCorrect)
+//   NTT^-1 (R f)                -> R NTT^-1 f (linearity, layer by layer)
+//   R NTT^-1 of it              -> invBV (invCorrect)
+//   Compress_1 (v - w), bitwise -> compressBV (barrett (v - w)) (decBit)
+//
+// The NTT, NTT^-1 and base multiplication lemmas are proved in the files
+// named and cited here (admitted), in the one block below.
+//
+// Solvers: a 256-coefficient Z q equation stalls z3 even as plain
+// symmetry (yices: 1 s), and What4 returns spurious counterexamples when
+// uninterpreted functions return Z q values; each step uses the backend
+// that proves it.
+
+enable_experimental;
+import "../specs/MLKEMNTT.cry";
+import "../specs/MLKEMPoly.cry" as P;
+import "../specs/MLKEMBaseMul.cry";
+import "../specs/MLKEMChain.cry";
+import "../specs/MLKEMKPKE.cry";
+import "../specs/MLKEMFIPS.cry";
+let step name tac goal = do { print (str_concat "-- " name); time (prove_print tac goal); };
+let coefs = eval_list {{ [0 .. 255] : [256][16] }};
+
+/* -- encodings, over every value, then lifted ---------------------------- */
+
+// A table over every value, then the statement for a symbolic one with the
+// lemma uninterpreted: only congruence.
+let lift name tab goal un = step name (do { goal_insert tab; w4_unint_bitwuzla un; }) goal;
+dec_tabs <- for [1, 4, 5, 10, 11] (\d -> step (str_concat "decompress table " (show d)) z3 {{ decompAll`{d} }});
+comp_tabs <- for [1, 4, 5, 10, 11] (\d -> step (str_concat "compress table " (show d)) z3 {{ compAll`{d} }});
+let decomp_lift d i = lift (str_concat "decompress " (show d)) (nth dec_tabs i) {{ \y -> decompOK`{d} y }} ["decompOK"];
+decomp4 <- decomp_lift 4 1;
+decomp5 <- decomp_lift 5 2;
+decomp10 <- decomp_lift 10 3;
+decomp11 <- decomp_lift 11 4;
+comp1 <- lift "compress 1" (nth comp_tabs 0) {{ \r -> compOK`{1} r }} ["compOK"];
+decode4 <- step "decode 4" z3 {{ \b -> decodeOK`{4} b }};
+decode5 <- step "decode 5" z3 {{ \b -> decodeOK`{5} b }};
+decode10 <- step "decode 10" z3 {{ \b -> decodeOK`{10} b }};
+decode11 <- step "decode 11" z3 {{ \b -> decodeOK`{11} b }};
+encode1 <- step "encode 1" z3 {{ \f -> encodeOK`{1} f }};
+z12tab <- step "zext12 table" z3 {{ zext12All }};
+z12 <- lift "zext12" z12tab {{ \x -> zext12OK x }} ["zext12OK"];
+canon_ok <- step "canon" z3 {{ \x -> canonOK x }};
+dec12 <- step "decode12 is ByteDecode12" z3 {{ \b -> P::decode12IsByteDecode12 b }};
+
+/* -- one bit of the message ---------------------------------------------- */
+
+red13 <- prove_print z3 {{ \(s : [13]) -> redLemma s }};
+drop13 <- prove_print z3 {{ \(s : [13]) -> dropLemma s }};
+sum_thm <- prove_print z3 {{ \a b -> sumLemma a b }};
+sub_add <- prove_print bitwuzla {{ \a b -> subAdd a b }};
+// Negation in Z q: for all 4096 values by evaluation, then for a symbolic
+// b with negZ uninterpreted (as the twiddle products below).
+neg_tab <- prove_print z3 {{ all negZ [0 .. 4095 : [12]] }};
+neg_thm <- prove_print (do { goal_insert neg_tab; w4_unint_bitwuzla ["negZ"]; }) {{ \b -> negZ b }};
+
+phi_add <- prove_print (do {
+    a <- goal_intro "a";
+    b <- goal_intro "b";
+    let s = {{ zext a + zext b : [13] }};
+    goal_insert_and_specialize sum_thm [a, b];
+    goal_insert_and_specialize red13 [s];
+    goal_insert_and_specialize drop13 [{{ s % 3329 }}];
+    w4_unint_z3 ["phiN"];
+  }) {{ \a b -> phiAdd a b }};
+phi_sub <- prove_print (do {
+    a <- goal_intro "a";
+    b <- goal_intro "b";
+    goal_insert_and_specialize sub_add [a, b];
+    goal_insert_and_specialize phi_add [a, {{ negq b }}];
+    goal_insert_and_specialize neg_thm [b];
+    w4_unint_z3 ["phiN", "addq", "subq", "negq"];
+  }) {{ \a b -> phiSub a b }};
+add_thm <- prove_print bitwuzla {{ \x t -> addLemma x t }};
+barrett_thm <- prove_print bitwuzla {{ \a -> barrettLemma a }};
+subq_lt <- step "subq < q" bitwuzla {{ \a b -> subq a b < `q }};
+comp_cong <- step "Compress_1 congruence" z3 {{ \(x : Z q) y -> x == y ==> P::Compress`{1} x == P::Compress`{1} y }};
+dec_bit <- step "decBit" (do {
+    v <- goal_intro "v";
+    w <- goal_intro "w";
+    let b = {{ barrettBV (v - w) }};
+    let r = {{ subq (canon v) (canon w) }};
+    goal_insert_and_specialize add_thm [v, w];
+    goal_insert_and_specialize barrett_thm [{{ v - w }}];
+    goal_insert_and_specialize canon_ok [b];
+    goal_insert_and_specialize subq_lt [{{ canon v }}, {{ canon w }}];
+    goal_insert_and_specialize comp1 [r];
+    goal_insert_and_specialize phi_sub [{{ canon v }}, {{ canon w }}];
+    goal_insert_and_specialize comp_cong [{{ phiN r }}, {{ phiN (canon v) - phiN (canon w) }}];
+    unfolding ["decBit"];
+    w4_unint_z3 ["barrettBV", "canon", "subq", "phiN", "P::compressBV", "P::Compress", "P::canon"];
+  }) {{ \v w -> decBit v w }};
+
+/* -- cited: proved in the files named ---------------------------------------- */
+
+ntt_ok <- prove_print (admit "proofs/mlkem_ntt.saw: nttCorrect") {{ \f -> nttCorrect f }};
+inv_ok <- prove_print (admit "proofs/mlkem_ntt.saw: invCorrect") {{ \f -> invCorrect f }};
+iter_inv <- prove_print (admit "proofs/mlkem_ntt.saw: iter_inv") {{ \f -> NTTInv f == [ x * 3303 | x <- invnttZ' f ] }};
+let bm_ok k = prove_print (admit "proofs/mlkem_basemul.saw: basemulCorrect") {{ \(a : [k][256][16]) b -> basemulCorrect a b }};
+
+/* -- NTT^-1 is linear ----------------------------------------------------------- */
+
+lay <- for [(2, 127), (4, 63), (8, 31), (16, 15), (32, 7), (64, 3), (128, 1)] (\(len, k) ->
+    step (str_concat "layer " (show len)) z3 {{ \g -> invLayerLin`{len} `k g }});
+inv_lin <- step "NTTInv linear" (do {
+    unfolding ["scaleR"];
+    simplify (addsimp iter_inv empty_ss);
+    unfolding ["invnttZ'"];
+    simplify (addsimps lay empty_ss);
+    w4_unint_z3 ["invLayerZ"];
+  }) {{ \f -> NTTInv (scaleR f) == scaleR (NTTInv f) }};
+
+/* -- one polynomial ------------------------------------------------------------ */
+
+let poly_rule d decomp decode = do {
+    dr <- step (str_concat "Decompress rule " (show d)) (do { y <- goal_intro "y"; goal_insert_and_specialize decomp [y]; w4_unint_z3 ["P::decompressBV", "P::Decompress", "phiN", "canon"]; })
+      {{ \y -> P::Decompress`{d} y == phiN (canon (P::decompressBV`{d} y)) }};
+    br <- step (str_concat "ByteDecode rule " (show d)) (do { b <- goal_intro "b"; goal_insert_and_specialize decode [b]; w4_unint_z3 ["P::decodeBV", "P::ByteDecode"]; })
+      {{ \b -> P::ByteDecode`{d} b == P::decodeBV`{d} b }};
+    step (str_concat "uDec rule " (show d)) (do {
+        unfolding ["uDec", "uBV", "polyZ"];
+        simplify (addsimps [dr, br] empty_ss);
+        w4_unint_z3 ["P::decodeBV", "P::decompressBV", "phiN", "canon"];
+      }) {{ \ci -> uDec`{d} ci == polyZ (uBV`{d} ci) }};
+};
+srange <- step "sRange" bitwuzla {{ \di -> sRange di }};
+barrett_range <- step "barrett range" bitwuzla {{ \a -> inr (barrettBV a) 1665 }};
+ntt_range <- step "nttBV range" (do {
+    f <- goal_intro "f";
+    for coefs (\i -> goal_insert_and_specialize barrett_range [{{ nttLayersBV f @ i }}]);
+    unfolding ["nttBV"];
+    w4_unint_z3 ["barrettBV", "nttLayersBV"];
+  }) {{ \f -> all (\x -> inr x 1665) (nttBV f) }};
+rule12 <- step "ByteDecode12 rule" (do { b <- goal_intro "b"; goal_insert_and_specialize dec12 [b]; w4_unint_yices ["P::decodeBV", "P::ByteDecode12"]; })
+  {{ \b -> P::ByteDecode12 b == [ fromInteger (toInteger x) | x <- P::decodeBV`{12} b ] }};
+z12r <- step "zext12 rule" (do { x <- goal_intro "x"; goal_insert_and_specialize z12 [x]; w4_unint_z3 ["phiN", "canon"]; })
+  {{ \(x : [12]) -> (fromInteger (toInteger x) : Z q) == phiN (canon (zext x)) }};
+rsdec <- step "ByteDecode12 to polyZ" (do {
+    unfolding ["sBV", "polyZ"];
+    simplify (addsimps [rule12, z12r] empty_ss);
+    w4_unint_yices ["P::decodeBV", "phiN", "canon"];
+  }) {{ \di -> P::ByteDecode12 di == polyZ (sBV di) }};
+msg <- step "the message's bits" (do {
+    v <- goal_intro "v";
+    w <- goal_intro "w";
+    for coefs (\x -> goal_insert_and_specialize dec_bit [{{ v @ x }}, {{ w @ x }}]);
+    unfolding ["msgZ", "msgBV", "polyZ", "decBit"];
+    w4_unint_yices ["P::compressBV", "P::Compress", "P::canon", "barrettBV", "phiN", "canon"];
+  }) {{ \v w -> (all (\x -> x < `q) v /\ all (\x -> inr x 3329) w) ==> msgZ (polyZ v) (polyZ w) == msgBV v w }};
+enc1 <- step "ByteEncode 1 rule" (do { f <- goal_intro "f"; goal_insert_and_specialize encode1 [f]; w4_unint_z3 ["P::encodeBV", "P::ByteEncode"]; })
+  {{ \f -> P::ByteEncode`{1} f == P::encodeBV`{1} f }};
+
+/* -- the cited lemmas as rules ----------------------------------------------------- */
+
+// Each is restated first in its own orientation with the arithmetic
+// visible (reversed, with the factor R, it stalls every solver), then
+// flipped with everything opaque; the rules then instantiate it with
+// everything opaque too.
+ntt_gen <- step "NTT, general" (do { f <- goal_intro "f"; goal_insert_and_specialize ntt_ok [f]; w4_unint_yices ["NTT", "nttBV", "phiN", "canon"]; })
+  {{ \f -> all (\x -> inr x 3329) f ==> NTT (polyZ f) == polyZ (nttBV f) }};
+inv_same <- step "NTTInv, as cited" (do { f <- goal_intro "f"; goal_insert_and_specialize inv_ok [f]; unfolding ["scaleR"]; w4_unint_yices ["NTTInv", "invBV", "phiN", "canon"]; })
+  {{ \f -> all (\x -> inr x 3329) f ==> (polyZ (invBV f) == scaleR (NTTInv (polyZ f)) /\ all (\x -> inr x 3329) (invBV f)) }};
+inv_gen <- step "NTTInv, general" (do { f <- goal_intro "f"; goal_insert_and_specialize inv_same [f]; w4_unint_yices ["NTTInv", "invBV", "polyZ", "scaleR"]; })
+  {{ \f -> all (\x -> inr x 3329) f ==> (scaleR (NTTInv (polyZ f)) == polyZ (invBV f) /\ all (\x -> inr x 3329) (invBV f)) }};
+let bm_rules k = do {
+    ok <- bm_ok k;
+    same <- step (str_concat "base multiplication, as cited, k = " (show k)) (do { a <- goal_intro "a"; b <- goal_intro "b"; goal_insert_and_specialize ok [a, b]; unfolding ["scaleR"]; w4_unint_yices ["sumNTTs", "basemulBV", "phiN", "canon"]; })
+      {{ \(a : [k][256][16]) b -> (all (all (\x -> x >=$ 0 /\ x <$ 4096)) a /\ all (all (\x -> inr x 1665)) b) ==>
+           (scaleR (polyZ (basemulBV a b)) == sumNTTs [ polyZ x | x <- a ] [ polyZ y | y <- b ] /\ all (\x -> inr x 1665) (basemulBV a b)) }};
+    gen <- step (str_concat "base multiplication, general, k = " (show k)) (do { a <- goal_intro "a"; b <- goal_intro "b"; goal_insert_and_specialize same [a, b]; unint_yices ["sumNTTs", "basemulBV", "polyZ", "scaleR"]; })
+      {{ \(a : [k][256][16]) b -> (all (all (\x -> x >=$ 0 /\ x <$ 4096)) a /\ all (all (\x -> inr x 1665)) b) ==>
+           (sumNTTs [ polyZ x | x <- a ] [ polyZ y | y <- b ] == scaleR (polyZ (basemulBV a b))) }};
+    rng <- step (str_concat "base multiplication range, k = " (show k)) (do { a <- goal_intro "a"; b <- goal_intro "b"; goal_insert_and_specialize same [a, b]; w4_unint_yices ["sumNTTs", "basemulBV", "polyZ", "scaleR"]; })
+      {{ \(a : [k][256][16]) b -> (all (all (\x -> x >=$ 0 /\ x <$ 4096)) a /\ all (all (\x -> inr x 1665)) b) ==> all (\x -> inr x 3329) (basemulBV a b) }};
+    return (gen, rng);
+};
+
+/* -- decryption, for one parameter set ------------------------------------------- */
+
+let decrypt k du dv rud rdv = do {
+    print (str_concat "== k = " (show k));
+    (bm_gen, bm_rng) <- bm_rules k;
+    let sp = eval_list {{ [0 .. k - 1] : [k][8] }};
+    urange <- step "uRange" bitwuzla {{ \ci -> uRange`{du} ci }};
+    urangeu <- step "uRangeU" bitwuzla {{ \ci -> uRangeU`{dv} ci }};
+    rntt <- step "NTT of u" (do { ci <- goal_intro "ci"; goal_insert_and_specialize urange [ci]; goal_insert_and_specialize ntt_gen [{{ uBV`{du} ci }}]; unfolding ["uRange"]; w4_unint_yices ["NTT", "nttBV", "polyZ", "uBV"]; })
+      {{ \ci -> NTT (polyZ (uBV`{du} ci)) == polyZ (nttBV (uBV`{du} ci)) }};
+    shat <- step "s-hat" (do { unfolding ["sHatF", "sHatZ"]; simplify (addsimps [rsdec] empty_ss); w4_unint_yices ["polyZ", "sBV"]; })
+      {{ \dk -> sHatF`{k} dk == sHatZ`{k} dk }};
+    uhat <- step "u-hat" (do { unfolding ["uHatF", "uHatZ"]; simplify (addsimps [rud] empty_ss); simplify (addsimps [rntt] empty_ss); w4_unint_yices ["NTT", "polyZ", "nttBV", "uBV"]; })
+      {{ \c1 -> uHatF`{k, du} c1 == uHatZ`{k, du} c1 }};
+    let bm_hyps dk c1 = do {
+        let a = {{ [ sBV di | di <- split`{k} dk ] }};
+        let b = {{ [ nttBV (uBV`{du} ci) | ci <- split`{k} c1 ] }};
+        goal_insert_and_specialize bm_gen [a, b];
+        goal_insert_and_specialize bm_rng [a, b];
+        for sp (\j -> do {
+            goal_insert_and_specialize srange [{{ (split`{k} dk) @ j }}];
+            goal_insert_and_specialize ntt_range [{{ uBV`{du} ((split`{k} c1) @ j) }}];
+        });
+        unfolding ["sRange"];
+    };
+    rdot <- step "dot product" (do { dk <- goal_intro "dk"; c1 <- goal_intro "c1"; bm_hyps dk c1; unfolding ["sHatZ", "uHatZ", "bmDec"]; unint_yices ["sumNTTs", "basemulBV", "polyZ", "sBV", "nttBV", "uBV", "scaleR"]; })
+      {{ \dk c1 -> sumNTTs (sHatZ`{k} dk) (uHatZ`{k, du} c1) == scaleR (polyZ (bmDec`{k, du} dk c1)) }};
+    bmrange <- step "its range" (do { dk <- goal_intro "dk"; c1 <- goal_intro "c1"; bm_hyps dk c1; unfolding ["bmDec"]; unint_yices ["sumNTTs", "basemulBV", "polyZ", "sBV", "nttBV", "uBV", "scaleR"]; })
+      {{ \dk c1 -> all (\x -> inr x 3329) (bmDec`{k, du} dk c1) }};
+    let inv_hyps dk c1 = do { goal_insert_and_specialize bmrange [dk, c1]; goal_insert_and_specialize inv_gen [{{ bmDec`{k, du} dk c1 }}]; };
+    rinv <- step "NTTInv of it" (do { dk <- goal_intro "dk"; c1 <- goal_intro "c1"; inv_hyps dk c1; w4_unint_yices ["NTTInv", "polyZ", "invBV", "bmDec", "scaleR"]; })
+      {{ \dk c1 -> scaleR (NTTInv (polyZ (bmDec`{k, du} dk c1))) == polyZ (invBV (bmDec`{k, du} dk c1)) }};
+    wrange <- step "w's range" (do { dk <- goal_intro "dk"; c1 <- goal_intro "c1"; inv_hyps dk c1; w4_unint_yices ["NTTInv", "polyZ", "invBV", "bmDec", "scaleR"]; })
+      {{ \dk c1 -> all (\x -> inr x 3329) (invBV (bmDec`{k, du} dk c1)) }};
+    chain <- step "the chain" (do {
+        unfolding ["decryptFh"];
+        simplify (addsimps [shat, uhat] empty_ss);
+        simplify (addsimps [rdot] empty_ss);
+        simplify (addsimps [inv_lin] empty_ss);
+        simplify (addsimps [rinv] empty_ss);
+        simplify (addsimps [rdv, enc1] empty_ss);
+        dk <- goal_intro "dk";
+        c <- goal_intro "c";
+        let c1 = {{ take`{32 * du * k} c }};
+        let c2 = {{ drop`{32 * du * k} c }};
+        goal_insert_and_specialize urangeu [c2];
+        goal_insert_and_specialize wrange [dk, c1];
+        goal_insert_and_specialize msg [{{ uBV`{dv} c2 }}, {{ invBV (bmDec`{k, du} dk c1) }}];
+        unfolding ["decryptBVh", "uRangeU"];
+        unint_z3 ["P::encodeBV", "msgZ", "msgBV", "polyZ", "uBV", "invBV", "bmDec"];
+      }) {{ \dk c -> decryptFh`{k, du, dv} dk c == decryptBVh`{k, du, dv} dk c }};
+    fh <- step "DecryptPKE is decryptFh" (w4_unint_yices ["NTT", "NTTInv", "sumNTTs", "P::Compress", "P::ByteEncode", "P::ByteDecode", "P::ByteDecode12", "P::Decompress"])
+      {{ \dk c -> DecryptPKE`{k, du, dv} dk c == decryptFh`{k, du, dv} dk c }};
+    bvh <- step "kpkeDecryptBV is decryptBVh" (w4_unint_yices ["nttBV", "invBV", "basemulBV", "barrettBV", "P::canon", "P::compressBV", "P::encodeBV", "P::decodeBV", "P::decompressBV"])
+      {{ \dk c -> kpkeDecryptBV`{k, du, dv} dk c == decryptBVh`{k, du, dv} dk c }};
+    step "kpkeDecryptBV is DecryptPKE" (do {
+        dk <- goal_intro "dk";
+        c <- goal_intro "c";
+        goal_insert_and_specialize chain [dk, c];
+        goal_insert_and_specialize fh [dk, c];
+        goal_insert_and_specialize bvh [dk, c];
+        w4_unint_yices ["DecryptPKE", "decryptFh", "decryptBVh", "kpkeDecryptBV"];
+      }) {{ \dk c -> kpkeDecryptBV`{k, du, dv} dk c == DecryptPKE`{k, du, dv} dk c }};
+};
+
+rud10 <- poly_rule 10 decomp10 decode10;
+rud11 <- poly_rule 11 decomp11 decode11;
+rud4 <- poly_rule 4 decomp4 decode4;
+rud5 <- poly_rule 5 decomp5 decode5;
+decrypt 2 10 4 rud10 rud4;
+decrypt 3 10 4 rud10 rud4;
+decrypt 4 11 5 rud11 rud5;
+print "Proved: kpkeDecryptBV is FIPS 203's K-PKE.Decrypt, k = 2, 3, 4";

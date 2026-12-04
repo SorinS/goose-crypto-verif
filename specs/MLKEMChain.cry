@@ -1,0 +1,130 @@
+/*
+ * Lemma statements and helpers for proofs/mlkem_kpke_fips.saw: FIPS 203's
+ * encodings and compression against the bit-vector forms, a coefficient at
+ * a time, in the representation the transform lemmas use (a coefficient's
+ * residue in Z q, phiN (canon x), as MLKEMBaseMul.cry's polyZ), and K-PKE's
+ * steps named so that the proof can rewrite FIPS 203's side into
+ * goose-crypto's one named application at a time.
+ */
+module MLKEMChain where
+
+import MLKEMNTT (q, phiN, canon, inr, barrettBV, invLayerZ, NTTInv, NTT, nttBV, invBV)
+import MLKEMBaseMul (basemulBV, sumNTTs, polyZ)
+import MLKEMPoly as P
+
+// Decompress_d: the bit-vector form's residue is FIPS 203's, below q.
+decompOK : {d} (1 <= d, d < 12) => [d] -> Bit
+decompOK y = phiN (canon (P::decompressBV`{d} y)) == P::Decompress`{d} y /\ P::decompressBV`{d} y < `q
+
+// Compress_d of a residue below q.
+compOK : {d} (1 <= d, d < 12) => [12] -> Bit
+compOK r = r < `q ==> P::compressBV`{d} (zext r) == P::Compress`{d} (phiN r)
+
+// The byte encodings.
+decodeOK : {d} (1 <= d, d < 12) => [32 * d][8] -> Bit
+decodeOK b = P::decodeBV`{d} b == P::ByteDecode`{d} b
+
+encodeOK : {d} (1 <= d, d < 12) => [256][d] -> Bit
+encodeOK f = P::encodeBV`{d} f == P::ByteEncode`{d} f
+
+// A 12-bit value's residue (decode12 keeps the value as it is).
+zext12OK : [12] -> Bit
+zext12OK x = phiN (canon (zext x)) == fromInteger (toInteger x)
+
+// For x in (-q, q): MLKEMPoly's canon is MLKEMNTT's residue, and its value
+// in Z q the residue's.
+canonOK : [16] -> Bit
+canonOK x = inr x `q ==> (P::canon x == zext (canon x) /\ P::toZq (P::canon x) == phiN (canon x))
+
+// Over every value.
+decompAll : {d} (1 <= d, d < 12) => Bit
+decompAll = all decompOK`{d} ([0 .. 2 ^^ d - 1] : [2 ^^ d][d])
+
+compAll : {d} (1 <= d, d < 12) => Bit
+compAll = all compOK`{d} ([0 .. 4095] : [4096][12])
+
+zext12All : Bit
+zext12All = all zext12OK ([0 .. 4095] : [4096][12])
+
+/* -- One bit of the message --------------------------------------------- */
+
+// One bit of the message: Compress_1 of v - w, as the C computes it.
+decBit : [16] -> [16] -> Bit
+decBit v w = (v < `q /\ inr w `q) ==>
+    P::compressBV`{1} (P::canon (barrettBV (v - w))) == P::Compress`{1} (phiN (canon v) - phiN (canon w))
+
+/* -- NTT^-1 is linear --------------------------------------------------------- */
+
+// One layer of NTT^-1's iterative form commutes with a constant factor.
+invLayerLin : {len} (fin len, len >= 2, len <= 128) => [8] -> [256](Z q) -> Bit
+invLayerLin k g = invLayerZ`{len} k [ fromInteger 65536 * x | x <- g ] == [ fromInteger 65536 * y | y <- invLayerZ`{len} k g ]
+
+/* -- Decryption, through helpers both sides share --------------------------- */
+
+// Each rule below rewrites one named application into another, so that
+// rewriting never has to match inside a comprehension.
+
+// R times a polynomial (R = 2^16).
+scaleR : [256](Z q) -> [256](Z q)
+scaleR f = [ fromInteger 65536 * x | x <- f ]
+
+// u's polynomial from c's d-bit encoding, and s's from dk's 12 bits: as
+// FIPS 203 writes them, and as goose-crypto computes them.
+uDec : {d} (1 <= d, d < 12) => [32 * d][8] -> [256](Z q)
+uDec ci = [ P::Decompress`{d} y | y <- P::ByteDecode`{d} ci ]
+
+uBV : {d} (1 <= d, d < 12) => [32 * d][8] -> [256][16]
+uBV ci = [ P::decompressBV`{d} y | y <- P::decodeBV`{d} ci ]
+
+sBV : [384][8] -> [256][16]
+sBV di = [ zext x | x <- P::decodeBV`{12} di ]
+
+// s-hat and u-hat, all k polynomials.
+sHatF : {k} (fin k, k >= 1) => [384 * k][8] -> [k][256](Z q)
+sHatF dk = [ P::ByteDecode12 di | di <- split`{k} dk ]
+
+sHatZ : {k} (fin k, k >= 1) => [384 * k][8] -> [k][256](Z q)
+sHatZ dk = [ polyZ (sBV di) | di <- split`{k} dk ]
+
+uHatF : {k, du} (fin k, k >= 1, 1 <= du, du < 12) => [32 * du * k][8] -> [k][256](Z q)
+uHatF c1 = [ NTT (uDec`{du} ci) | ci <- split`{k} c1 ]
+
+uHatZ : {k, du} (fin k, k >= 1, 1 <= du, du < 12) => [32 * du * k][8] -> [k][256](Z q)
+uHatZ c1 = [ polyZ (nttBV (uBV`{du} ci)) | ci <- split`{k} c1 ]
+
+// The base multiplication decryption takes the inverse NTT of.
+bmDec : {k, du} (fin k, k >= 1, 1 <= du, du < 12) => [384 * k][8] -> [32 * du * k][8] -> [256][16]
+bmDec dk c1 = basemulBV [ sBV di | di <- split`{k} dk ] [ nttBV (uBV`{du} ci) | ci <- split`{k} c1 ]
+
+// The message's bits from v and w: FIPS 203's Compress_1 of v - w, and
+// goose-crypto's.
+msgZ : [256](Z q) -> [256](Z q) -> [256][1]
+msgZ v w = [ P::Compress`{1} x | x <- v - w ]
+
+msgBV : [256][16] -> [256][16] -> [256][1]
+msgBV v w = [ P::compressBV`{1} (P::canon (barrettBV (vx - wx))) | vx <- v | wx <- w ]
+
+// K-PKE.Decrypt, both ways, through the helpers.
+decryptBVh : {k, du, dv} (fin k, k >= 1, 1 <= du, du < 12, 1 <= dv, dv < 12)
+          => [384 * k][8] -> [32 * (du * k + dv)][8] -> [32][8]
+decryptBVh dk c = P::encodeBV`{1} (msgBV (uBV`{dv} c2) (invBV (bmDec`{k, du} dk c1)))
+  where
+    c1 = take`{32 * du * k} c
+    c2 = drop`{32 * du * k} c
+
+decryptFh : {k, du, dv} (fin k, k >= 1, 1 <= du, du < 12, 1 <= dv, dv < 12)
+         => [384 * k][8] -> [32 * (du * k + dv)][8] -> [32][8]
+decryptFh dk c = P::ByteEncode`{1} (msgZ (uDec`{dv} c2) (NTTInv (sumNTTs (sHatF`{k} dk) (uHatF`{k, du} c1))))
+  where
+    c1 = take`{32 * du * k} c
+    c2 = drop`{32 * du * k} c
+
+// The ranges the cited lemmas need, on bit-vectors.
+uRange : {d} (1 <= d, d < 12) => [32 * d][8] -> Bit
+uRange ci = all (\x -> inr x `q) (uBV`{d} ci)
+
+uRangeU : {d} (1 <= d, d < 12) => [32 * d][8] -> Bit
+uRangeU ci = all (\x -> x < `q) (uBV`{d} ci)
+
+sRange : [384][8] -> Bit
+sRange di = all (\x -> x >=$ 0 /\ x <$ 4096) (sBV di)

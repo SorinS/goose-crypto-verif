@@ -1,0 +1,109 @@
+/*
+ * FIPS 203's K-PKE (§5) and ML-KEM's internal algorithms (§6), copied from
+ * cryptol-specs' Primitive/Asymmetric/KEM/ML_KEM/Specification.cry, where
+ * they are private to its parameterized module: here k, eta1, du and dv
+ * are type parameters, and the pieces they use are the copies this
+ * repository already proves against (NTT, NTTInv and MultiplyNTTs in
+ * MLKEMNTT.cry, ByteEncode/ByteDecode/Compress/Decompress in MLKEMPoly.cry,
+ * PRF, SamplePolyCBD and SampleNTT in MLKEMSample.cry). eta2 is 2 for every
+ * parameter set. Each `map f xs` of the original is written [ f x | x <- xs ]
+ * (the same function), so that rewriting reaches f's applications.
+ * Copyright (c) 2013-2025 Galois Inc., BSD 3-Clause (see
+ * cryptol-specs' LICENSE).
+ */
+module MLKEMFIPS where
+
+import MLKEMNTT (q, NTT, NTTInv, MultiplyNTTs)
+import MLKEMBaseMul (sumNTTs)
+import MLKEMPoly as P
+import MLKEMSample (PRF, SamplePolyCBD, SampleNTT)
+import Primitive::Keyless::Hash::SHA3::Instantiations::SHA3_256 as SHA3_256
+import Primitive::Keyless::Hash::SHA3::Instantiations::SHA3_512 as SHA3_512
+import Primitive::Keyless::Hash::SHA3::Instantiations::SHAKE256 as SHAKE256
+
+type Byte = [8]
+
+/* -- The hash functions (§4.1) ---------------------------------------------- */
+
+H : {m} (fin m) => [m]Byte -> [32]Byte
+H s = SHA3_256::hashBytes s
+
+J : {m} (fin m) => [m]Byte -> [32]Byte
+J s = SHAKE256::xofBytes`{8 * 32} s
+
+G : {m} (fin m) => [m]Byte -> ([32]Byte, [32]Byte)
+G c = (take`{32} out, drop`{32} out) where out = SHA3_512::hashBytes c
+
+/* -- K-PKE (§5) ------------------------------------------------------------- */
+
+KeyGenPKE : {k, eta1} (fin k, k >= 1, 127 >= k, 2 <= eta1, eta1 <= 3)
+         => [32]Byte -> ([384 * k + 32]Byte, [384 * k]Byte)
+KeyGenPKE d = (ekPKE, dkPKE)
+  where
+    (rho, sigma) = G (d # [`k])
+    A_hat = [ [ SampleNTT (rho # [j] # [i]) | j <- [0 .. k - 1] ] | i <- [0 .. k - 1] ]
+    s = [ SamplePolyCBD`{eta1} (PRF`{eta1} sigma N) | N <- [0 .. k - 1] ]
+    e = [ SamplePolyCBD`{eta1} (PRF`{eta1} sigma N) | N <- [k .. 2 * k - 1] ]
+    s_hat = [ NTT si | si <- s ]
+    e_hat = [ NTT ei | ei <- e ]
+    t_hat = [ sumNTTs row s_hat | row <- A_hat ] + e_hat
+    ekPKE = join [ P::ByteEncode12 ti | ti <- t_hat ] # rho
+    dkPKE = join [ P::ByteEncode12 si | si <- s_hat ]
+
+EncryptPKE : {k, eta1, du, dv} (fin k, k >= 1, 85 >= k, 2 <= eta1, eta1 <= 3, 1 <= du, du < 12, 1 <= dv, dv < 12)
+          => [384 * k + 32]Byte -> [32]Byte -> [32]Byte -> [32 * (du * k + dv)]Byte
+EncryptPKE ekPKE m r = c1 # c2
+  where
+    t_hat = [ P::ByteDecode12 ti | ti <- split`{k} (take`{384 * k} ekPKE) ]
+    rho = drop`{384 * k} ekPKE
+    A_hat = [ [ SampleNTT (rho # [j] # [i]) | j <- [0 .. k - 1] ] | i <- [0 .. k - 1] ]
+    y = [ SamplePolyCBD`{eta1} (PRF`{eta1} r N) | N <- [0 .. k - 1] ]
+    e1 = [ SamplePolyCBD`{2} (PRF`{2} r N) | N <- [k .. 2 * k - 1] ]
+    e2 = SamplePolyCBD`{2} (PRF`{2} r (2 * `k))
+    y_hat = [ NTT yi | yi <- y ]
+    u = [ NTTInv (sumNTTs row y_hat) | row <- transpose A_hat ] + e1
+    mu = [ P::Decompress`{1} b | b <- P::ByteDecode`{1} m ]
+    v = NTTInv (sumNTTs t_hat y_hat) + e2 + mu
+    c1 = join [ P::ByteEncode`{du} [ P::Compress`{du} x | x <- ui ] | ui <- u ]
+    c2 = P::ByteEncode`{dv} [ P::Compress`{dv} x | x <- v ]
+
+DecryptPKE : {k, du, dv} (fin k, k >= 1, 1 <= du, du < 12, 1 <= dv, dv < 12)
+          => [384 * k]Byte -> [32 * (du * k + dv)]Byte -> [32]Byte
+DecryptPKE dkPKE c = P::ByteEncode`{1} [ P::Compress`{1} x | x <- w ]
+  where
+    c1 = take`{32 * du * k} c
+    c2 = drop`{32 * du * k} c
+    u' = [ [ P::Decompress`{du} y | y <- P::ByteDecode`{du} ci ] | ci <- split`{k} c1 ]
+    v' = [ P::Decompress`{dv} y | y <- P::ByteDecode`{dv} c2 ]
+    s_hat = [ P::ByteDecode12 di | di <- split`{k} dkPKE ]
+    w = v' - NTTInv (sumNTTs s_hat [ NTT ui | ui <- u' ])
+
+/* -- ML-KEM internal (§6) ---------------------------------------------------- */
+
+KeyGen_internal : {k, eta1} (fin k, k >= 1, 127 >= k, 2 <= eta1, eta1 <= 3)
+               => [32]Byte -> [32]Byte -> ([384 * k + 32]Byte, [768 * k + 96]Byte)
+KeyGen_internal d z = (ek, dk)
+  where
+    (ekPKE, dkPKE) = KeyGenPKE`{k, eta1} d
+    ek = ekPKE
+    dk = dkPKE # ek # H ek # z
+
+Encaps_internal : {k, eta1, du, dv} (fin k, k >= 1, 85 >= k, 2 <= eta1, eta1 <= 3, 1 <= du, du < 12, 1 <= dv, dv < 12)
+               => [384 * k + 32]Byte -> [32]Byte -> ([32]Byte, [32 * (du * k + dv)]Byte)
+Encaps_internal ek m = (K, c)
+  where
+    (K, r) = G (m # H ek)
+    c = EncryptPKE`{k, eta1, du, dv} ek m r
+
+Decaps_internal : {k, eta1, du, dv} (fin k, k >= 1, 85 >= k, 2 <= eta1, eta1 <= 3, 1 <= du, du < 12, 1 <= dv, dv < 12)
+               => [768 * k + 96]Byte -> [32 * (du * k + dv)]Byte -> [32]Byte
+Decaps_internal dk c = if c != c' then Kbar else K'
+  where
+    dkPKE = take`{384 * k} dk
+    ekPKE = take`{384 * k + 32} (drop`{384 * k} dk)
+    h = take`{32} (drop`{768 * k + 32} dk)
+    z = drop`{768 * k + 64} dk
+    m' = DecryptPKE`{k, du, dv} dkPKE c
+    (K', r') = G (m' # h)
+    Kbar = J (z # c)
+    c' = EncryptPKE`{k, eta1, du, dv} ekPKE m' r'
