@@ -1,0 +1,315 @@
+// SHA-256 and HMAC-SHA-256 whole, in C: goose-crypto's sha256 (sha256_init,
+// sha256_update, sha256_pad, sha256_final), two updates in a row, and
+// hmac(256, key, msg), at the lengths below, compute specs/SHA256Hash.cry's
+// hashI and hmacI, which proofs/sha256_hash_fips.saw proves to be
+// cryptol-specs' SHA-256 and HMAC-SHA-256 at the same lengths.
+//
+// Under them, the dispatcher sha256_blocks is executed down to the CPU
+// queries, which are ASSUMED to answer as on a CPU with neither SHA-256
+// instructions nor AVX2 (cpu::hardware_sha256 false, cpu::sha256_blocks_avx2
+// 0 bytes); its software path, sha256_blocks1, is proved here (as in
+// proofs/sha256.saw) with either source of the rotation counts, and which
+// one sha_rot_counts picks (an FMA test, ASSUMED to return a boolean) is
+// left open. The hardware paths are tested, not proved.
+//
+// Build: GOOSE_FLAGS="--no-inline-fns -O0" scripts/bitcode.sh sha256h
+
+enable_experimental;
+import "../specs/SHA256Compress.cry";
+import "../specs/SHA256Impl.cry";
+import "../specs/SHA256Hash.cry";
+
+m <- llvm_load_module "../build/sha256h.bc";
+let i8 = llvm_int 8;
+let i32 = llvm_int 32;
+let i64 = llvm_int 64;
+let step name thing = do { print (str_concat "-- " name); time thing; };
+let array_in name n ty = do {
+    x <- llvm_fresh_var name (llvm_array n ty);
+    p <- llvm_alloc_readonly_aligned 1 (llvm_array n ty);
+    llvm_points_to p (llvm_term x);
+    return (x, p);
+};
+
+// goose's globals: the round constants, the rotation counts in memory, and
+// the software-only switch (either value). Every spec that has the globals
+// keeps them.
+let glob f = llvm_field (llvm_global "gs_globals_main") f;
+let rot_value = llvm_struct_value [ llvm_term {{ 6 : [32] }}, llvm_term {{ 11 : [32] }}, llvm_term {{ 25 : [32] }},
+                                    llvm_term {{ 2 : [32] }}, llvm_term {{ 13 : [32] }}, llvm_term {{ 22 : [32] }} ];
+let globals_pre = do {
+    llvm_alloc_global "gs_globals_main";
+    llvm_points_to (llvm_field (glob "bignum_SHA256_K_g6") "e") (llvm_term {{ K }});
+    llvm_points_to (glob "bignum_SHA256_ROT_MEM_g6") rot_value;
+    soft <- llvm_fresh_var "soft" i8;
+    llvm_points_to (glob "bignum_sha256_soft_only_g6") (llvm_term soft);
+    return soft;
+};
+let globals_post soft = do {
+    llvm_points_to (llvm_field (glob "bignum_SHA256_K_g6") "e") (llvm_term {{ K }});
+    llvm_points_to (glob "bignum_SHA256_ROT_MEM_g6") rot_value;
+    llvm_points_to (glob "bignum_sha256_soft_only_g6") (llvm_term soft);
+};
+
+/* -- the software compression (as in proofs/sha256.saw) ------------------------- */
+
+let word name = do {
+    x <- llvm_fresh_var name i32;
+    p <- llvm_alloc_aligned 1 i32;
+    llvm_points_to p (llvm_term x);
+    return (x, p);
+};
+
+// The rotation counts, a ShaRot passed by pointer (a copy, on arm64).
+let rot = do {
+    p <- llvm_alloc_readonly_aligned 1 (llvm_alias "struct.bignum_ShaRot_g6");
+    llvm_points_to p (llvm_struct_value [ llvm_term {{ 6 : [32] }}, llvm_term {{ 11 : [32] }}
+                                        , llvm_term {{ 25 : [32] }}, llvm_term {{ 2 : [32] }}
+                                        , llvm_term {{ 13 : [32] }}, llvm_term {{ 22 : [32] }} ]);
+    return p;
+};
+
+
+// sha256_round(a, b, c, &d, e, f, g, &h, kw, &xab, xbc, r): d and h get
+// the new e and the new a, xab gets a ^ b. xbc must be b ^ c (the last
+// round's a ^ b), as every caller arranges.
+let round_spec = do {
+    a <- llvm_fresh_var "a" i32;
+    b <- llvm_fresh_var "b" i32;
+    c <- llvm_fresh_var "c" i32;
+    (d, dp) <- word "d";
+    e <- llvm_fresh_var "e" i32;
+    f <- llvm_fresh_var "f" i32;
+    g <- llvm_fresh_var "g" i32;
+    (h, hp) <- word "h";
+    kw <- llvm_fresh_var "kw" i32;
+    xabp <- llvm_alloc_aligned 1 i32;
+    xbc <- llvm_fresh_var "xbc" i32;
+    llvm_precond {{ xbc == b ^ c }};
+    rp <- rot;
+    llvm_execute_func [ llvm_term a, llvm_term b, llvm_term c, dp, llvm_term e, llvm_term f
+                      , llvm_term g, hp, llvm_term kw, xabp, llvm_term xbc, rp ];
+    let v = {{ [a, b, c, d, e, f, g, h] }};
+    llvm_points_to dp (llvm_term {{ newE v kw }});
+    llvm_points_to hp (llvm_term {{ newA v kw }});
+    llvm_points_to xabp (llvm_term {{ a ^ b }});
+};
+
+// sha256_8(&a, ..., &h, &x0, &x1, r, k0, ..., k7): eight rounds. x1 holds
+// b ^ c on entry; x0 is written before it is read.
+let eight_spec = do {
+    (a, ap) <- word "a";
+    (b, bp) <- word "b";
+    (c, cp) <- word "c";
+    (d, dp) <- word "d";
+    (e, ep) <- word "e";
+    (f, fp) <- word "f";
+    (g, gp) <- word "g";
+    (h, hp) <- word "h";
+    x0p <- llvm_alloc_aligned 1 i32;
+    (x1, x1p) <- word "x1";
+    llvm_precond {{ x1 == b ^ c }};
+    rp <- rot;
+    k0 <- llvm_fresh_var "k0" i32;
+    k1 <- llvm_fresh_var "k1" i32;
+    k2 <- llvm_fresh_var "k2" i32;
+    k3 <- llvm_fresh_var "k3" i32;
+    k4 <- llvm_fresh_var "k4" i32;
+    k5 <- llvm_fresh_var "k5" i32;
+    k6 <- llvm_fresh_var "k6" i32;
+    k7 <- llvm_fresh_var "k7" i32;
+    llvm_execute_func [ ap, bp, cp, dp, ep, fp, gp, hp, x0p, x1p, rp, llvm_term k0, llvm_term k1, llvm_term k2, llvm_term k3, llvm_term k4, llvm_term k5, llvm_term k6, llvm_term k7 ];
+    let r = {{ eight [a, b, c, d, e, f, g, h] [k0, k1, k2, k3, k4, k5, k6, k7] }};
+    llvm_points_to ap (llvm_term {{ r @ 0 }});
+    llvm_points_to bp (llvm_term {{ r @ 1 }});
+    llvm_points_to cp (llvm_term {{ r @ 2 }});
+    llvm_points_to dp (llvm_term {{ r @ 3 }});
+    llvm_points_to ep (llvm_term {{ r @ 4 }});
+    llvm_points_to fp (llvm_term {{ r @ 5 }});
+    llvm_points_to gp (llvm_term {{ r @ 6 }});
+    llvm_points_to hp (llvm_term {{ r @ 7 }});
+    llvm_points_to x0p (llvm_term {{ xBefore r }});
+    llvm_points_to x1p (llvm_term {{ xLast r }});
+};
+
+// sha256_16(&a, ..., &h, &x0, &x1, r, w0, ..., w15, k): sixteen rounds,
+// k the sixteen round constants (a slice of K).
+let sixteen_spec = do {
+    (a, ap) <- word "a";
+    (b, bp) <- word "b";
+    (c, cp) <- word "c";
+    (d, dp) <- word "d";
+    (e, ep) <- word "e";
+    (f, fp) <- word "f";
+    (g, gp) <- word "g";
+    (h, hp) <- word "h";
+    x0p <- llvm_alloc_aligned 1 i32;
+    (x1, x1p) <- word "x1";
+    llvm_precond {{ x1 == b ^ c }};
+    rp <- rot;
+    w0 <- llvm_fresh_var "w0" i32;
+    w1 <- llvm_fresh_var "w1" i32;
+    w2 <- llvm_fresh_var "w2" i32;
+    w3 <- llvm_fresh_var "w3" i32;
+    w4 <- llvm_fresh_var "w4" i32;
+    w5 <- llvm_fresh_var "w5" i32;
+    w6 <- llvm_fresh_var "w6" i32;
+    w7 <- llvm_fresh_var "w7" i32;
+    w8 <- llvm_fresh_var "w8" i32;
+    w9 <- llvm_fresh_var "w9" i32;
+    w10 <- llvm_fresh_var "w10" i32;
+    w11 <- llvm_fresh_var "w11" i32;
+    w12 <- llvm_fresh_var "w12" i32;
+    w13 <- llvm_fresh_var "w13" i32;
+    w14 <- llvm_fresh_var "w14" i32;
+    w15 <- llvm_fresh_var "w15" i32;
+    k <- llvm_fresh_var "k" (llvm_array 16 i32);
+    kp <- llvm_alloc_readonly_aligned 1 (llvm_array 16 i32);
+    llvm_points_to kp (llvm_term k);
+    llvm_execute_func [ ap, bp, cp, dp, ep, fp, gp, hp, x0p, x1p, rp, llvm_term w0, llvm_term w1, llvm_term w2, llvm_term w3, llvm_term w4, llvm_term w5, llvm_term w6, llvm_term w7, llvm_term w8, llvm_term w9, llvm_term w10, llvm_term w11, llvm_term w12, llvm_term w13, llvm_term w14, llvm_term w15, kp, llvm_term {{ 16 : [64] }} ];
+    let r = {{ sixteen [a, b, c, d, e, f, g, h] (kws16 k [w0, w1, w2, w3, w4, w5, w6, w7, w8, w9, w10, w11, w12, w13, w14, w15]) }};
+    llvm_points_to ap (llvm_term {{ r @ 0 }});
+    llvm_points_to bp (llvm_term {{ r @ 1 }});
+    llvm_points_to cp (llvm_term {{ r @ 2 }});
+    llvm_points_to dp (llvm_term {{ r @ 3 }});
+    llvm_points_to ep (llvm_term {{ r @ 4 }});
+    llvm_points_to fp (llvm_term {{ r @ 5 }});
+    llvm_points_to gp (llvm_term {{ r @ 6 }});
+    llvm_points_to hp (llvm_term {{ r @ 7 }});
+    llvm_points_to x0p (llvm_term {{ xBefore r }});
+    llvm_points_to x1p (llvm_term {{ xLast r }});
+};
+
+// sha256_sched(&w0, w1, w9, w14): w0 becomes the next schedule word.
+let sched_spec = do {
+    (w0, w0p) <- word "w0";
+    w1 <- llvm_fresh_var "w1" i32;
+    w9 <- llvm_fresh_var "w9" i32;
+    w14 <- llvm_fresh_var "w14" i32;
+    llvm_execute_func [w0p, llvm_term w1, llvm_term w9, llvm_term w14];
+    llvm_points_to w0p (llvm_term {{ schedImpl w0 w1 w9 w14 }});
+};
+
+// sha256_blocks1(st, data, r): n blocks of data into the state at st, with
+// the rotation counts in a local copy or in goose's globals.
+let blocks1_spec n mem = do {
+    soft <- globals_pre;
+    st <- llvm_fresh_var "st" (llvm_array 8 i32);
+    st_p <- llvm_alloc_aligned 1 (llvm_array 8 i32);
+    llvm_points_to st_p (llvm_term st);
+    (data, data_p) <- array_in "data" (eval_int {{ `n * 64 : [64] }}) i8;
+    rp <- if mem then return (glob "bignum_SHA256_ROT_MEM_g6") else rot;
+    llvm_execute_func [st_p, data_p, llvm_term {{ `n * 64 : [64] }}, rp];
+    llvm_points_to st_p (llvm_term {{ compressBlocksImpl`{n} st (split data) }});
+    globals_post soft;
+};
+
+/* -- the dispatcher, on a CPU without SHA-256 instructions or AVX2 -------------- */
+
+// ASSUMED: the CPU queries (C shims under them) and the FMA test.
+let no_sha_spec = do {
+    llvm_execute_func [];
+    llvm_return (llvm_term {{ 0 : [8] }});
+};
+let no_avx2_spec n = do {
+    st <- llvm_fresh_var "st" (llvm_array 8 i32);
+    st_p <- llvm_alloc_aligned 1 (llvm_array 8 i32);
+    llvm_points_to st_p (llvm_term st);
+    (data, data_p) <- array_in "data" (eval_int {{ `n * 64 : [64] }}) i8;
+    llvm_execute_func [st_p, data_p, llvm_term {{ `n * 64 : [64] }}];
+    llvm_points_to st_p (llvm_term st);
+    llvm_return (llvm_term {{ 0 : [64] }});
+};
+let rot_counts_spec = do {
+    llvm_execute_func [];
+    r <- llvm_fresh_var "r" i8;
+    llvm_postcond {{ r == 0 \/ r == 1 }};
+    llvm_return (llvm_term r);
+};
+// sha256_blocks(st, data): n blocks of data into st.
+let blocks_spec n = do {
+    soft <- globals_pre;
+    st <- llvm_fresh_var "st" (llvm_array 8 i32);
+    st_p <- llvm_alloc_aligned 1 (llvm_array 8 i32);
+    llvm_points_to st_p (llvm_term st);
+    (data, data_p) <- array_in "data" (eval_int {{ `n * 64 : [64] }}) i8;
+    llvm_execute_func [st_p, data_p, llvm_term {{ `n * 64 : [64] }}];
+    llvm_points_to st_p (llvm_term {{ compressBlocksImpl`{n} st (split data) }});
+    globals_post soft;
+};
+
+/* -- the hasher and HMAC ---------------------------------------------------------- */
+
+// sha256(data) for an n-byte message, into out.
+let hash_spec n = do {
+    soft <- globals_pre;
+    (data, pd) <- array_in "data" n i8;
+    out <- llvm_alloc_aligned 1 (llvm_array 32 i8);
+    llvm_execute_func [pd, llvm_term {{ `n : [64] }}, out];
+    llvm_points_to out (llvm_term {{ hashI`{n} data }});
+    globals_post soft;
+};
+// Two updates, of a then b.
+let hash2_spec na nb = do {
+    soft <- globals_pre;
+    (a, pa) <- array_in "a" na i8;
+    (b, pb) <- array_in "b" nb i8;
+    out <- llvm_alloc_aligned 1 (llvm_array 32 i8);
+    llvm_execute_func [pa, llvm_term {{ `na : [64] }}, pb, llvm_term {{ `nb : [64] }}, out];
+    llvm_points_to out (llvm_term {{ hashI (a # b) }});
+    globals_post soft;
+};
+
+// hmac_sha256(key, msg) through hmac(256, ...): its results come back
+// through goose's data stacks (gs_stks), from 0 up; each top is restored.
+let stacks n size = do {
+    llvm_alloc_global "gs_stks";
+    stks <- llvm_alloc (llvm_array n (llvm_alias "struct.gs_stack"));
+    llvm_points_to (llvm_global "gs_stks") stks;
+    bufs <- for (eval_list {{ [0 .. n - 1] : [n][8] }}) (\i -> do {
+        buf <- llvm_alloc (llvm_array size i8);
+        llvm_points_to (llvm_elem (llvm_elem stks (eval_int i)) 0) (llvm_elem buf 0);
+        return buf;
+    });
+    return (stks, bufs);
+};
+let stacks_post n stks bufs = do {
+    llvm_points_to (llvm_global "gs_stks") stks;
+    for (eval_list {{ [0 .. n - 1] : [n][8] }}) (\i ->
+        llvm_points_to (llvm_elem (llvm_elem stks (eval_int i)) 0) (llvm_elem (nth bufs (eval_int i)) 0));
+    return ();
+};
+let hmac_spec k n long = do {
+    soft <- globals_pre;
+    (stks, bufs) <- stacks 4 4096;
+    (key, pk) <- array_in "key" k i8;
+    (msg, pm) <- array_in "msg" n i8;
+    out <- llvm_alloc_aligned 1 (llvm_array 32 i8);
+    llvm_execute_func [pk, llvm_term {{ `k : [64] }}, pm, llvm_term {{ `n : [64] }}, out, llvm_term {{ 0 : [64] }}];
+    llvm_points_to out (llvm_term (if long then {{ hmacLongI key msg }} else {{ hmacI key msg }}));
+    stacks_post 4 stks bufs;
+    globals_post soft;
+};
+
+let un = ["compressImpl"];
+round   <- llvm_verify m "bignum_sha256_round_g6" [] true round_spec (w4_unint_z3 []);
+eight8  <- llvm_verify m "bignum_sha256_8_g6" [round] true eight_spec (w4_unint_z3 ["newA", "newE"]);
+sixt    <- llvm_verify m "bignum_sha256_16_g6" [eight8] true sixteen_spec (w4_unint_z3 ["eight"]);
+sched   <- llvm_verify m "bignum_sha256_sched_g6" [] true sched_spec (w4_unint_z3 []);
+b1_ovs <- step "sha256_blocks1" (for [(1, false), (2, false), (1, true), (2, true)] (\(n, mem) ->
+    llvm_verify m "bignum_sha256_blocks1_g6_16" [sixt, sched] true (blocks1_spec n mem) (w4_unint_z3 ["sixteen", "schedImpl"])));
+no_sha <- llvm_unsafe_assume_spec m "cpu_hardware_sha256_g3" no_sha_spec;
+no_avx2 <- for [1, 2] (\n -> llvm_unsafe_assume_spec m "cpu_sha256_blocks_avx2_g3_12" (no_avx2_spec n));
+rot_counts <- llvm_unsafe_assume_spec m "bignum_sha_rot_counts_g6" rot_counts_spec;
+blocks_ovs <- step "sha256_blocks" (for [1, 2] (\n ->
+    llvm_verify m "bignum_sha256_blocks_g6_5" (concat [no_sha, rot_counts] (concat no_avx2 b1_ovs)) true (blocks_spec n) (w4_unint_z3 un)));
+// The empty message is a constant: SAW evaluates its compression, so the
+// goal does too.
+step "sha256, bytes: 0" (llvm_verify m "sha256_g" blocks_ovs true (hash_spec 0) (w4_unint_z3 []));
+for [1, 55, 56, 63, 64, 65, 119, 120, 128, 191] (\n ->
+    step (str_concat "sha256, bytes: " (show n)) (llvm_verify m "sha256_g" blocks_ovs true (hash_spec n) (w4_unint_z3 un)));
+for [(3, 70), (40, 40), (64, 32), (64, 64), (10, 118)] (\(na, nb) ->
+    step (str_concat "two updates, bytes: " (show (eval_int {{ `na + `nb : [16] }}))) (llvm_verify m "sha256_2_g" blocks_ovs true (hash2_spec na nb) (w4_unint_z3 un)));
+for [(32, 0, false), (32, 50, false), (64, 100, false), (20, 64, false), (100, 32, true)] (\(k, n, long) ->
+    step (str_concat "hmac_sha256, key and message bytes: " (show (eval_int {{ `k * 1000 + `n : [32] }}))) (llvm_verify m "hmac_sha256_g" blocks_ovs true (hmac_spec k n long) (w4_unint_z3 un)));
+print "Proved: sha256 and hmac_sha256 compute hashI and hmacI at the lengths above";

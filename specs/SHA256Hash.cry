@@ -1,0 +1,78 @@
+/*
+ * SHA-256 of a whole message (FIPS 180-4 §5.1.1 padding, §6.2.2 over each
+ * block) on SHA256Compress.cry's compression, and HMAC-SHA-256 (RFC 2104)
+ * on it: the forms goose-crypto's streaming hasher and hmac are proved to
+ * compute (proofs/sha256_hash.saw), each proved equal to cryptol-specs'
+ * SHA256 hashBytes and HMAC_SHA256 hmac at the lengths proved.
+ */
+module SHA256Hash where
+
+import SHA256Compress
+import SHA256Impl (compressBlocksImpl)
+import SHA256Copy as C
+import Primitive::Keyless::Hash::SHA2::Instantiations::SHA256 as Spec
+import Primitive::Symmetric::MAC::HMAC::Instantiations::HMAC_SHA256 as HMAC
+
+// The message, 0x80, zeros and the bit length (big-endian), in blocks.
+padMsg : {l} (fin l, 61 >= width l) => [l][8] -> [(l + 9) /^ 64]Block
+padMsg m = split (m # [0x80] # (zero : [64 * ((l + 9) /^ 64) - l - 9][8]) # (split (8 * (`l : [64])) : [8][8]))
+
+// The digest: the state after every block, big-endian.
+hashImpl : {l} (fin l, 61 >= width l) => [l][8] -> [32][8]
+hashImpl m = split (join (compressBlocks H0 (padMsg m)))
+
+// HMAC-SHA-256 for a key of at most 64 bytes (a longer key is hashed
+// first): H((K ^ opad) || H((K ^ ipad) || m)), K zero-padded to 64 bytes.
+hmacImpl : {k, n} (fin k, 64 >= k, fin n, 60 >= width n) => [k][8] -> [n][8] -> [32][8]
+hmacImpl key msg = hashImpl ((kp ^ (repeat 0x5c : [64][8])) # hashImpl ((kp ^ (repeat 0x36 : [64][8])) # msg))
+  where kp = key # (zero : [64 - k][8])
+
+hmacLong : {k, n} (fin k, k > 64, 61 >= width k, fin n, 60 >= width n) => [k][8] -> [n][8] -> [32][8]
+hmacLong key msg = hmacImpl (hashImpl key) msg
+
+/* -- As the C proofs conclude: on SHA256Impl.cry's compression ----------------- */
+
+hashI : {l} (fin l, 61 >= width l) => [l][8] -> [32][8]
+hashI m = split (join (compressBlocksImpl H0 (padMsg m)))
+
+hmacI : {k, n} (fin k, 64 >= k, fin n, 60 >= width n) => [k][8] -> [n][8] -> [32][8]
+hmacI key msg = hashI ((kp ^ (repeat 0x5c : [64][8])) # hashI ((kp ^ (repeat 0x36 : [64][8])) # msg))
+  where kp = key # (zero : [64 - k][8])
+
+hmacLongI : {k, n} (fin k, k > 64, 61 >= width k, fin n, 60 >= width n) => [k][8] -> [n][8] -> [32][8]
+hmacLongI key msg = hmacI (hashI key) msg
+
+/* -- Statements about cryptol-specs, kept here (one import of each) ------------ */
+
+// cryptol-specs' SHA-256, named here so that proofs can name it.
+specHash : {l} (fin l, 61 >= width l) => [l][8] -> [32][8]
+specHash m = Spec::hashBytes m
+
+// The copy is cryptol-specs' SHA-256 (the same code).
+copyIsSpec : {l} (fin l, 61 >= width l) => [l][8] -> Bit
+copyIsSpec m = C::hashBytes m == specHash m
+
+// SHA-256 as goose-crypto computes it is cryptol-specs'.
+hashIsSpec : {l} (fin l, 61 >= width l) => [l][8] -> Bit
+hashIsSpec m = hashI m == specHash m
+
+// cryptol-specs' HMAC-SHA-256, named here, and the same written over
+// specHash (its H is SHA-256: compared by evaluation).
+specHmac : {k, n} (fin k, 64 >= k, fin n, 60 >= width n) => [k][8] -> [n][8] -> [32][8]
+specHmac key msg = HMAC::hmac key msg
+
+specHmacLong : {k, n} (fin k, k > 64, 61 >= width k, fin n, 60 >= width n) => [k][8] -> [n][8] -> [32][8]
+specHmacLong key msg = HMAC::hmac key msg
+
+hmacByHash : {k, n} (fin k, 64 >= k, fin n, 60 >= width n) => [k][8] -> [n][8] -> [32][8]
+hmacByHash key msg = specHash ((kp ^ (repeat 0x5c : [64][8])) # specHash ((kp ^ (repeat 0x36 : [64][8])) # msg))
+  where kp = key # (zero : [64 - k][8])
+
+hmacByHashLong : {k, n} (fin k, k > 64, 61 >= width k, fin n, 60 >= width n) => [k][8] -> [n][8] -> [32][8]
+hmacByHashLong key msg = hmacByHash (specHash key) msg
+
+hmacIsSpec : {k, n} (fin k, 64 >= k, fin n, 60 >= width n) => [k][8] -> [n][8] -> Bit
+hmacIsSpec key msg = hmacI key msg == specHmac key msg
+
+hmacLongIsSpec : {k, n} (fin k, k > 64, 61 >= width k, fin n, 60 >= width n) => [k][8] -> [n][8] -> Bit
+hmacLongIsSpec key msg = hmacLongI key msg == specHmacLong key msg

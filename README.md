@@ -11,7 +11,8 @@ moved from gslib to goose-crypto (gslib v0.9.5 → goose-crypto v0.9.6). So
 far it proves ML-KEM (ML-KEM-512, -768 and -1024: key generation from a
 seed, encapsulation and decapsulation, in C, equal to FIPS 203's internal
 algorithms, given its matrix sampling and three runtime primitives SAW
-cannot execute) and parts of ChaCha20 and SHA-256:
+cannot execute), SHA-256 and HMAC-SHA-256 at the lengths proved, and parts
+of ChaCha20:
 [Status](#status) lists what is proved and what is assumed.
 
 ## Layout
@@ -23,7 +24,10 @@ cannot execute) and parts of ChaCha20 and SHA-256:
 - `specs/`: every specification and model a proof depends on, kept in
   this repository rather than fetched from elsewhere.
   - `SHA256Compress.cry`: FIPS 180-4's compression. `SHA256Impl.cry`:
-    goose-crypto's way of computing it, term for term.
+    goose-crypto's way of computing it, term for term. `SHA256Hash.cry`:
+    the padding over the compression, and HMAC on it, and the statements
+    about cryptol-specs'. `SHA256Copy.cry`: cryptol-specs' SHA-2 for
+    SHA-256 copied (its compression is private there).
   - `KeccakF.cry`: FIPS 202's Keccak-f[1600] and sponge (cryptol-specs'
     step mappings and Keccak, copied for b = 1600), and goose-crypto's
     round on 25 lanes and sponge on lanes.
@@ -93,6 +97,8 @@ an override:
 |---|---|---|---|
 | ChaCha20 | `chacha_qr`, `chacha_dround`, `chacha20_block`, `chacha20_blocks4` | cryptol-specs' RFC ChaCha20 (`qround`, `cdround`, `stream`) | 4 s |
 | SHA-256 | `sha256_round`, `_8`, `_16`, `_sched`, `sha256_blocks1` (1 and 2 blocks), the harness's `blocks1` | `SHA256Impl.cry`, itself proved equal to FIPS 180-4's compression (`SHA256Compress.cry`) round by round | 7 s |
+| SHA-256, HMAC-SHA-256 (C) | `sha256` (`sha256_init`, `_update`, `_pad`, `_final`) at 0 to 191 bytes in one update (both padding cases) and in two updates (the buffered path), `hmac_sha256` with 20- to 64-byte keys and a 100-byte key (hashed first), over the dispatcher `sha256_blocks` and `sha256_blocks1` | `SHA256Hash.cry`'s `hashI` and `hmacI`: the padding and the compression over the blocks, on a CPU with neither SHA-256 instructions nor AVX2 (`proofs/sha256_hash.saw`) | 21 s |
+| SHA-256, HMAC-SHA-256 (Cryptol level) | `hashI` at those 17 lengths, `hmacI` at those 5 key and message lengths | cryptol-specs' SHA256 `hashBytes` and HMAC_SHA256 `hmac`: goose-crypto's compression is FIPS 180-4's (`SHA256Compress.cry`), which is a block of a copy of cryptol-specs' SHA-2 (`SHA256Copy.cry`, its compression private there), which is cryptol-specs' by evaluation (`proofs/sha256_hash_fips.saw`) | 35 s |
 | Keccak-f[1600] | `keccak_round`, `keccak_xor_f` with nothing absorbed (which is `keccak_f`), `keccak_f2` | `KeccakF.cry`'s lane form, proved equal to FIPS 202's Keccak-f round by round (`proofs/keccak.saw`) | 1 min |
 | SHA-3, SHAKE256 (Cryptol level) | goose-crypto's sponge on lanes (absorb a block with `keccak_xor_f`, pad, squeeze) at ML-KEM's lengths: SHA3-512 of 33 and 64 bytes, SHA3-256 of 800, 1184 and 1568, SHAKE256 to 32 bytes of 800, 1120 and 1600 | cryptol-specs' `hashBytes` and `xofBytes`, through a copy of its sponge (`proofs/sha3.saw`) | 10 min |
 | SHA-3, SHAKE256 (C) | `sha3` (SHA3-512 of 33 and 64 bytes, SHA3-256 of 800, 1184 and 1568) and `shake` (SHAKE256 to 32 bytes of 800, 1120 and 1600), with `sha3_init`, `sha3_update`, `keccak_pad`, `shake_read`, `sha3_final` executed and `keccak_f`, `keccak_xor_f` as overrides | `KeccakF.cry`'s lane sponges, which the row above takes to cryptol-specs, for any data-stack index they are passed (`proofs/mlkem_hash.saw`) | 14 min |
@@ -118,9 +124,12 @@ read from memory) supply.
 
 What is checked rather than proved:
 
-- `SHA256Compress.cry` against cryptol-specs' SHA-256 (random messages of
-  0 to 55 bytes, one padded block): the transcription of FIPS 180-4 is
-  mine, cryptol-specs keeps its compression private.
+- SHA-256's hasher holds on a CPU with neither SHA-256 instructions nor
+  AVX2: `cpu::hardware_sha256` and `cpu::sha256_blocks_avx2` (C shims
+  under them) are ASSUMED to answer so, and `sha_rot_counts` (an FMA
+  test) to return a boolean, either one proved. The hardware paths are
+  tested, not proved. It holds at the lengths proved (17 one- and two-update
+  lengths up to 191 bytes, 5 HMAC key and message lengths), not at any.
 - ML-KEM's encodings and compression: the C is proved against the
   bit-vector forms, and each form against its FIPS 203 function, a
   coefficient at a time for Compress and Decompress (on [0, q) and every
@@ -195,8 +204,8 @@ pieces of ChaCha20 and SHA-256. In particular:
   Goose path (`hw_paths`), not proved. So are the SIMD paths in Goose
   (`sha256_blocks4`).
 - **The rest of each proved algorithm.** ChaCha20: the keystream XOR over
-  a message and the counter; Poly1305, so not ChaCha20-Poly1305. SHA-256:
-  padding, the streaming hasher, and HMAC on top. ML-KEM: SampleNTT (the
+  a message and the counter; Poly1305, so not ChaCha20-Poly1305. SHA-256 and
+  HMAC: lengths other than those proved. ML-KEM: SampleNTT (the
   matrix), the entropy for the seed and the message, the refusal of
   malformed keys and ciphertexts, and ML-KEM.KeyGen, Encaps and Decaps
   around the internal algorithms (§7: their input checks).

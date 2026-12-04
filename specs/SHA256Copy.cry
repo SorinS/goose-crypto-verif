@@ -1,0 +1,138 @@
+/*
+ * cryptol-specs' SHA-2 (Primitive/Keyless/Hash/SHA2/Specification.cry)
+ * instantiated for SHA-256 (w = 32), copied: its compression is private
+ * there, so it is copied here with w fixed, its definitions otherwise as
+ * they are, and proofs/sha256_hash.saw proves this copy's hashBytes equal
+ * to cryptol-specs' (the same code, by evaluation) and its rounds and
+ * schedule equal to SHA256Compress.cry's.
+ * Copyright (c) 2013-2025 Galois Inc., BSD 3-Clause (see cryptol-specs'
+ * LICENSE).
+ */
+module SHA256Copy where
+
+type w = 32
+type DigestSize = 256
+type BlockSize = 16 * w
+type ScheduleLength = 48 + w / 2
+type MessageUpperBound = 2 * w
+type constraint ValidMessageLength L = width L <= MessageUpperBound
+
+H0 : [8][w]
+H0 = [ 0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+       0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19 ]
+
+ROTR : {n} (n < w) => [w] -> [w]
+ROTR x = x >>> `n
+
+SHR : {n} (n < w) => [w] -> [w]
+SHR x = x >> `n
+
+Ch : [w] -> [w] -> [w] -> [w]
+Ch x y z = (x && y) ^ (~x && z)
+
+Maj : [w] -> [w] -> [w] -> [w]
+Maj x y z = (x && y) ^ (x && z) ^ (y && z)
+
+Sigma0 : [w] -> [w]
+Sigma0 x = ROTR`{ 2} x ^ ROTR`{13} x ^ ROTR`{22} x
+
+Sigma1 : [w] -> [w]
+Sigma1 x = ROTR`{ 6} x ^ ROTR`{11} x ^ ROTR`{25} x
+
+sigma0 : [w] -> [w]
+sigma0 x = ROTR`{7} x ^ ROTR`{18} x ^ SHR`{3} x
+
+sigma1 : [w] -> [w]
+sigma1 x = ROTR`{17} x ^ ROTR`{19} x ^ SHR`{10} x
+
+K : [ScheduleLength][w]
+K = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2]
+
+type LengthBits = 2 * w
+type NumBlocks L = (L + 1 + LengthBits) /^ BlockSize
+
+pad : {L} (ValidMessageLength L) => [L] -> [NumBlocks L * BlockSize]
+pad M = M # 0b1 # zero # (`L : [LengthBits])
+
+parse : {N} () => [N * BlockSize] -> [N][BlockSize]
+parse M = split M
+
+hash : {l} (ValidMessageLength l) => [l] -> [DigestSize]
+hash M = take (join (digest ! 0)) where
+    digest = [H0] # [Hi'
+        where
+            Ws = messageSchedule (split Mi)
+            letters = [(Hi0, Hi1, Hi2, Hi3, Hi4, Hi5, Hi6, Hi7)] # [
+                variableUpdate l Kt Wt
+                | l <- letters
+                | Wt <- Ws
+                | Kt <- K
+            ]
+            (a, b, c, d, e, f, g, h) = letters ! 0
+            Hi' = [a + Hi0, b + Hi1, c + Hi2, d + Hi3, e + Hi4, f + Hi5, g + Hi6, h + Hi7]
+        | Mi <- parse (pad M)
+        | [Hi0, Hi1, Hi2, Hi3, Hi4, Hi5, Hi6, Hi7] <- digest
+    ]
+
+messageSchedule : [16][w] -> [ScheduleLength][w]
+messageSchedule Mi = take W where
+    W : [inf][w]
+    W = Mi # [ sigma1 w2 + w7 + sigma0 w15 + w16
+        | w16 <- W
+        | w15 <- drop`{1} W
+        | w7  <- drop`{9} W
+        | w2  <- drop`{14} W
+    ]
+
+type LetterVars = ([w], [w], [w], [w], [w], [w], [w], [w])
+
+variableUpdate : LetterVars -> [w] -> [w] -> LetterVars
+variableUpdate (a, b, c, d, e, f, g, h) Kt Wt =
+    (a', b', c', d', e', f', g', h')
+    where
+        T1 = h + Sigma1 e + Ch e f g + Kt + Wt
+        T2 = Sigma0 a + Maj a b c
+        h' = g
+        g' = f
+        f' = e
+        e' = d + T1
+        d' = c
+        c' = b
+        b' = a
+        a' = T1 + T2
+
+hashBytes : {l} (ValidMessageLength (8 * l)) => [l][8] -> [DigestSize / 8][8]
+hashBytes M = groupBy`{8} (hash (join M))
+
+/* -- The block step, named, for the proofs ------------------------------------ */
+
+// One block of `hash`'s digest: the 64 variable updates from the state,
+// then the state added in.
+blockCopy : [8][w] -> [BlockSize] -> [8][w]
+blockCopy [Hi0, Hi1, Hi2, Hi3, Hi4, Hi5, Hi6, Hi7] Mi =
+    [a + Hi0, b + Hi1, c + Hi2, d + Hi3, e + Hi4, f + Hi5, g + Hi6, h + Hi7]
+  where
+    Ws = messageSchedule (split Mi)
+    letters = [(Hi0, Hi1, Hi2, Hi3, Hi4, Hi5, Hi6, Hi7)] # [
+        variableUpdate l Kt Wt
+        | l <- letters
+        | Wt <- Ws
+        | Kt <- K
+    ]
+    (a, b, c, d, e, f, g, h) = letters ! 0
+
+// `hash` with the block step named.
+hashBlocks : {l} (ValidMessageLength l) => [l] -> [DigestSize]
+hashBlocks M = take (join (foldl blockCopy H0 (parse (pad M))))
+
+// The working variables as a list and as variableUpdate's tuple.
+toLV : [8][w] -> LetterVars
+toLV [a, b, c, d, e, f, g, h] = (a, b, c, d, e, f, g, h)
