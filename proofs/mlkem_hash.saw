@@ -104,7 +104,8 @@ xfa_ovs <- step "keccak_xor_f, a block" (for [800, 1120, 1184, 1568, 1600] (\n -
 /* -- sha3 and shake -------------------------------------------------------- */
 
 // The hashes return through the caller's stack: a buffer at the
-// destination's top, which moves past what is written.
+// destination's top, which moves past what is written. They use no data
+// stack of their own, so the index gs_sp they are passed is any.
 let dest n = do {
     dst <- llvm_alloc (llvm_alias "struct.gs_stack");
     buf <- llvm_alloc (llvm_array n i8);
@@ -119,17 +120,19 @@ let dest_post dst buf rl n t = do {
 };
 let sha3_spec bits n out f = do {
     tables_pre;
+    sp <- llvm_fresh_var "sp" i64;
     (x, px) <- array_in "x" n i8;
     (d0, b0, r0) <- dest out;
-    llvm_execute_func [llvm_term {{ `bits : [64] }}, px, llvm_term {{ `n : [64] }}, d0, r0, llvm_term {{ 0 : [64] }}];
+    llvm_execute_func [llvm_term {{ `bits : [64] }}, px, llvm_term {{ `n : [64] }}, d0, r0, llvm_term sp];
     dest_post d0 b0 r0 out {{ f x }};
     tables_post;
 };
 let shake_spec n = do {
     tables_pre;
+    sp <- llvm_fresh_var "sp" i64;
     (x, px) <- array_in "x" n i8;
     (d0, b0, r0) <- dest 32;
-    llvm_execute_func [llvm_term {{ 256 : [64] }}, px, llvm_term {{ `n : [64] }}, llvm_term {{ 32 : [64] }}, d0, r0, llvm_term {{ 0 : [64] }}];
+    llvm_execute_func [llvm_term {{ 256 : [64] }}, px, llvm_term {{ `n : [64] }}, llvm_term {{ 32 : [64] }}, d0, r0, llvm_term sp];
     dest_post d0 b0 r0 32 {{ shake256L`{32, n} x }};
     tables_post;
 };

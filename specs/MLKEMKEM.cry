@@ -1,0 +1,54 @@
+/*
+ * ML-KEM's internal algorithms (FIPS 203 §6) as goose-crypto computes
+ * them: mlkem_keys_from_seed, mlkem_encaps_with and mlkem_decaps_dk, over
+ * MLKEMKPKE.cry's K-PKE forms and KeccakF.cry's lane sponges for G, H and
+ * J. proofs/mlkem_kem.saw proves the C computes these, and
+ * proofs/mlkem_kem_fips.saw that they are MLKEMFIPS.cry's KeyGen_internal,
+ * Encaps_internal and Decaps_internal.
+ */
+module MLKEMKEM where
+
+import KeccakF (sha3_256L, sha3_512L, shake256L)
+import MLKEMKPKE
+import MLKEMPoly as P
+
+// mlkem_keys_from_seed(k, d || z): K-PKE.KeyGen from G(d || k), the matrix
+// from rho; dk = dkPKE || ek || H(ek) || z.
+keysFromSeedBV : {k, eta1} (fin k, k >= 1, 127 >= k, 2 <= eta1, eta1 <= 3)
+              => [64][8] -> ([384 * k + 32][8], [768 * k + 96][8])
+keysFromSeedBV seed = (ek, dkp # ek # sha3_256L ek # z)
+  where
+    d = take`{32} seed
+    z = drop`{32} seed
+    g = sha3_512L`{33} (d # [`k])
+    rho = take`{32} g
+    sigma = drop`{32} g
+    (ek, dkp) = kpkeKeyGenWithBV`{k, eta1} (matrixBV`{k} False rho) rho sigma
+
+// mlkem_encaps_with(k, ek, m): (K, r) = G(m || H(ek)), c = K-PKE.Encrypt.
+encapsBV : {k, eta1, du, dv} (fin k, k >= 1, 85 >= k, 2 <= eta1, eta1 <= 3, 1 <= du, du < 12, 1 <= dv, dv < 12)
+        => [384 * k + 32][8] -> [32][8] -> ([32][8], [32 * (du * k + dv)][8])
+encapsBV ek m = (take`{32} g, kpkeEncryptBV`{k, eta1, du, dv} ek m (drop`{32} g))
+  where g = sha3_512L`{64} (m # sha3_256L ek)
+
+// mlkem_decaps_dk(k, dk, c): m' = K-PKE.Decrypt, (K', r') = G(m' || h),
+// K' if c re-encrypts to itself, J(z || c) otherwise.
+decapsBV : {k, eta1, du, dv} (fin k, k >= 1, 85 >= k, 2 <= eta1, eta1 <= 3, 1 <= du, du < 12, 1 <= dv, dv < 12)
+        => [768 * k + 96][8] -> [32 * (du * k + dv)][8] -> [32][8]
+decapsBV dk c = if c == c' then take`{32} g else shake256L`{32} (z # c)
+  where
+    dkp = take`{384 * k} dk
+    ek = take`{384 * k + 32} (drop`{384 * k} dk)
+    h = take`{32} (drop`{768 * k + 32} dk)
+    z = drop`{768 * k + 64} dk
+    m' = kpkeDecryptBV`{k, du, dv} dkp c
+    g = sha3_512L`{64} (m' # h)
+    c' = kpkeEncryptBV`{k, eta1, du, dv} ek m' (drop`{32} g)
+
+// mlkem_ek_ok: every coefficient of ek's k polynomials below q.
+ekOK : {k} (fin k, k >= 1) => [384 * k + 32][8] -> Bit
+ekOK ek = all (\ti -> all (\x -> x < 3329) (P::decodeBV`{12} ti)) (split`{k} (take`{384 * k} ek))
+
+// decaps_dk's check: dk's copy of H(ek) is H of its ek.
+dkOK : {k} (fin k, k >= 1, 127 >= k) => [768 * k + 96][8] -> Bit
+dkOK dk = sha3_256L (take`{384 * k + 32} (drop`{384 * k} dk)) == take`{32} (drop`{768 * k + 32} dk)

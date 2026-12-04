@@ -1,0 +1,141 @@
+// ML-KEM's internal algorithms (FIPS 203 §6) are what goose-crypto
+// computes, at the Cryptol level: specs/MLKEMKEM.cry's keysFromSeedBV,
+// encapsBV and decapsBV, which proofs/mlkem_kem.saw proves the C computes,
+// equal specs/MLKEMFIPS.cry's KeyGen_internal, Encaps_internal and
+// Decaps_internal, for ML-KEM-512, -768 and -1024.
+//
+// G, H and J are KeccakF.cry's lane sponges, at each length ML-KEM hashes,
+// through proofs/sha3.saw's lemmas; with those and the K-PKE theorems of
+// proofs/mlkem_kpke_fips.saw instantiated at the goal's terms, each goal
+// closes with the hashes and the K-PKE functions uninterpreted (after
+// cryptol_ss, which normalizes type arithmetic: G`{32 + 1} and G`{33} are
+// otherwise two functions to the solver). Both files' theorems are cited here
+// (admitted), in the one block below.
+
+enable_experimental;
+import "../specs/KeccakF.cry";
+import "../specs/SHA3KEM.cry";
+import "../specs/MLKEMKPKE.cry";
+import "../specs/MLKEMFIPS.cry";
+import "../specs/MLKEMKEM.cry";
+let step name tac goal = do { print (str_concat "-- " name); time (prove_print tac goal); };
+
+/* -- cited: proved in the files named ---------------------------------------- */
+
+let cite file goal = prove_print (admit file) goal;
+let lanes_G n = cite "proofs/sha3.saw: lanes vs FIPS 202, G" {{ \(x : [n][8]) -> sha3_512L x == sha3_512F x }};
+let lanes_H n = cite "proofs/sha3.saw: lanes vs FIPS 202, H" {{ \(x : [n][8]) -> sha3_256L x == sha3_256F x }};
+let lanes_J n = cite "proofs/sha3.saw: lanes vs FIPS 202, J" {{ \(x : [n][8]) -> shake256L`{32} x == shake256F`{32} x }};
+let copy_G n = cite "proofs/sha3.saw: copy G" {{ \(x : [n][8]) -> copyG x }};
+let copy_H n = cite "proofs/sha3.saw: copy H" {{ \(x : [n][8]) -> copyH x }};
+let copy_J n = cite "proofs/sha3.saw: copy J" {{ \(x : [n][8]) -> copyJ x }};
+let kpke_kg k eta1 = cite "proofs/mlkem_kpke_fips.saw: kpkeKeyGenWithBV is KeyGenPKE"
+  {{ \d -> kpkeKeyGenWithBV`{k, eta1} (matrixBV`{k} False (G (d # [`k])).0) (G (d # [`k])).0 (G (d # [`k])).1 == KeyGenPKE`{k, eta1} d }};
+let kpke_enc k eta1 du dv = cite "proofs/mlkem_kpke_fips.saw: kpkeEncryptBV is EncryptPKE"
+  {{ \ek m r -> kpkeEncryptBV`{k, eta1, du, dv} ek m r == EncryptPKE`{k, eta1, du, dv} ek m r }};
+let kpke_dec k du dv = cite "proofs/mlkem_kpke_fips.saw: kpkeDecryptBV is DecryptPKE"
+  {{ \dk c -> kpkeDecryptBV`{k, du, dv} dk c == DecryptPKE`{k, du, dv} dk c }};
+
+/* -- G, H and J as the lane sponges -------------------------------------------- */
+
+// MLKEMFIPS.cry's hash functions are SHA3KEM.cry's imports of
+// cryptol-specs' (the same code, but each module's import its own
+// constant): by evaluation.
+let hb_512 = "Primitive::Keyless::Hash::SHA3::Instantiations::SHA3_512::hashBytes";
+let hb_256 = "Primitive::Keyless::Hash::SHA3::Instantiations::SHA3_256::hashBytes";
+let xof_256 = "Primitive::Keyless::Hash::SHA3::Instantiations::SHAKE256::xofBytes";
+let g_rule n = do {
+    same <- step (str_concat "G is SHA3-512, bytes: " (show n)) (w4_unint_yices []) {{ \(x : [n][8]) -> sameG x }};
+    l <- lanes_G n;
+    c <- copy_G n;
+    step "  as the lane sponge" (do {
+        x <- goal_intro "x";
+        goal_insert_and_specialize same [x];
+        goal_insert_and_specialize l [x];
+        goal_insert_and_specialize c [x];
+        unfolding ["sameG", "copyG"];
+        w4_unint_yices ["G", hb_512, "sha3_512L", "sha3_512F"];
+      }) {{ \(x : [n][8]) -> G x == (take`{32} (sha3_512L x), drop`{32} (sha3_512L x)) }};
+};
+let h_rule n = do {
+    same <- step (str_concat "H is SHA3-256, bytes: " (show n)) (w4_unint_yices []) {{ \(x : [n][8]) -> sameH x }};
+    l <- lanes_H n;
+    c <- copy_H n;
+    step "  as the lane sponge" (do {
+        x <- goal_intro "x";
+        goal_insert_and_specialize same [x];
+        goal_insert_and_specialize l [x];
+        goal_insert_and_specialize c [x];
+        unfolding ["sameH", "copyH"];
+        w4_unint_yices ["H", hb_256, "sha3_256L", "sha3_256F"];
+      }) {{ \(x : [n][8]) -> H x == sha3_256L x }};
+};
+let j_rule n = do {
+    same <- step (str_concat "J is SHAKE256, bytes: " (show n)) (w4_unint_yices []) {{ \(x : [n][8]) -> sameJ x }};
+    l <- lanes_J n;
+    c <- copy_J n;
+    step "  as the lane sponge" (do {
+        x <- goal_intro "x";
+        goal_insert_and_specialize same [x];
+        goal_insert_and_specialize l [x];
+        goal_insert_and_specialize c [x];
+        unfolding ["sameJ", "copyJ"];
+        w4_unint_yices ["J", xof_256, "shake256L", "shake256F"];
+      }) {{ \(x : [n][8]) -> J x == shake256L`{32} x }};
+};
+g33 <- g_rule 33;
+g64 <- g_rule 64;
+
+/* -- the KEM, for one parameter set ------------------------------------------------ */
+
+let kem k eta1 du dv = do {
+    print (str_concat "== k = " (show k));
+    h <- h_rule (eval_int {{ 384 * `k + 32 : [64] }});
+    j <- j_rule (eval_int {{ 32 + 32 * (`du * `k + `dv) : [64] }});
+    kg_thm <- kpke_kg k eta1;
+    enc_thm <- kpke_enc k eta1 du dv;
+    dec_thm <- kpke_dec k du dv;
+    let un = ["KeyGenPKE", "EncryptPKE", "DecryptPKE", "kpkeKeyGenWithBV", "kpkeEncryptBV", "kpkeDecryptBV", "matrixBV",
+              "sha3_512L", "sha3_256L", "shake256L"];
+    step "KeyGen_internal" (do {
+        d <- goal_intro "d";
+        z <- goal_intro "z";
+        goal_insert_and_specialize kg_thm [d];
+        goal_insert_and_specialize g33 [{{ d # [`k] }}];
+        goal_insert_and_specialize h [{{ (KeyGenPKE`{k, eta1} d).0 }}];
+        unfolding ["KeyGen_internal", "keysFromSeedBV"];
+        simplify (cryptol_ss ());
+        w4_unint_yices (concat ["G", "H"] un);
+      }) {{ \d z -> KeyGen_internal`{k, eta1} d z == keysFromSeedBV`{k, eta1} (d # z) }};
+    step "Encaps_internal" (do {
+        ek <- goal_intro "ek";
+        m <- goal_intro "m";
+        goal_insert_and_specialize h [ek];
+        goal_insert_and_specialize g64 [{{ m # H ek }}];
+        goal_insert_and_specialize enc_thm [ek, m, {{ drop`{32} (sha3_512L (m # sha3_256L ek)) }}];
+        unfolding ["Encaps_internal", "encapsBV"];
+        simplify (cryptol_ss ());
+        w4_unint_yices (concat ["G", "H"] un);
+      }) {{ \ek m -> Encaps_internal`{k, eta1, du, dv} ek m == encapsBV`{k, eta1, du, dv} ek m }};
+    step "Decaps_internal" (do {
+        dk <- goal_intro "dk";
+        c <- goal_intro "c";
+        let dkp = {{ take`{384 * k} dk }};
+        let ek = {{ take`{384 * k + 32} (drop`{384 * k} dk) }};
+        let hh = {{ take`{32} (drop`{768 * k + 32} dk) }};
+        let z = {{ drop`{768 * k + 64} dk }};
+        let m' = {{ kpkeDecryptBV`{k, du, dv} (take`{384 * k} dk) c }};
+        goal_insert_and_specialize dec_thm [dkp, c];
+        goal_insert_and_specialize g64 [{{ DecryptPKE`{k, du, dv} (take`{384 * k} dk) c # take`{32} (drop`{768 * k + 32} dk) }}];
+        goal_insert_and_specialize j [{{ drop`{768 * k + 64} dk # c }}];
+        goal_insert_and_specialize enc_thm [ek, m', {{ drop`{32} (sha3_512L (kpkeDecryptBV`{k, du, dv} (take`{384 * k} dk) c # take`{32} (drop`{768 * k + 32} dk))) }}];
+        unfolding ["Decaps_internal", "decapsBV"];
+        simplify (cryptol_ss ());
+        w4_unint_yices (concat ["G", "J"] un);
+      }) {{ \dk c -> Decaps_internal`{k, eta1, du, dv} dk c == decapsBV`{k, eta1, du, dv} dk c }};
+    return ();
+};
+kem 2 3 10 4;
+kem 3 2 10 4;
+kem 4 2 11 5;
+print "Proved: keysFromSeedBV, encapsBV and decapsBV are FIPS 203's KeyGen_internal, Encaps_internal and Decaps_internal, k = 2, 3, 4";

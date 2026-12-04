@@ -10,6 +10,7 @@ import KeccakF
 import Primitive::Keyless::Hash::SHA3::Instantiations::SHA3_256 as S256
 import Primitive::Keyless::Hash::SHA3::Instantiations::SHA3_512 as S512
 import Primitive::Keyless::Hash::SHA3::Instantiations::SHAKE256 as K256
+import MLKEMFIPS (G, H, J)
 
 // The FIPS 202 copy is cryptol-specs' function.
 copyG : {m} (fin m) => [m][8] -> Bit
@@ -20,3 +21,15 @@ copyH x = sha3_256F x == S256::hashBytes x
 
 copyJ : {m} (fin m) => [m][8] -> Bit
 copyJ x = shake256F`{32} x == K256::xofBytes`{256} x
+
+// MLKEMFIPS.cry's G, H and J are these same functions (each module's
+// import of cryptol-specs is its own constant, so the two are compared by
+// evaluation).
+sameG : {m} (fin m) => [m][8] -> Bit
+sameG x = (G x).0 # (G x).1 == S512::hashBytes x
+
+sameH : {m} (fin m) => [m][8] -> Bit
+sameH x = H x == S256::hashBytes x
+
+sameJ : {m} (fin m) => [m][8] -> Bit
+sameJ x = J x == K256::xofBytes`{256} x
