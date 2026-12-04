@@ -1,0 +1,327 @@
+// ML-KEM's top level in C: goose-crypto's mlkem_keys_from_seed_into,
+// mlkem_encaps_with_into and mlkem_decaps_dk_into compute
+// specs/MLKEMKEM.cry's keysFromSeedBV, encapsBV and decapsBV, for
+// ML-KEM-512, -768 and -1024, on inputs they accept: an encapsulation key
+// whose coefficients are below q (mlkem_ek_ok, FIPS 203 §7.2's modulus
+// check), a decapsulation key whose copy of H(ek) is H of its ek (§7.3's
+// hash check). For inputs they refuse they return false, with nothing
+// written.
+//
+// The functions under them are overrides:
+//
+//   - proved in proofs/mlkem_kpke.saw and cited here: kpke_keygen_with,
+//     kpke_encrypt (both copies), kpke_decrypt, mlkem_matrix (from the
+//     ASSUMED mlkem_sample_ntt), mlkem_decode12;
+//   - proved in proofs/mlkem_hash.saw and cited here: sha3 and shake at
+//     ML-KEM's lengths, as KeccakF.cry's lane sponges;
+//   - proved here: mlkem_ek_ok;
+//   - ASSUMED (SAW does not execute inline assembly or libc's memcmp):
+//     ct_barrier_u32 (an empty asm that returns its input), ct_zeroize (a
+//     memset followed by an empty asm) and the runtime's gs_memeq (memcmp).
+//
+// Build: GOOSE_FLAGS="--no-inline-fns -O0" scripts/bitcode.sh kem0
+
+enable_experimental;
+import "../specs/KeccakF.cry";
+import "../specs/MLKEMNTT.cry";
+import "../specs/MLKEMPoly.cry" as P;
+import "../specs/MLKEMSample.cry";
+import "../specs/MLKEMKPKE.cry";
+import "../specs/MLKEMKEM.cry";
+
+m <- llvm_load_module "../build/kem0.bc";
+let i8 = llvm_int 8;
+let i16 = llvm_int 16;
+let i32 = llvm_int 32;
+let i64 = llvm_int 64;
+let step name thing = do { print (str_concat "-- " name); time thing; };
+let array_in name n ty = do {
+    x <- llvm_fresh_var name (llvm_array n ty);
+    p <- llvm_alloc_readonly_aligned 1 (llvm_array n ty);
+    llvm_points_to p (llvm_term x);
+    return (x, p);
+};
+let array_out n ty = llvm_alloc_aligned 1 (llvm_array n ty);
+let cite_spec name spec = llvm_unsafe_assume_spec m name spec;
+
+let rc_ptr = llvm_elem (llvm_elem (llvm_global "gs_globals_main") 10) 0;
+let zetas_ptr = llvm_elem (llvm_elem (llvm_global "gs_globals_main") 15) 0;
+let gammas_ptr = llvm_elem (llvm_elem (llvm_global "gs_globals_main") 16) 0;
+let tables_pre = do {
+    llvm_alloc_global "gs_globals_main";
+    llvm_points_to rc_ptr (llvm_term {{ KECCAK_RC }});
+    llvm_points_to zetas_ptr (llvm_term {{ ZETAS }});
+    llvm_points_to gammas_ptr (llvm_term {{ GAMMAS }});
+};
+let tables_post = do {
+    llvm_points_to rc_ptr (llvm_term {{ KECCAK_RC }});
+    llvm_points_to zetas_ptr (llvm_term {{ ZETAS }});
+    llvm_points_to gammas_ptr (llvm_term {{ GAMMAS }});
+};
+
+// Results through the caller's stack (as in proofs/mlkem_kpke.saw).
+let dest n = do {
+    dst <- llvm_alloc (llvm_alias "struct.gs_stack");
+    buf <- llvm_alloc (llvm_array n i8);
+    llvm_points_to (llvm_field dst "top") (llvm_elem buf 0);
+    rl <- llvm_alloc_aligned 1 i64;
+    return (dst, buf, rl);
+};
+let dest_post dst buf rl n t = do {
+    llvm_points_to_at_type (llvm_elem buf 0) (llvm_array n i8) (llvm_term t);
+    llvm_points_to (llvm_field dst "top") (llvm_elem buf n);
+    llvm_points_to rl (llvm_term {{ `n : [64] }});
+};
+// gs_sp .. gs_sp + n - 1 used from base sp: the array has sp + n stacks.
+let stacks n size = do {
+    llvm_alloc_global "gs_stks";
+    stks <- llvm_alloc (llvm_array n (llvm_alias "struct.gs_stack"));
+    llvm_points_to (llvm_global "gs_stks") stks;
+    bufs <- for (eval_list {{ [0 .. n - 1] : [n][8] }}) (\i -> do {
+        buf <- llvm_alloc (llvm_array size i8);
+        llvm_points_to (llvm_elem (llvm_elem stks (eval_int i)) 0) (llvm_elem buf 0);
+        return buf;
+    });
+    return (stks, bufs);
+};
+let stacks_post n stks bufs = do {
+    llvm_points_to (llvm_global "gs_stks") stks;
+    for (eval_list {{ [0 .. n - 1] : [n][8] }}) (\i ->
+        llvm_points_to (llvm_elem (llvm_elem stks (eval_int i)) 0) (llvm_elem (nth bufs (eval_int i)) 0));
+    return ();
+};
+
+/* -- cited: proved in the files named ----------------------------------------- */
+
+// proofs/mlkem_kpke.saw
+let decode12_spec = do {
+    f_p <- array_out 256 i16;
+    (b, b_p) <- array_in "b" 384 i8;
+    llvm_execute_func [f_p, llvm_term {{ 256 : [64] }}, b_p, llvm_term {{ 384 : [64] }}];
+    llvm_points_to f_p (llvm_term {{ map zext (P::decodeBV`{12} b) : [256][16] }});
+};
+let matrix_spec k transpose = do {
+    tables_pre;
+    a <- array_out (eval_int {{ 256 * `k * `k : [64] }}) i16;
+    (rho, prho) <- array_in "rho" 32 i8;
+    llvm_execute_func [a, llvm_term {{ 256 * `k * `k : [64] }}, prho, llvm_term {{ 32 : [64] }},
+                       llvm_term {{ `k : [64] }}, llvm_term {{ `transpose : [8] }}];
+    llvm_points_to a (llvm_term {{ join (matrixBV`{k} (`transpose == (1 : [8])) rho) }});
+    tables_post;
+};
+// The calling thread's data stacks: gs_stks an array of NSTK stacks, of
+// which the function uses sp .. sp + n - 1, each top into a region of
+// `size` bytes: scratch, every top restored on return. The others are left
+// as they are.
+// Indices 0 .. 9 of gs_stks, filtered; and a list zipped with its indices.
+let ix10 = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+rec filter_from f xs = if null xs then [] else (if f (head xs) then concat [head xs] (filter_from f (tail xs)) else filter_from f (tail xs));
+let filter_ix f = filter_from f ix10;
+rec zip_ix is ts = if null is then [] else concat [(head is, head ts)] (zip_ix (tail is) (tail ts));
+let stacks_at sp n size = do {
+    llvm_alloc_global "gs_stks";
+    stks <- llvm_alloc (llvm_array 10 (llvm_alias "struct.gs_stack"));
+    llvm_points_to (llvm_global "gs_stks") stks;
+    bufs <- for (eval_list {{ [0 .. n - 1] : [n][8] }}) (\i -> do {
+        buf <- llvm_alloc (llvm_array size i8);
+        llvm_points_to (llvm_elem (llvm_elem stks (eval_int {{ `sp + zext i : [64] }})) 0) (llvm_elem buf 0);
+        return buf;
+    });
+    return (stks, bufs);
+};
+let stacks_at_post sp n stks bufs = do {
+    llvm_points_to (llvm_global "gs_stks") stks;
+    for (eval_list {{ [0 .. n - 1] : [n][8] }}) (\i ->
+        llvm_points_to (llvm_elem (llvm_elem stks (eval_int {{ `sp + zext i : [64] }})) 0) (llvm_elem (nth bufs (eval_int i)) 0));
+    return ();
+};
+let keygen_with_spec k eta1 = do {
+    tables_pre;
+    sp <- llvm_fresh_var "sp" i64;
+    (a, pa) <- array_in "a" (eval_int {{ 256 * `k * `k : [64] }}) i16;
+    (rho, prho) <- array_in "rho" 32 i8;
+    (sigma, psig) <- array_in "sigma" 32 i8;
+    let nek = eval_int {{ 384 * `k + 32 : [64] }};
+    let ndk = eval_int {{ 384 * `k : [64] }};
+    (d0, b0, r0) <- dest (eval_int {{ 384 * 4 + 32 : [64] }});
+    (d1, b1, r1) <- dest (eval_int {{ 384 * 4 : [64] }});
+    llvm_execute_func [pa, llvm_term {{ 256 * `k * `k : [64] }}, prho, llvm_term {{ 32 : [64] }}, psig, llvm_term {{ 32 : [64] }},
+                       llvm_term {{ `k : [64] }}, d0, r0, d1, r1, llvm_term sp];
+    let r = {{ kpkeKeyGenWithBV`{k, eta1} (split a) rho sigma }};
+    dest_post d0 b0 r0 nek {{ r.0 }};
+    dest_post d1 b1 r1 ndk {{ r.1 }};
+    tables_post;
+};
+// kpke_encrypt uses data stacks sp .. sp + 2 and returns through stack di
+// of the same array, at the indices each of its two copies is called with:
+// sp 4 and di 1 from mlkem_encaps_with, sp 7 and di 6 from mlkem_decaps_dk
+// (each called at gs_sp 0, as proofs/mlkem_kem.saw takes them).
+let encrypt_spec k eta1 du dv sp di = do {
+    tables_pre;
+    (stks, bufs) <- stacks_at sp 3 16384;
+    (ek, pek) <- array_in "ek" (eval_int {{ 384 * `k + 32 : [64] }}) i8;
+    (mm, pm) <- array_in "m" 32 i8;
+    (rr, pr) <- array_in "r" 32 i8;
+    let nc = eval_int {{ 32 * (`du * `k + `dv) : [64] }};
+    // The other stacks' tops, unchanged.
+    let others = filter_ix (\i -> eval_bool {{ ~ (((`i : [64]) >= `sp /\ (`i : [64]) < `sp + 3) \/ (`i : [64]) == `di) }});
+    tops <- for others (\i -> do {
+        t <- llvm_fresh_pointer i8;
+        llvm_points_to (llvm_elem (llvm_elem stks i) 0) t;
+        return t;
+    });
+    let d0 = llvm_elem stks di;
+    b0 <- llvm_alloc (llvm_array 1600 i8);
+    llvm_points_to (llvm_elem d0 0) (llvm_elem b0 0);
+    r0 <- llvm_alloc_aligned 1 i64;
+    llvm_execute_func [pek, llvm_term {{ 384 * `k + 32 : [64] }}, pm, llvm_term {{ 32 : [64] }}, pr, llvm_term {{ 32 : [64] }},
+                       llvm_term {{ `k : [64] }}, d0, r0, llvm_term {{ `sp : [64] }}];
+    llvm_points_to_at_type (llvm_elem b0 0) (llvm_array nc i8) (llvm_term {{ kpkeEncryptBV`{k, eta1, du, dv} ek mm rr }});
+    llvm_points_to (llvm_elem d0 0) (llvm_elem b0 nc);
+    llvm_points_to r0 (llvm_term {{ `nc : [64] }});
+    stacks_at_post sp 3 stks bufs;
+    for (zip_ix others tops) (\(i, t) -> llvm_points_to (llvm_elem (llvm_elem stks i) 0) t);
+    tables_post;
+};
+let decrypt_spec k du dv = do {
+    tables_pre;
+    sp <- llvm_fresh_var "sp" i64;
+    (dk, pdk) <- array_in "dk" (eval_int {{ 384 * `k : [64] }}) i8;
+    (c, pc) <- array_in "c" (eval_int {{ 32 * (`du * `k + `dv) : [64] }}) i8;
+    (d0, b0, r0) <- dest 64;
+    llvm_execute_func [pdk, llvm_term {{ 384 * `k : [64] }}, pc, llvm_term {{ 32 * (`du * `k + `dv) : [64] }},
+                       llvm_term {{ `k : [64] }}, d0, r0, llvm_term sp];
+    dest_post d0 b0 r0 32 {{ kpkeDecryptBV`{k, du, dv} dk c }};
+    tables_post;
+};
+
+// proofs/mlkem_hash.saw
+let sha3_spec bits n out f = do {
+    tables_pre;
+    sp <- llvm_fresh_var "sp" i64;
+    (x, px) <- array_in "x" n i8;
+    (d0, b0, r0) <- dest out;
+    llvm_execute_func [llvm_term {{ `bits : [64] }}, px, llvm_term {{ `n : [64] }}, d0, r0, llvm_term sp];
+    dest_post d0 b0 r0 out {{ f x }};
+    tables_post;
+};
+let shake_spec n = do {
+    tables_pre;
+    sp <- llvm_fresh_var "sp" i64;
+    (x, px) <- array_in "x" n i8;
+    (d0, b0, r0) <- dest 32;
+    llvm_execute_func [llvm_term {{ 256 : [64] }}, px, llvm_term {{ `n : [64] }}, llvm_term {{ 32 : [64] }}, d0, r0, llvm_term sp];
+    dest_post d0 b0 r0 32 {{ shake256L`{32, n} x }};
+    tables_post;
+};
+
+decode12_ov <- cite_spec "bignum_mlkem_decode12_g6" decode12_spec;
+g33_ov <- cite_spec "bignum_sha3_g6_6" (sha3_spec 512 33 64 {{ sha3_512L`{33} }});
+g64_ov <- cite_spec "bignum_sha3_g6_6" (sha3_spec 512 64 64 {{ sha3_512L`{64} }});
+h_ovs <- for [800, 1184, 1568] (\n -> cite_spec "bignum_sha3_g6_6" (sha3_spec 256 n 32 {{ sha3_256L`{n} }}));
+j_ovs <- for [800, 1120, 1600] (\n -> cite_spec "bignum_shake_g6" (shake_spec n));
+
+/* -- assumed: inline assembly and memcmp -------------------------------------- */
+
+let barrier_spec = do {
+    v <- llvm_fresh_var "v" i32;
+    llvm_execute_func [llvm_term v];
+    llvm_return (llvm_term v);
+};
+let zeroize_spec n = do {
+    p <- llvm_alloc_aligned 1 (llvm_array n i8);
+    junk <- llvm_fresh_var "junk" (llvm_array n i8);
+    llvm_points_to p (llvm_term junk);
+    llvm_execute_func [p, llvm_term {{ `n : [64] }}];
+    llvm_points_to p (llvm_term {{ zero : [n][8] }});
+};
+let memeq_spec n = do {
+    (a, pa) <- array_in "a" n i8;
+    (b, pb) <- array_in "b" n i8;
+    llvm_execute_func [pa, pb, llvm_term {{ `n : [64] }}];
+    llvm_return (llvm_term {{ if a == b then 1 else 0 : [32] }});
+};
+barrier_ov <- llvm_unsafe_assume_spec m "bignum_ct_barrier_u32_g6" barrier_spec;
+zeroize_ovs <- for [32, 864, 1248, 1632, 2400, 3168] (\n -> llvm_unsafe_assume_spec m "bignum_ct_zeroize_g6" (zeroize_spec n));
+memeq_ov <- llvm_unsafe_assume_spec m "gs_memeq" (memeq_spec 32);
+
+/* -- mlkem_ek_ok ------------------------------------------------------------------ */
+
+let ek_ok_spec k = do {
+    (ek, pek) <- array_in "ek" (eval_int {{ 384 * `k + 32 : [64] }}) i8;
+    llvm_execute_func [llvm_term {{ `k : [64] }}, pek, llvm_term {{ 384 * `k + 32 : [64] }}];
+    llvm_return (llvm_term {{ if ekOK`{k} ek then 1 else 0 : [8] }});
+};
+
+/* -- the top level, for one parameter set ------------------------------------------- */
+
+let keys_spec k eta1 = do {
+    tables_pre;
+    (stks, bufs) <- stacks_at 0 10 16384;
+    (seed, ps) <- array_in "seed" 64 i8;
+    let nek = eval_int {{ 384 * `k + 32 : [64] }};
+    let ndk = eval_int {{ 768 * `k + 96 : [64] }};
+    pek <- array_out nek i8;
+    pdk <- array_out ndk i8;
+    llvm_execute_func [llvm_term {{ `k : [64] }}, ps, llvm_term {{ 64 : [64] }}, pek, llvm_term {{ `nek : [64] }},
+                       pdk, llvm_term {{ `ndk : [64] }}, llvm_term {{ 0 : [64] }}];
+    let r = {{ keysFromSeedBV`{k, eta1} seed }};
+    llvm_points_to pek (llvm_term {{ r.0 }});
+    llvm_points_to pdk (llvm_term {{ r.1 }});
+    llvm_return (llvm_term {{ 1 : [8] }});
+    stacks_at_post 0 10 stks bufs;
+    tables_post;
+};
+let encaps_spec k eta1 du dv = do {
+    tables_pre;
+    (stks, bufs) <- stacks_at 0 10 16384;
+    (ek, pek) <- array_in "ek" (eval_int {{ 384 * `k + 32 : [64] }}) i8;
+    (mm, pm) <- array_in "m" 32 i8;
+    llvm_precond {{ ekOK`{k} ek }};
+    let nc = eval_int {{ 32 * (`du * `k + `dv) : [64] }};
+    pkey <- array_out 32 i8;
+    pct <- array_out nc i8;
+    llvm_execute_func [llvm_term {{ `k : [64] }}, pek, llvm_term {{ 384 * `k + 32 : [64] }}, pm, llvm_term {{ 32 : [64] }},
+                       pkey, llvm_term {{ 32 : [64] }}, pct, llvm_term {{ `nc : [64] }}, llvm_term {{ 0 : [64] }}];
+    let r = {{ encapsBV`{k, eta1, du, dv} ek mm }};
+    llvm_points_to pkey (llvm_term {{ r.0 }});
+    llvm_points_to pct (llvm_term {{ r.1 }});
+    llvm_return (llvm_term {{ 1 : [8] }});
+    stacks_at_post 0 10 stks bufs;
+    tables_post;
+};
+let decaps_spec k eta1 du dv = do {
+    tables_pre;
+    (stks, bufs) <- stacks_at 0 10 16384;
+    (dk, pdk) <- array_in "dk" (eval_int {{ 768 * `k + 96 : [64] }}) i8;
+    let nc = eval_int {{ 32 * (`du * `k + `dv) : [64] }};
+    (c, pc) <- array_in "c" nc i8;
+    llvm_precond {{ dkOK`{k} dk }};
+    pkey <- array_out 32 i8;
+    llvm_execute_func [llvm_term {{ `k : [64] }}, pdk, llvm_term {{ 768 * `k + 96 : [64] }}, pc, llvm_term {{ `nc : [64] }},
+                       pkey, llvm_term {{ 32 : [64] }}, llvm_term {{ 0 : [64] }}];
+    llvm_points_to pkey (llvm_term {{ decapsBV`{k, eta1, du, dv} dk c }});
+    llvm_return (llvm_term {{ 1 : [8] }});
+    stacks_at_post 0 10 stks bufs;
+    tables_post;
+};
+
+let kem_un = ["kpkeKeyGenWithBV", "kpkeEncryptBV", "kpkeDecryptBV", "matrixBV", "sha3_512L", "sha3_256L", "shake256L", "P::decodeBV"];
+let kem k eta1 du dv = do {
+    print (str_concat "== k = " (show k));
+    ek_ok_ov <- step "mlkem_ek_ok" (llvm_verify m "bignum_mlkem_ek_ok_g6" [decode12_ov] true (ek_ok_spec k) (w4_unint_z3 ["P::decodeBV"]));
+    mat_ov <- cite_spec "bignum_mlkem_matrix_g6_22" (matrix_spec k 0);
+    kg_ov <- cite_spec "bignum_kpke_keygen_with_g6" (keygen_with_spec k eta1);
+    enc_ovs <- for [("bignum_kpke_encrypt_g6_61", 4, 1), ("bignum_kpke_encrypt_g6_80", 7, 6)] (\(f, sp, di) -> cite_spec f (encrypt_spec k eta1 du dv sp di));
+    dec_ov <- cite_spec "bignum_kpke_decrypt_g6" (decrypt_spec k du dv);
+    let ovs = concat [ek_ok_ov, mat_ov, kg_ov, dec_ov, g33_ov, g64_ov, barrier_ov, memeq_ov]
+              (concat enc_ovs (concat h_ovs (concat j_ovs zeroize_ovs)));
+    step "keys_from_seed" (llvm_verify m "bignum_mlkem_keys_from_seed_into_g6" ovs true (keys_spec k eta1) (w4_unint_z3 kem_un));
+    step "encaps_with" (llvm_verify m "bignum_mlkem_encaps_with_into_g6" ovs true (encaps_spec k eta1 du dv) (w4_unint_z3 kem_un));
+    step "decaps_dk" (llvm_verify m "bignum_mlkem_decaps_dk_into_g6" ovs true (decaps_spec k eta1 du dv) (w4_unint_z3 kem_un));
+    return ();
+};
+kem 2 3 10 4;
+kem 3 2 10 4;
+kem 4 2 11 5;
+print "Proved: keys_from_seed, encaps_with and decaps_dk compute MLKEMKEM.cry's forms, k = 2, 3, 4";

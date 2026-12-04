@@ -8,8 +8,11 @@ specifications of the standards.
 
 Work in progress. The repository was gslib-verif until the cryptography
 moved from gslib to goose-crypto (gslib v0.9.5 → goose-crypto v0.9.6). So
-far it proves parts of ChaCha20, SHA-256 and ML-KEM, not whole
-algorithms: [Status](#status) lists what is proved and what is not.
+far it proves ML-KEM (ML-KEM-512, -768 and -1024: key generation from a
+seed, encapsulation and decapsulation, in C, equal to FIPS 203's internal
+algorithms, given its matrix sampling and three runtime primitives SAW
+cannot execute) and parts of ChaCha20 and SHA-256:
+[Status](#status) lists what is proved and what is assumed.
 
 ## Layout
 
@@ -37,6 +40,16 @@ algorithms: [Status](#status) lists what is proved and what is not.
   - `MLKEMBaseMul.cry`: goose-crypto's multiplication in the NTT domain as
     i16s, on residues and in Z q, and the one-operation pieces its proof is
     built from.
+  - `MLKEMKPKE.cry`: goose-crypto's K-PKE (key generation from the matrix,
+    encryption, decryption) and the samplers under it, as the C's steps
+    over the proved pieces' forms.
+  - `MLKEMKEM.cry`: goose-crypto's ML-KEM top level (keys from the seed,
+    encapsulation, decapsulation) over the K-PKE forms and the sponges.
+  - `MLKEMFIPS.cry`: FIPS 203's K-PKE and ML-KEM internal algorithms and
+    G, H, J, copied from cryptol-specs (private there) with the parameter
+    set as type parameters.
+  - `MLKEMChain.cry`: the lemmas and named steps the proofs from
+    goose-crypto's forms to FIPS 203's go through.
   - `cryptol-specs/`: the modules of Galois' cryptol-specs that these
     import, copied unchanged (`VENDORED.md` there gives the source and
     hashes).
@@ -88,9 +101,10 @@ an override:
 | ML-KEM | `mlkem_canon`, `_compress`, `_decompress` (d = 4, 5, 10, 11), `_pack`, `_unpack` (and d = 12), `mlkem_encode12`, `_decode12`, `_compress_poly`, `_decompress_poly` | `MLKEMPoly.cry`'s bit-vector forms, each proved equal to its FIPS 203 function | 4 min |
 | ML-KEM NTT | `mlkem_ntt`, `mlkem_ntt_inv`, the layer functions they call, `mlkem_fqmul`, `mlkem_mont`, `mlkem_barrett` | `MLKEMNTT.cry`'s i16 forms, proved to be FIPS 203's NTT (`NTT`) and R times its NTT^-1 (`NTTInv`) for coefficients in (−q, q), through a residue form and Z q, layer by layer (`proofs/mlkem_ntt.saw`) | 51 min |
 | ML-KEM base multiplication | `mlkem_basemul_acc` (k = 2, 3, 4), with `mlkem_fqmul`, `mlkem_mont`, `mlkem_barrett` | `MLKEMBaseMul.cry`'s i16 form, proved to be R^-1 times FIPS 203's sum of k `MultiplyNTTs` products, for a's coefficients in [0, 2^12) and b's below q/2, through residues and Z q, a coefficient pair at a time (`proofs/mlkem_basemul.saw`) | 11 min |
-| ML-KEM K-PKE | `kpke_keygen_with`, `kpke_encrypt` (both of goose's copies), `kpke_decrypt`, for k = 2, 3, 4, with `mlkem_noise`, `mlkem_matrix`, `mlkem_cbd`, `mlkem_encode12`, `mlkem_compress_poly`, the NTT, base multiplication and Keccak-f as overrides proved in the same file | `MLKEMKPKE.cry`'s forms: the C's steps in order, over the forms the rows above take to FIPS 203 (`proofs/mlkem_kpke.saw`; bitcode from `harness/kem0.goose` at goose's -O0) | 4 h 20 min |
+| ML-KEM K-PKE | `kpke_keygen_with`, `kpke_encrypt` (both of goose's copies), `kpke_decrypt`, for k = 2, 3, 4, with `mlkem_noise`, `mlkem_matrix`, `mlkem_cbd`, `mlkem_encode12`, `mlkem_compress_poly`, the NTT, base multiplication and Keccak-f as overrides proved in the same file | `MLKEMKPKE.cry`'s forms: the C's steps in order, over the forms the rows above take to FIPS 203, at the data-stack indices ML-KEM's top level passes (`proofs/mlkem_kpke.saw`; bitcode from `harness/kem0.goose` at goose's -O0) | 3 h 30 min |
 | ML-KEM K-PKE (Cryptol level) | `MLKEMKPKE.cry`'s `kpkeKeyGenWithBV` (with `mlkem_matrix`'s matrix), `kpkeEncryptBV` and `kpkeDecryptBV`, for k = 2, 3, 4 | FIPS 203's K-PKE.KeyGen, K-PKE.Encrypt and K-PKE.Decrypt (`MLKEMFIPS.cry`): rewriting FIPS 203's side into goose-crypto's one step at a time (sampling, CBD, NTT, base multiplication and the R^2 fqmul, NTT^-1's linearity, NTT^-1, the encodings, compression of sums), citing the NTT, base multiplication and CBD theorems from their files (`proofs/mlkem_kpke_fips.saw`) | 31 min |
 | ML-KEM (Cryptol level) | `MLKEMKEM.cry`'s `keysFromSeedBV`, `encapsBV`, `decapsBV` (goose-crypto's `mlkem_keys_from_seed`, `mlkem_encaps_with`, `mlkem_decaps_dk`), for k = 2, 3, 4 | FIPS 203's ML-KEM.KeyGen_internal, Encaps_internal and Decaps_internal (`MLKEMFIPS.cry`): G, H and J as the lane sponges through `proofs/sha3.saw`'s lemmas, then the K-PKE theorems above (`proofs/mlkem_kem_fips.saw`) | 6 min |
+| ML-KEM (C) | `mlkem_keys_from_seed_into`, `mlkem_encaps_with_into`, `mlkem_decaps_dk_into`, for k = 2, 3, 4, with `mlkem_ek_ok` proved and the K-PKE, matrix, decode12 and hash overrides cited from their files | `MLKEMKEM.cry`'s forms, on the inputs they accept (`proofs/mlkem_kem.saw`) | 18 min |
 
 Each proof also shows that the function cannot reach the runtime's
 failures (bounds, asserts) on the inputs it covers.
@@ -107,12 +121,11 @@ What is checked rather than proved:
 - `SHA256Compress.cry` against cryptol-specs' SHA-256 (random messages of
   0 to 55 bytes, one padded block): the transcription of FIPS 180-4 is
   mine, cryptol-specs keeps its compression private.
-- ML-KEM: the C is proved against the bit-vector forms, and each form
-  against its FIPS 203 function, a coefficient at a time for Compress and
-  Decompress (on [0, q) and every d-bit value). That the polynomial
-  functions are then FIPS 203's (`ByteEncode_d (Compress_d f)` with f's
-  coefficients mod q) follows by applying those lemmas pointwise; the step
-  is not yet mechanized.
+- ML-KEM's encodings and compression: the C is proved against the
+  bit-vector forms, and each form against its FIPS 203 function, a
+  coefficient at a time for Compress and Decompress (on [0, q) and every
+  d-bit value). The step to whole polynomials is mechanized where the
+  K-PKE proofs use them (`proofs/mlkem_kpke_fips.saw`).
 - The NTT proof admits one fact: that `recip 128` in Z q is 3303. FIPS
   203's NTT^-1 multiplies by it, and SAW cannot evaluate `recip` in Z q
   ("Unimplemented: recip IntMod"). Cryptol evaluates it to 3303, and the
@@ -144,7 +157,24 @@ What is checked rather than proved:
 - `MLKEMFIPS.cry`'s K-PKE and ML-KEM internals are copies of cryptol-specs'
   (private there), with k, eta1, du and dv as type parameters; the copies
   are tested, not proved, equal to cryptol-specs' public ML-KEM-512 and
-  -768 KeyGen, Encaps and Decaps on random inputs.
+  -768 KeyGen, Encaps and Decaps on random inputs. Its G, H and J are
+  proved to be cryptol-specs' SHA3-512, SHA3-256 and SHAKE256.
+- ML-KEM's top level (`proofs/mlkem_kem.saw`) holds for the inputs the C
+  accepts: an encapsulation key whose coefficients are below q (FIPS 203
+  §7.2's modulus check) and a decapsulation key whose copy of H(ek) is H
+  of its ek (§7.3's hash check); others it refuses, which is not proved.
+  It is proved with the top-level functions called at data-stack index 0,
+  and assumes three things SAW cannot execute: `ct_barrier_u32` (an empty
+  inline asm that returns its input), `ct_zeroize` (a memset followed by
+  an empty inline asm) and the runtime's `gs_memeq` for 32 bytes (libc's
+  memcmp). The overrides it uses from `proofs/mlkem_kpke.saw` and
+  `proofs/mlkem_hash.saw` are cited, as the K-PKE and hash proofs take
+  minutes to hours.
+- Altogether: given SampleNTT, goose-crypto's `mlkem_keys_from_seed_into`,
+  `mlkem_encaps_with_into` and `mlkem_decaps_dk_into` compute FIPS 203's
+  ML-KEM.KeyGen_internal, Encaps_internal and Decaps_internal for ML-KEM-512,
+  -768 and -1024, on the inputs they accept, and trusting goose's inliner
+  (the -O0 bitcode) and clang.
 
 Where goose-crypto differs from FIPS 203 on purpose, the proofs say so:
 `mlkem_decode12` returns the 12-bit values unreduced (FIPS 203's
@@ -154,8 +184,8 @@ coefficients separately), so its spec is the unreduced values, and
 
 ### What the proofs do not cover
 
-The table above is everything proved: pieces of three algorithms, not
-whole ones. In particular:
+The table above is everything proved: ML-KEM's internal algorithms, and
+pieces of ChaCha20 and SHA-256. In particular:
 
 - **The C shim.** The proofs are about goose-crypto's Goose code. On
   hardware that has them, goose-crypto runs C kernels instead: SHA-NI and
@@ -166,13 +196,12 @@ whole ones. In particular:
   (`sha256_blocks4`).
 - **The rest of each proved algorithm.** ChaCha20: the keystream XOR over
   a message and the counter; Poly1305, so not ChaCha20-Poly1305. SHA-256:
-  padding, the streaming hasher, and HMAC on top. ML-KEM: the KEM above
-  the proved functions (sampling, hashing, key generation, encapsulation
-  and decapsulation), and the step from the per-coefficient encoding
-  lemmas to whole polynomials.
-- **SHA-3 and SHAKE above Keccak-f:** the C of absorbing, padding and
-  squeezing (`sha3_update`, `sha3_final`, `shake_read`), and any length but
-  ML-KEM's; the sponge is proved on lanes only, at those lengths.
+  padding, the streaming hasher, and HMAC on top. ML-KEM: SampleNTT (the
+  matrix), the entropy for the seed and the message, the refusal of
+  malformed keys and ciphertexts, and ML-KEM.KeyGen, Encaps and Decaps
+  around the internal algorithms (§7: their input checks).
+- **SHA-3 and SHAKE at any length but ML-KEM's:** the C of absorbing,
+  padding and squeezing is proved at ML-KEM's lengths only.
 - **Every other algorithm:** SHA-1, SHA-384/512,
   BLAKE2, HMAC, CMAC, Poly1305; AES, GCM, Camellia, AES Key Wrap and the
   legacy ciphers; HKDF, PBKDF2, scrypt, Argon2, bcrypt; X25519, Ed25519,

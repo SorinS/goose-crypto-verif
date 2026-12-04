@@ -381,8 +381,35 @@ let stacks_post n stks bufs = do {
         llvm_points_to (llvm_elem (llvm_elem stks (eval_int i)) 0) (llvm_elem (nth bufs (eval_int i)) 0));
     return ();
 };
+// The calling thread's data stacks: gs_stks an array of NSTK stacks, of
+// which the function uses sp .. sp + n - 1, each top into a region of
+// `size` bytes: scratch, every top restored on return. The others are left
+// as they are.
+// Indices 0 .. 9 of gs_stks, filtered; and a list zipped with its indices.
+let ix10 = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+rec filter_from f xs = if null xs then [] else (if f (head xs) then concat [head xs] (filter_from f (tail xs)) else filter_from f (tail xs));
+let filter_ix f = filter_from f ix10;
+rec zip_ix is ts = if null is then [] else concat [(head is, head ts)] (zip_ix (tail is) (tail ts));
+let stacks_at sp n size = do {
+    llvm_alloc_global "gs_stks";
+    stks <- llvm_alloc (llvm_array 10 (llvm_alias "struct.gs_stack"));
+    llvm_points_to (llvm_global "gs_stks") stks;
+    bufs <- for (eval_list {{ [0 .. n - 1] : [n][8] }}) (\i -> do {
+        buf <- llvm_alloc (llvm_array size i8);
+        llvm_points_to (llvm_elem (llvm_elem stks (eval_int {{ `sp + zext i : [64] }})) 0) (llvm_elem buf 0);
+        return buf;
+    });
+    return (stks, bufs);
+};
+let stacks_at_post sp n stks bufs = do {
+    llvm_points_to (llvm_global "gs_stks") stks;
+    for (eval_list {{ [0 .. n - 1] : [n][8] }}) (\i ->
+        llvm_points_to (llvm_elem (llvm_elem stks (eval_int {{ `sp + zext i : [64] }})) 0) (llvm_elem (nth bufs (eval_int i)) 0));
+    return ();
+};
 let keygen_with_spec k eta1 = do {
     tables_pre;
+    sp <- llvm_fresh_var "sp" i64;
     (a, pa) <- array_in "a" (eval_int {{ 256 * `k * `k : [64] }}) i16;
     (rho, prho) <- array_in "rho" 32 i8;
     (sigma, psig) <- array_in "sigma" 32 i8;
@@ -391,33 +418,51 @@ let keygen_with_spec k eta1 = do {
     (d0, b0, r0) <- dest (eval_int {{ 384 * 4 + 32 : [64] }});
     (d1, b1, r1) <- dest (eval_int {{ 384 * 4 : [64] }});
     llvm_execute_func [pa, llvm_term {{ 256 * `k * `k : [64] }}, prho, llvm_term {{ 32 : [64] }}, psig, llvm_term {{ 32 : [64] }},
-                       llvm_term {{ `k : [64] }}, d0, r0, d1, r1, llvm_term {{ 0 : [64] }}];
+                       llvm_term {{ `k : [64] }}, d0, r0, d1, r1, llvm_term sp];
     let r = {{ kpkeKeyGenWithBV`{k, eta1} (split a) rho sigma }};
     dest_post d0 b0 r0 nek {{ r.0 }};
     dest_post d1 b1 r1 ndk {{ r.1 }};
     tables_post;
 };
-let encrypt_spec k eta1 du dv = do {
+// kpke_encrypt uses data stacks sp .. sp + 2 and returns through stack di
+// of the same array, at the indices each of its two copies is called with:
+// sp 4 and di 1 from mlkem_encaps_with, sp 7 and di 6 from mlkem_decaps_dk
+// (each called at gs_sp 0, as proofs/mlkem_kem.saw takes them).
+let encrypt_spec k eta1 du dv sp di = do {
     tables_pre;
-    (stks, bufs) <- stacks 3 16384;
+    (stks, bufs) <- stacks_at sp 3 16384;
     (ek, pek) <- array_in "ek" (eval_int {{ 384 * `k + 32 : [64] }}) i8;
     (mm, pm) <- array_in "m" 32 i8;
     (rr, pr) <- array_in "r" 32 i8;
     let nc = eval_int {{ 32 * (`du * `k + `dv) : [64] }};
-    (d0, b0, r0) <- dest 1600;
+    // The other stacks' tops, unchanged.
+    let others = filter_ix (\i -> eval_bool {{ ~ (((`i : [64]) >= `sp /\ (`i : [64]) < `sp + 3) \/ (`i : [64]) == `di) }});
+    tops <- for others (\i -> do {
+        t <- llvm_fresh_pointer i8;
+        llvm_points_to (llvm_elem (llvm_elem stks i) 0) t;
+        return t;
+    });
+    let d0 = llvm_elem stks di;
+    b0 <- llvm_alloc (llvm_array 1600 i8);
+    llvm_points_to (llvm_elem d0 0) (llvm_elem b0 0);
+    r0 <- llvm_alloc_aligned 1 i64;
     llvm_execute_func [pek, llvm_term {{ 384 * `k + 32 : [64] }}, pm, llvm_term {{ 32 : [64] }}, pr, llvm_term {{ 32 : [64] }},
-                       llvm_term {{ `k : [64] }}, d0, r0, llvm_term {{ 0 : [64] }}];
-    dest_post d0 b0 r0 nc {{ kpkeEncryptBV`{k, eta1, du, dv} ek mm rr }};
-    stacks_post 3 stks bufs;
+                       llvm_term {{ `k : [64] }}, d0, r0, llvm_term {{ `sp : [64] }}];
+    llvm_points_to_at_type (llvm_elem b0 0) (llvm_array nc i8) (llvm_term {{ kpkeEncryptBV`{k, eta1, du, dv} ek mm rr }});
+    llvm_points_to (llvm_elem d0 0) (llvm_elem b0 nc);
+    llvm_points_to r0 (llvm_term {{ `nc : [64] }});
+    stacks_at_post sp 3 stks bufs;
+    for (zip_ix others tops) (\(i, t) -> llvm_points_to (llvm_elem (llvm_elem stks i) 0) t);
     tables_post;
 };
 let decrypt_spec k du dv = do {
     tables_pre;
+    sp <- llvm_fresh_var "sp" i64;
     (dk, pdk) <- array_in "dk" (eval_int {{ 384 * `k : [64] }}) i8;
     (c, pc) <- array_in "c" (eval_int {{ 32 * (`du * `k + `dv) : [64] }}) i8;
     (d0, b0, r0) <- dest 64;
     llvm_execute_func [pdk, llvm_term {{ 384 * `k : [64] }}, pc, llvm_term {{ 32 * (`du * `k + `dv) : [64] }},
-                       llvm_term {{ `k : [64] }}, d0, r0, llvm_term {{ 0 : [64] }}];
+                       llvm_term {{ `k : [64] }}, d0, r0, llvm_term sp];
     dest_post d0 b0 r0 32 {{ kpkeDecryptBV`{k, du, dv} dk c }};
     tables_post;
 };
@@ -475,8 +520,8 @@ let pke k eta1 du dv = do {
     mat_ovs <- step "matrix" (for [0, 1] (\t -> llvm_verify m "bignum_mlkem_matrix_g6_22" [s1_ov, s2_ov] true (matrix_spec k t) (w4_unint_z3 ["sampleBV"])));
     let ovs = concat base_ovs (concat noise_ovs mat_ovs);
     step "kpke_keygen_with" (llvm_verify m "bignum_kpke_keygen_with_g6" ovs true (keygen_with_spec k eta1) (w4_unint_z3 pke_un));
-    for ["bignum_kpke_encrypt_g6_61", "bignum_kpke_encrypt_g6_80"] (\f ->
-        step f (llvm_verify m f ovs true (encrypt_spec k eta1 du dv) (w4_unint_z3 pke_un)));
+    for [("bignum_kpke_encrypt_g6_61", 4, 1), ("bignum_kpke_encrypt_g6_80", 7, 6)] (\(f, sp, di) ->
+        step f (llvm_verify m f ovs true (encrypt_spec k eta1 du dv sp di) (w4_unint_z3 pke_un)));
     step "kpke_decrypt" (llvm_verify m "bignum_kpke_decrypt_g6" ovs true (decrypt_spec k du dv) (w4_unint_z3 dec_un));
     return ();
 };
