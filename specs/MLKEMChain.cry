@@ -8,9 +8,11 @@
  */
 module MLKEMChain where
 
-import MLKEMNTT (q, phiN, canon, inr, barrettBV, invLayerZ, NTTInv, NTT, nttBV, invBV)
+import MLKEMNTT (q, phiN, canon, inr, barrettBV, fqmulBV, mulq, toZqS, invLayerZ, NTTInv, NTT, nttBV, invBV)
 import MLKEMBaseMul (basemulBV, sumNTTs, polyZ)
 import MLKEMPoly as P
+import MLKEMSample (SampleNTT, SamplePolyCBD, PRF)
+import MLKEMKPKE (sampleBV, cbdPoly, noiseBV, matrixBV, encode12BV)
 
 // Decompress_d: the bit-vector form's residue is FIPS 203's, below q.
 decompOK : {d} (1 <= d, d < 12) => [d] -> Bit
@@ -128,3 +130,89 @@ uRangeU ci = all (\x -> x < `q) (uBV`{d} ci)
 
 sRange : [384][8] -> Bit
 sRange di = all (\x -> x >=$ 0 /\ x <$ 4096) (sBV di)
+
+/* -- Key generation, a coefficient at a time ---------------------------------- */
+
+// A sampled coefficient (sampleBV: SampleNTT's values as i16s) is its own
+// residue, in [0, 2^12).
+sampleCoef : Z q -> Bit
+sampleCoef c = phiN (canon x) == c /\ x >=$ 0 /\ x <$ 4096
+  where x = fromInteger (fromZ c) : [16]
+
+// fqmul by 1353 = R^2 mod q is multiplication by R = 2285 mod q.
+fq1353 : [16] -> Bit
+fq1353 x = inr x 3329 ==> (canon (fqmulBV x 1353) == mulq 2285 (canon x) /\ inr (fqmulBV x 1353) 3329)
+
+mul2285Z : [12] -> Bit
+mul2285Z b = phiN (mulq 2285 b) == fromInteger 65536 * phiN b
+
+// A CBD coefficient, in [-3, 3]: its signed value is its residue.
+cbdCoef : [16] -> Bit
+cbdCoef x = (x >=$ -3 /\ x <=$ 3) ==> toZqS x == phiN (canon x)
+
+// A centered coefficient's 12-bit encoding is its residue's.
+enc12Coef : [16] -> Bit
+enc12Coef x = inr x `q ==> P::toBitVec12 (phiN (canon x)) == drop (P::canon x)
+
+enc12Res : [12] -> Bit
+enc12Res r = r < `q ==> P::toBitVec12 (phiN r) == r
+
+// barrett(fqmul(x, R^2) + y), one coefficient: R x + y in Z q, centered.
+tCoef : [16] -> [16] -> Bit
+tCoef x y = (inr x 3329 /\ inr y 1665) ==>
+    (phiN (canon t) == fromInteger 65536 * phiN (canon x) + phiN (canon y) /\ inr t 1665)
+  where t = barrettBV (fqmulBV x 1353 + y)
+
+/* -- Key generation, through helpers both sides share -------------------------- */
+
+// The CBD polynomial FIPS 203 samples, and goose-crypto's.
+cbdF : {eta} (2 <= eta, eta <= 3) => [32][8] -> [8] -> [256](Z q)
+cbdF s b = SamplePolyCBD`{eta} (PRF`{eta} s b)
+
+// The matrix, entry (i, j) SampleNTT(rho || j || i).
+aHatF : {k} (fin k, k >= 1, 255 >= k) => [32][8] -> [k][k][256](Z q)
+aHatF rho = [ [ SampleNTT (rho # [j] # [i]) | j <- [0 .. k - 1] : [k][8] ] | i <- [0 .. k - 1] : [k][8] ]
+
+aHatZ : {k} (fin k, k >= 1, 255 >= k) => [32][8] -> [k][k][256](Z q)
+aHatZ rho = [ [ polyZ (sampleBV rho j i) | j <- [0 .. k - 1] : [k][8] ] | i <- [0 .. k - 1] : [k][8] ]
+
+// s and e in NTT form, nonces 0 .. k - 1 and k .. 2k - 1.
+sHatKF : {k, eta1} (fin k, k >= 1, 127 >= k, 2 <= eta1, eta1 <= 3) => [32][8] -> [k][256](Z q)
+sHatKF sigma = [ NTT (cbdF`{eta1} sigma n) | n <- [0 .. k - 1] : [k][8] ]
+
+eHatKF : {k, eta1} (fin k, k >= 1, 127 >= k, 2 <= eta1, eta1 <= 3) => [32][8] -> [k][256](Z q)
+eHatKF sigma = [ NTT (cbdF`{eta1} sigma n) | n <- [k .. 2 * k - 1] : [k][8] ]
+
+seBV : {k, eta1} (fin k, k >= 1, 127 >= k, 2 <= eta1, eta1 <= 3) => [32][8] -> [2 * k][256][16]
+seBV sigma = map nttBV (noiseBV`{2 * k, 2 * k, eta1} sigma)
+
+sHatKZ : {k, eta1} (fin k, k >= 1, 127 >= k, 2 <= eta1, eta1 <= 3) => [32][8] -> [k][256](Z q)
+sHatKZ sigma = [ polyZ x | x <- take`{k} (seBV`{k, eta1} sigma) ]
+
+eHatKZ : {k, eta1} (fin k, k >= 1, 127 >= k, 2 <= eta1, eta1 <= 3) => [32][8] -> [k][256](Z q)
+eHatKZ sigma = [ polyZ x | x <- drop`{k} (seBV`{k, eta1} sigma) ]
+
+// t's row from A_i . s (times R^-1) and e_i.
+tRow : [256][16] -> [256][16] -> [256][16]
+tRow bm e = [ barrettBV (fqmulBV x 1353 + y) | x <- bm | y <- e ]
+
+tsK : {k, eta1} (fin k, k >= 1, 127 >= k, 2 <= eta1, eta1 <= 3) => [32][8] -> [32][8] -> [k][256][16]
+tsK rho sigma = [ tRow (basemulBV row (take`{k} se)) ei | row <- split`{k} (matrixBV`{k} False rho) | ei <- drop`{k} se ]
+  where se = seBV`{k, eta1} sigma
+
+// Row i of t-hat, A_i . s + e_i.
+tRowF : {k} (fin k, k >= 1) => [k][256](Z q) -> [k][256](Z q) -> [256](Z q) -> [256](Z q)
+tRowF row s e = sumNTTs row s + e
+
+tHatF : {k, eta1} (fin k, k >= 1, 127 >= k, 2 <= eta1, eta1 <= 3) => [32][8] -> [32][8] -> [k][256](Z q)
+tHatF rho sigma = [ tRowF row (sHatKF`{k, eta1} sigma) ei | row <- aHatF`{k} rho | ei <- eHatKF`{k, eta1} sigma ]
+
+tHatZ : {k, eta1} (fin k, k >= 1, 127 >= k, 2 <= eta1, eta1 <= 3) => [32][8] -> [32][8] -> [k][256](Z q)
+tHatZ rho sigma = [ polyZ t | t <- tsK`{k, eta1} rho sigma ]
+
+// K-PKE.KeyGen from rho and sigma, both ways.
+keygenFh : {k, eta1} (fin k, k >= 1, 127 >= k, 2 <= eta1, eta1 <= 3) => [32][8] -> [32][8] -> ([384 * k + 32][8], [384 * k][8])
+keygenFh rho sigma = (join [ P::ByteEncode12 ti | ti <- tHatF`{k, eta1} rho sigma ] # rho, join [ P::ByteEncode12 si | si <- sHatKF`{k, eta1} sigma ])
+
+keygenBVh : {k, eta1} (fin k, k >= 1, 127 >= k, 2 <= eta1, eta1 <= 3) => [32][8] -> [32][8] -> ([384 * k + 32][8], [384 * k][8])
+keygenBVh rho sigma = (join [ encode12BV t | t <- tsK`{k, eta1} rho sigma ] # rho, join [ encode12BV si | si <- take`{k} (seBV`{k, eta1} sigma) ])

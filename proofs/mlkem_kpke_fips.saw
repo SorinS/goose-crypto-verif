@@ -1,12 +1,13 @@
-// K-PKE.Decrypt (FIPS 203 Algorithm 15) is what goose-crypto's
-// kpke_decrypt computes, at the Cryptol level: specs/MLKEMKPKE.cry's
-// kpkeDecryptBV, which proofs/mlkem_kpke.saw proves the C computes, equals
-// specs/MLKEMFIPS.cry's DecryptPKE, the copy of cryptol-specs' K-PKE.Decrypt,
-// for ML-KEM-512, -768 and -1024.
+// K-PKE.KeyGen and K-PKE.Decrypt (FIPS 203 Algorithms 13 and 15) are what
+// goose-crypto computes, at the Cryptol level: specs/MLKEMKPKE.cry's
+// kpkeKeyGenWithBV (with mlkem_matrix's matrixBV) and kpkeDecryptBV, which
+// proofs/mlkem_kpke.saw proves the C computes, equal specs/MLKEMFIPS.cry's
+// KeyGenPKE and DecryptPKE, the copies of cryptol-specs', for ML-KEM-512,
+// -768 and -1024.
 //
-// The chain, through specs/MLKEMChain.cry's helpers: each step is a rewrite
-// rule from FIPS 203's side to goose-crypto's, over named applications so
-// that rewriting never matches inside a comprehension:
+// The chains, through specs/MLKEMChain.cry's helpers: each step rewrites
+// FIPS 203's side into goose-crypto's over named applications, so that
+// rewriting never matches inside a comprehension. Decryption:
 //
 //   ByteDecode and Decompress   -> decodeBV and decompressBV (tables)
 //   NTT of u                    -> nttBV (nttCorrect)
@@ -15,8 +16,20 @@
 //   R NTT^-1 of it              -> invBV (invCorrect)
 //   Compress_1 (v - w), bitwise -> compressBV (barrett (v - w)) (decBit)
 //
-// The NTT, NTT^-1 and base multiplication lemmas are proved in the files
-// named and cited here (admitted), in the one block below.
+// Key generation:
+//
+//   SampleNTT                   -> sampleBV (ASSUMED in mlkem_kpke.saw to
+//                                  be mlkem_sample_ntt's result; here its
+//                                  values are their own residues)
+//   SamplePolyCBD (PRF)         -> cbdPoly (cbdCorrect2, cbdCorrect3)
+//   NTT of s and e              -> nttBV (nttCorrect)
+//   A_i . s + e_i               -> barrett (fqmul (basemulBV, R^2) + e_i)
+//                                  (basemulCorrect; fqmul by R^2 is R)
+//   ByteEncode_12               -> encode12BV (residues, a coefficient at
+//                                  a time)
+//
+// The NTT, NTT^-1, base multiplication and CBD theorems are proved in the
+// files named and cited here (admitted), in the one block below.
 //
 // Solvers: a 256-coefficient Z q equation stalls z3 even as plain
 // symmetry (yices: 1 s), and What4 returns spurious counterexamples when
@@ -25,6 +38,8 @@
 
 enable_experimental;
 import "../specs/MLKEMNTT.cry";
+import "../specs/KeccakF.cry";
+import "../specs/MLKEMSample.cry";
 import "../specs/MLKEMPoly.cry" as P;
 import "../specs/MLKEMBaseMul.cry";
 import "../specs/MLKEMChain.cry";
@@ -110,6 +125,8 @@ ntt_ok <- prove_print (admit "proofs/mlkem_ntt.saw: nttCorrect") {{ \f -> nttCor
 inv_ok <- prove_print (admit "proofs/mlkem_ntt.saw: invCorrect") {{ \f -> invCorrect f }};
 iter_inv <- prove_print (admit "proofs/mlkem_ntt.saw: iter_inv") {{ \f -> NTTInv f == [ x * 3303 | x <- invnttZ' f ] }};
 let bm_ok k = prove_print (admit "proofs/mlkem_basemul.saw: basemulCorrect") {{ \(a : [k][256][16]) b -> basemulCorrect a b }};
+cbd2_ok <- prove_print (admit "proofs/mlkem_cbd.saw: cbdCorrect2") {{ \s b -> cbdCorrect2 s b }};
+cbd3_ok <- prove_print (admit "proofs/mlkem_cbd.saw: cbdCorrect3") {{ \s b -> cbdCorrect3 s b }};
 
 /* -- NTT^-1 is linear ----------------------------------------------------------- */
 
@@ -190,9 +207,8 @@ let bm_rules k = do {
 
 /* -- decryption, for one parameter set ------------------------------------------- */
 
-let decrypt k du dv rud rdv = do {
-    print (str_concat "== k = " (show k));
-    (bm_gen, bm_rng) <- bm_rules k;
+let decrypt k du dv rud rdv bm_gen bm_rng = do {
+    print (str_concat "== decryption, k = " (show k));
     let sp = eval_list {{ [0 .. k - 1] : [k][8] }};
     urange <- step "uRange" bitwuzla {{ \ci -> uRange`{du} ci }};
     urangeu <- step "uRangeU" bitwuzla {{ \ci -> uRangeU`{dv} ci }};
@@ -253,11 +269,207 @@ let decrypt k du dv rud rdv = do {
       }) {{ \dk c -> kpkeDecryptBV`{k, du, dv} dk c == DecryptPKE`{k, du, dv} dk c }};
 };
 
+
+/* -- key generation, a coefficient at a time ----------------------------------- */
+
+fq1353 <- step "fqmul by R^2" bitwuzla {{ \x -> fq1353 x }};
+mul_tab <- step "times R, table" z3 {{ all mul2285Z [0 .. 4095] }};
+mul2285 <- lift "times R" mul_tab {{ \b -> mul2285Z b }} ["mul2285Z"];
+tcoef <- step "t, a coefficient" (do {
+    x <- goal_intro "x";
+    y <- goal_intro "y";
+    let x' = {{ fqmulBV x 1353 }};
+    goal_insert_and_specialize fq1353 [x];
+    goal_insert_and_specialize add_thm [x', y];
+    goal_insert_and_specialize barrett_thm [{{ x' + y }}];
+    goal_insert_and_specialize phi_add [{{ canon x' }}, {{ canon y }}];
+    goal_insert_and_specialize mul2285 [{{ canon x }}];
+    unfolding ["tCoef", "fq1353", "addLemma", "barrettLemma", "phiAdd", "mul2285Z"];
+    w4_unint_z3 ["fqmulBV", "barrettBV", "canon", "phiN", "addq", "mulq"];
+  }) {{ \x y -> tCoef x y }};
+tpoly <- step "t, a polynomial" (do {
+    bm <- goal_intro "bm";
+    e <- goal_intro "e";
+    for coefs (\i -> goal_insert_and_specialize tcoef [{{ bm @ i }}, {{ e @ i }}]);
+    unfolding ["tRow", "polyZ", "scaleR", "tCoef"];
+    unint_yices ["fqmulBV", "barrettBV", "phiN", "canon"];
+  }) {{ \bm e -> (all (\x -> inr x 3329) bm /\ all (\x -> inr x 1665) e) ==> (scaleR (polyZ bm) + polyZ e == polyZ (tRow bm e) /\ all (\x -> inr x 1665) (tRow bm e)) }};
+
+canonlt <- step "residues below q" bitwuzla {{ \x -> canon x < `q }};
+enc_tab <- step "toBitVec12, table" z3 {{ all enc12Res [0 .. 4095] }};
+enc12res <- lift "toBitVec12" enc_tab {{ \r -> enc12Res r }} ["enc12Res"];
+enc12coef <- step "ByteEncode_12, a coefficient" (do {
+    x <- goal_intro "x";
+    goal_insert_and_specialize canon_ok [x];
+    goal_insert_and_specialize enc12res [{{ canon x }}];
+    goal_insert_and_specialize canonlt [x];
+    unfolding ["enc12Coef", "enc12Res", "canonOK"];
+    w4_unint_yices ["canon", "P::canon", "phiN", "P::toBitVec12", "P::toZq"];
+  }) {{ \x -> enc12Coef x }};
+enc12f <- step "ByteEncode_12 factors" (unint_yices []) {{ \F -> P::encode12Factors F }};
+enc12bits <- step "encodeBV 12 is its bits" z3 {{ \F -> P::encode12IsBits F }};
+enc12poly <- step "ByteEncode_12, a polynomial" (do {
+    t <- goal_intro "t";
+    goal_insert_and_specialize enc12f [{{ polyZ t }}];
+    goal_insert_and_specialize enc12bits [{{ [ drop (P::canon x) : [12] | x <- t ] }}];
+    for coefs (\i -> goal_insert_and_specialize enc12coef [{{ t @ i }}]);
+    unfolding ["encode12BV", "polyZ", "enc12Coef", "P::encode12Factors", "P::encode12IsBits"];
+    w4_unint_z3 ["P::ByteEncode12", "P::byteEncode12Bits", "P::encodeBV", "P::toBitVec12", "phiN", "canon", "P::canon"];
+  }) {{ \t -> all (\x -> inr x 3329) t ==> P::ByteEncode12 (polyZ t) == encode12BV t }};
+
+sample_coef <- step "a sampled coefficient" z3 {{ \c -> sampleCoef c }};
+samp <- step "SampleNTT to sampleBV" (do {
+    rho <- goal_intro "rho";
+    x <- goal_intro "x";
+    y <- goal_intro "y";
+    for coefs (\i -> goal_insert_and_specialize sample_coef [{{ SampleNTT (rho # [x, y]) @ i }}]);
+    unfolding ["sampleBV", "polyZ", "sampleCoef"];
+    unint_yices ["SampleNTT", "phiN", "canon"];
+  }) {{ \rho x y -> SampleNTT (rho # [x] # [y]) == polyZ (sampleBV rho x y) /\ all (\v -> v >=$ 0 /\ v <$ 4096) (sampleBV rho x y) }};
+samprange <- step "sampleBV range" (do { rho <- goal_intro "rho"; x <- goal_intro "x"; y <- goal_intro "y"; goal_insert_and_specialize samp [rho, x, y]; w4_unint_yices ["SampleNTT", "polyZ", "sampleBV"]; })
+  {{ \rho x y -> all (\v -> v >=$ 0 /\ v <$ 4096) (sampleBV rho x y) }};
+
+cbd_coef <- step "a CBD coefficient" z3 {{ \x -> cbdCoef x }};
+cbd2rng <- step "cbdEta2 range" bitwuzla {{ \w -> all (\x -> x >=$ -2 /\ x <=$ 2) (cbdEta2 w) }};
+cbd3rng <- step "cbdEta3 range" bitwuzla {{ \w -> all (\x -> x >=$ -3 /\ x <=$ 3) (cbdEta3 w) }};
+// SamplePolyCBD_eta (PRF_eta (s, b)) is cbdPoly's residues, and NTT of it
+// nttBV's.
+let cbd_rules eta ok rng eta_w un = do {
+    both <- step (str_concat "CBD to cbdPoly, eta = " (show eta)) (do {
+        s <- goal_intro "s";
+        b <- goal_intro "b";
+        let w = eta_w s b;
+        goal_insert_and_specialize ok [s, b];
+        goal_insert_and_specialize rng [w];
+        for coefs (\i -> goal_insert_and_specialize cbd_coef [{{ cbdPoly`{eta} s b @ i }}]);
+        unfolding ["cbdF", "cbdPoly", "polyZ", "cbdCorrect2", "cbdCorrect3", "cbdCoef"];
+        unint_yices (concat ["SamplePolyCBD", "PRF", "keccakImpl", "prfInit", "toZqS", "phiN", "canon"] un);
+      }) {{ \s b -> cbdF`{eta} s b == polyZ (cbdPoly`{eta} s b) /\ all (\x -> inr x 3329) (cbdPoly`{eta} s b) }};
+    eq <- step "  the equation" (do { s <- goal_intro "s"; b <- goal_intro "b"; goal_insert_and_specialize both [s, b]; w4_unint_yices ["cbdF", "polyZ", "cbdPoly"]; })
+      {{ \s b -> cbdF`{eta} s b == polyZ (cbdPoly`{eta} s b) }};
+    ntt <- step "  its NTT" (do {
+        s <- goal_intro "s";
+        b <- goal_intro "b";
+        goal_insert_and_specialize both [s, b];
+        goal_insert_and_specialize ntt_gen [{{ cbdPoly`{eta} s b }}];
+        w4_unint_yices ["NTT", "nttBV", "polyZ", "cbdPoly", "cbdF"];
+      }) {{ \s b -> NTT (polyZ (cbdPoly`{eta} s b)) == polyZ (nttBV (cbdPoly`{eta} s b)) }};
+    return [eq, ntt];
+};
+cbd2r <- cbd_rules 2 cbd2_ok cbd2rng (\s b -> {{ take`{16} (keccakImpl (prfInit s b)) }}) ["cbdEta2"];
+cbd3r <- cbd_rules 3 cbd3_ok cbd3rng (\s b -> {{ take`{17} (keccakImpl (prfInit s b)) # take`{7} (keccakImpl (keccakImpl (prfInit s b))) }}) ["cbdEta3"];
+
+/* -- key generation, for one parameter set --------------------------------------- */
+
+let keygen k eta1 cbdr bm_gen bm_rng = do {
+    print (str_concat "== key generation, k = " (show k));
+    let sp = eval_list {{ [0 .. k - 1] : [k][8] }};
+    let sp2k = eval_list {{ [0 .. 2 * k - 1] : [2 * k][16] }};
+    let cbd_eq = nth cbdr 0;
+    let cbd_ntt = nth cbdr 1;
+    ahat <- step "A-hat" (do {
+        rho <- goal_intro "rho";
+        for sp (\i -> for sp (\j -> goal_insert_and_specialize samp [rho, j, i]));
+        unfolding ["aHatF", "aHatZ"];
+        w4_unint_z3 ["SampleNTT", "polyZ", "sampleBV"];
+      }) {{ \rho -> aHatF`{k} rho == aHatZ`{k} rho }};
+    let se_rule name lhs rhs = step name (do {
+        unfolding [lhs];
+        simplify (addsimps [cbd_eq] empty_ss);
+        simplify (addsimps [cbd_ntt] empty_ss);
+        unfolding [rhs, "seBV", "noiseBV"];
+        w4_unint_yices ["polyZ", "nttBV", "cbdPoly"];
+      });
+    shat <- se_rule "s-hat" "sHatKF" "sHatKZ" {{ \sigma -> sHatKF`{k, eta1} sigma == sHatKZ`{k, eta1} sigma }};
+    ehat <- se_rule "e-hat" "eHatKF" "eHatKZ" {{ \sigma -> eHatKF`{k, eta1} sigma == eHatKZ`{k, eta1} sigma }};
+    serange <- step "s and e range" (do {
+        sigma <- goal_intro "sigma";
+        for sp2k (\j -> goal_insert_and_specialize ntt_range [{{ noiseBV`{2 * k, 2 * k, eta1} sigma @ j }}]);
+        unfolding ["seBV"];
+        w4_unint_yices ["nttBV", "noiseBV"];
+      }) {{ \sigma -> all (all (\x -> inr x 1665)) (seBV`{k, eta1} sigma) }};
+    let row_ranges = {{ \(a : [k][256][16]) b e -> all (all (\x -> x >=$ 0 /\ x <$ 4096)) a /\ all (all (\x -> inr x 1665)) b /\ all (\x -> inr x 1665) e }};
+    trowrule <- step "a row of t-hat" (do {
+        a <- goal_intro "a";
+        b <- goal_intro "b";
+        e <- goal_intro "e";
+        goal_insert_and_specialize bm_gen [a, b];
+        goal_insert_and_specialize bm_rng [a, b];
+        goal_insert_and_specialize tpoly [{{ basemulBV a b }}, e];
+        unfolding ["tRowF"];
+        unint_yices ["sumNTTs", "basemulBV", "polyZ", "scaleR", "tRow"];
+      }) {{ \(a : [k][256][16]) b e -> row_ranges a b e ==> tRowF [ polyZ x | x <- a ] [ polyZ y | y <- b ] (polyZ e) == polyZ (tRow (basemulBV a b) e) }};
+    trowrng <- step "its range" (do {
+        a <- goal_intro "a";
+        b <- goal_intro "b";
+        e <- goal_intro "e";
+        goal_insert_and_specialize bm_rng [a, b];
+        goal_insert_and_specialize tpoly [{{ basemulBV a b }}, e];
+        w4_unint_yices ["sumNTTs", "basemulBV", "polyZ", "scaleR", "tRow"];
+      }) {{ \(a : [k][256][16]) b e -> row_ranges a b e ==> all (\x -> inr x 1665) (tRow (basemulBV a b) e) }};
+    let row_hyps rule rho sigma = do {
+        goal_insert_and_specialize serange [sigma];
+        for sp (\i -> do {
+            goal_insert_and_specialize rule [{{ [ sampleBV rho j i | j <- [0 .. k - 1] : [k][8] ] }}, {{ take`{k} (seBV`{k, eta1} sigma) }}, {{ drop`{k} (seBV`{k, eta1} sigma) @ i }}];
+            for sp (\j -> goal_insert_and_specialize samprange [rho, j, i]);
+        });
+    };
+    that <- step "t-hat" (do {
+        unfolding ["tHatF"];
+        simplify (addsimps [ahat, shat, ehat] empty_ss);
+        rho <- goal_intro "rho";
+        sigma <- goal_intro "sigma";
+        row_hyps trowrule rho sigma;
+        unfolding ["aHatZ", "sHatKZ", "eHatKZ", "tHatZ", "tsK", "matrixBV"];
+        unint_yices ["tRowF", "polyZ", "sampleBV", "seBV", "basemulBV", "tRow"];
+      }) {{ \rho sigma -> tHatF`{k, eta1} rho sigma == tHatZ`{k, eta1} rho sigma }};
+    tsrange <- step "t's range" (do {
+        rho <- goal_intro "rho";
+        sigma <- goal_intro "sigma";
+        row_hyps trowrng rho sigma;
+        unfolding ["tsK", "matrixBV"];
+        unint_yices ["sampleBV", "seBV", "basemulBV", "tRow"];
+      }) {{ \rho sigma -> all (all (\x -> inr x 1665)) (tsK`{k, eta1} rho sigma) }};
+    chain <- step "the chain" (do {
+        unfolding ["keygenFh"];
+        simplify (addsimps [that, shat] empty_ss);
+        rho <- goal_intro "rho";
+        sigma <- goal_intro "sigma";
+        goal_insert_and_specialize tsrange [rho, sigma];
+        goal_insert_and_specialize serange [sigma];
+        for sp (\i -> do {
+            goal_insert_and_specialize enc12poly [{{ tsK`{k, eta1} rho sigma @ i }}];
+            goal_insert_and_specialize enc12poly [{{ take`{k} (seBV`{k, eta1} sigma) @ i }}];
+        });
+        unfolding ["keygenBVh", "tHatZ", "sHatKZ"];
+        w4_unint_yices ["P::ByteEncode12", "encode12BV", "polyZ", "tsK", "seBV"];
+      }) {{ \rho sigma -> keygenFh`{k, eta1} rho sigma == keygenBVh`{k, eta1} rho sigma }};
+    bf <- step "KeyGenPKE is keygenFh" (do {
+        unfolding ["KeyGenPKE", "keygenFh", "tHatF", "tRowF", "aHatF", "sHatKF", "eHatKF", "cbdF"];
+        unint_yices ["G", "SampleNTT", "SamplePolyCBD", "PRF", "NTT", "sumNTTs", "P::ByteEncode12"];
+      }) {{ \d -> KeyGenPKE`{k, eta1} d == keygenFh`{k, eta1} (G (d # [`k])).0 (G (d # [`k])).1 }};
+    bbv <- step "kpkeKeyGenWithBV is keygenBVh" (w4_unint_z3 ["nttBV", "basemulBV", "barrettBV", "fqmulBV", "encode12BV", "sampleBV", "cbdPoly"])
+      {{ \rho sigma -> kpkeKeyGenWithBV`{k, eta1} (matrixBV`{k} False rho) rho sigma == keygenBVh`{k, eta1} rho sigma }};
+    step "kpkeKeyGenWithBV is KeyGenPKE" (do {
+        d <- goal_intro "d";
+        let rho = {{ (G (d # [`k])).0 }};
+        let sigma = {{ (G (d # [`k])).1 }};
+        goal_insert_and_specialize bf [d];
+        goal_insert_and_specialize chain [rho, sigma];
+        goal_insert_and_specialize bbv [rho, sigma];
+        w4_unint_yices ["G", "KeyGenPKE", "keygenFh", "keygenBVh", "kpkeKeyGenWithBV", "matrixBV"];
+      }) {{ \d -> kpkeKeyGenWithBV`{k, eta1} (matrixBV`{k} False (G (d # [`k])).0) (G (d # [`k])).0 (G (d # [`k])).1 == KeyGenPKE`{k, eta1} d }};
+};
+
+/* -- the three parameter sets ------------------------------------------------------ */
+
 rud10 <- poly_rule 10 decomp10 decode10;
 rud11 <- poly_rule 11 decomp11 decode11;
 rud4 <- poly_rule 4 decomp4 decode4;
 rud5 <- poly_rule 5 decomp5 decode5;
-decrypt 2 10 4 rud10 rud4;
-decrypt 3 10 4 rud10 rud4;
-decrypt 4 11 5 rud11 rud5;
-print "Proved: kpkeDecryptBV is FIPS 203's K-PKE.Decrypt, k = 2, 3, 4";
+for [(2, 3, 10, 4), (3, 2, 10, 4), (4, 2, 11, 5)] (\(k, eta1, du, dv) -> do {
+    (bm_gen, bm_rng) <- bm_rules k;
+    decrypt k du dv (if eval_bool {{ `du == (10 : Integer) }} then rud10 else rud11) (if eval_bool {{ `dv == (4 : Integer) }} then rud4 else rud5) bm_gen bm_rng;
+    keygen k eta1 (if eval_bool {{ `eta1 == (2 : Integer) }} then cbd2r else cbd3r) bm_gen bm_rng;
+});
+print "Proved: kpkeKeyGenWithBV and kpkeDecryptBV are FIPS 203's K-PKE.KeyGen and K-PKE.Decrypt, k = 2, 3, 4";

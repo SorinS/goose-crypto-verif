@@ -88,7 +88,7 @@ an override:
 | ML-KEM NTT | `mlkem_ntt`, `mlkem_ntt_inv`, the layer functions they call, `mlkem_fqmul`, `mlkem_mont`, `mlkem_barrett` | `MLKEMNTT.cry`'s i16 forms, proved to be FIPS 203's NTT (`NTT`) and R times its NTT^-1 (`NTTInv`) for coefficients in (−q, q), through a residue form and Z q, layer by layer (`proofs/mlkem_ntt.saw`) | 51 min |
 | ML-KEM base multiplication | `mlkem_basemul_acc` (k = 2, 3, 4), with `mlkem_fqmul`, `mlkem_mont`, `mlkem_barrett` | `MLKEMBaseMul.cry`'s i16 form, proved to be R^-1 times FIPS 203's sum of k `MultiplyNTTs` products, for a's coefficients in [0, 2^12) and b's below q/2, through residues and Z q, a coefficient pair at a time (`proofs/mlkem_basemul.saw`) | 11 min |
 | ML-KEM K-PKE | `kpke_keygen_with`, `kpke_encrypt` (both of goose's copies), `kpke_decrypt`, for k = 2, 3, 4, with `mlkem_noise`, `mlkem_matrix`, `mlkem_cbd`, `mlkem_encode12`, `mlkem_compress_poly`, the NTT, base multiplication and Keccak-f as overrides proved in the same file | `MLKEMKPKE.cry`'s forms: the C's steps in order, over the forms the rows above take to FIPS 203 (`proofs/mlkem_kpke.saw`; bitcode from `harness/kem0.goose` at goose's -O0) | 4 h 20 min |
-| ML-KEM K-PKE.Decrypt (Cryptol level) | `MLKEMKPKE.cry`'s `kpkeDecryptBV`, for k = 2, 3, 4 | FIPS 203's K-PKE.Decrypt (`MLKEMFIPS.cry`): rewriting FIPS 203's side into goose-crypto's one step at a time (decoding, NTT, base multiplication, NTT^-1's linearity, NTT^-1, the message's bits), citing the NTT and base multiplication theorems from their files (`proofs/mlkem_kpke_fips.saw`) | 10 min |
+| ML-KEM K-PKE.KeyGen, K-PKE.Decrypt (Cryptol level) | `MLKEMKPKE.cry`'s `kpkeKeyGenWithBV` (with `mlkem_matrix`'s matrix) and `kpkeDecryptBV`, for k = 2, 3, 4 | FIPS 203's K-PKE.KeyGen and K-PKE.Decrypt (`MLKEMFIPS.cry`): rewriting FIPS 203's side into goose-crypto's one step at a time (sampling, CBD, NTT, base multiplication and the R^2 fqmul, NTT^-1's linearity, NTT^-1, the encodings, the message's bits), citing the NTT, base multiplication and CBD theorems from their files (`proofs/mlkem_kpke_fips.saw`) | 23 min |
 
 Each proof also shows that the function cannot reach the runtime's
 failures (bounds, asserts) on the inputs it covers.
@@ -136,8 +136,8 @@ What is checked rather than proved:
   so that goose keeps every function a function and each is proved once;
   the shipped -O2 build inlines them, which this proof trusts goose to do
   without changing their meaning. That `MLKEMKPKE.cry`'s forms are FIPS
-  203's K-PKE is proved for decryption (`proofs/mlkem_kpke_fips.saw`), not
-  yet for key generation and encryption.
+  203's K-PKE is proved for key generation and decryption
+  (`proofs/mlkem_kpke_fips.saw`), not yet for encryption.
 - `MLKEMFIPS.cry`'s K-PKE and ML-KEM internals are copies of cryptol-specs'
   (private there), with k, eta1, du and dv as type parameters; the copies
   are tested, not proved, equal to cryptol-specs' public ML-KEM-512 and
