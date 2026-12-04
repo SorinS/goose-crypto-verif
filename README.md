@@ -11,8 +11,8 @@ moved from gslib to goose-crypto (gslib v0.9.5 → goose-crypto v0.9.6). So
 far it proves ML-KEM (ML-KEM-512, -768 and -1024: key generation from a
 seed, encapsulation and decapsulation, in C, equal to FIPS 203's internal
 algorithms, given its matrix sampling and three runtime primitives SAW
-cannot execute), SHA-256 and HMAC-SHA-256 at the lengths proved, and parts
-of ChaCha20:
+cannot execute), SHA-256 and HMAC-SHA-256 and ChaCha20 encryption at the
+lengths proved, and ChaCha20-Poly1305 down to Poly1305's limb arithmetic:
 [Status](#status) lists what is proved and what is assumed.
 
 ## Layout
@@ -36,7 +36,11 @@ of ChaCha20:
     cryptol-specs, where they are private), and goose-crypto's PRF on lanes
     and binomial sums on lanes.
   - `ChaCha20Words.cry`: RFC 8439's block function as words, and the
-    four-block layout of goose-crypto's kernel.
+    four-block layout of goose-crypto's kernel. `ChaCha20Aead.cry`:
+    ChaCha20 encryption as goose-crypto's loop computes it, and RFC 8439's
+    Poly1305 and ChaCha20-Poly1305 (written out: cryptol-specs has neither).
+    `Poly1305Limbs.cry`: Poly1305 and the AEAD as goose-crypto computes them,
+    in limbs.
   - `MLKEMPoly.cry`: FIPS 203's encodings and compression, and bit-vector
     forms of them, each proved equal to its FIPS function.
   - `MLKEMNTT.cry`: FIPS 203's NTT, NTT^-1 and MultiplyNTTs, and the i16,
@@ -96,6 +100,8 @@ an override:
 | | C functions | Against | Time |
 |---|---|---|---|
 | ChaCha20 | `chacha_qr`, `chacha_dround`, `chacha20_block`, `chacha20_blocks4` | cryptol-specs' RFC ChaCha20 (`qround`, `cdround`, `stream`) | 4 s |
+| ChaCha20 encryption (C) | `chacha20_xor` at 0 to 600 bytes, over `chacha20_blocks4`, with no SIMD kernel | cryptol-specs' ChaCha20 `encrypt` (RFC 7539 = RFC 8439 §2.4): the C computes `ChaCha20Aead.cry`'s `xorImpl`, its loop over the four-block kernel, proved equal to `encrypt` at each length with the double round uninterpreted (`proofs/chacha20_aead.saw`) | 20 s |
+| Poly1305, ChaCha20-Poly1305 (C) | `poly1305` at 0 to 100 bytes; `chacha20_poly1305_encrypt` and `_decrypt` with 0 to 16 bytes of aad and 0 to 114 of data (RFC 8439's example among them), with `chacha20_block`, `chacha20_xor`, `poly1305_init`, `_update`, `_blocks`, `_final` and `aead_mac`, `mul_wide` and `add_carry` executed or proved here | `Poly1305Limbs.cry`'s limb forms: Poly1305 in three limbs of 44, 44 and 42 bits, as the C computes it, and the AEAD over it; decryption returns the plaintext when the tag matches, zeros when not (`proofs/chacha20_aead.saw`) | 29 min |
 | SHA-256 | `sha256_round`, `_8`, `_16`, `_sched`, `sha256_blocks1` (1 and 2 blocks), the harness's `blocks1` | `SHA256Impl.cry`, itself proved equal to FIPS 180-4's compression (`SHA256Compress.cry`) round by round | 7 s |
 | SHA-256, HMAC-SHA-256 (C) | `sha256` (`sha256_init`, `_update`, `_pad`, `_final`) at 0 to 191 bytes in one update (both padding cases) and in two updates (the buffered path), `hmac_sha256` with 20- to 64-byte keys and a 100-byte key (hashed first), over the dispatcher `sha256_blocks` and `sha256_blocks1` | `SHA256Hash.cry`'s `hashI` and `hmacI`: the padding and the compression over the blocks, on a CPU with neither SHA-256 instructions nor AVX2 (`proofs/sha256_hash.saw`) | 21 s |
 | SHA-256, HMAC-SHA-256 (Cryptol level) | `hashI` at those 17 lengths, `hmacI` at those 5 key and message lengths | cryptol-specs' SHA256 `hashBytes` and HMAC_SHA256 `hmac`: goose-crypto's compression is FIPS 180-4's (`SHA256Compress.cry`), which is a block of a copy of cryptol-specs' SHA-2 (`SHA256Copy.cry`, its compression private there), which is cryptol-specs' by evaluation (`proofs/sha256_hash_fips.saw`) | 35 s |
@@ -123,6 +129,25 @@ of passing them (`sha256_rot()`, and `SHA256_ROT_MEM` when the counts are
 read from memory) supply.
 
 What is checked rather than proved:
+
+- Poly1305's arithmetic. The C is proved to compute `Poly1305Limbs.cry`'s
+  limb form, and that form is tested, not proved, equal to RFC 8439's
+  Poly1305 (`ChaCha20Aead.cry`'s `poly1305`, over integers mod 2^130 - 5):
+  RFC 8439's test vectors (proved, for Poly1305 and the AEAD's tag) and 200
+  to 300 random keys and messages at each of 0, 1, 34, 64 and 100 bytes.
+  Proving it needs the integer meaning of 64-bit operations (masks, shifts,
+  sums, a 64 x 64 product), and none of z3, cvc5 or yices, through What4 or
+  SBV, relates 64-bit bit-vectors to integers beyond a zero-extended sum, a
+  concatenation and a shift left; the polynomial identity of the product's
+  fold (2^132 = 4 P + 20) and the mod-P steps between blocks do prove.
+  So ChaCha20-Poly1305 is proved down to that limb form, and its
+  encryption to cryptol-specs' ChaCha20.
+- ChaCha20's SIMD kernels (`cpu::chacha20_blocks`, `cpu::chacha20_poly1305`,
+  C shims of AVX2 and NEON code) are ASSUMED to decline, as on a CPU
+  without them, and `ct_barrier_u32` (an empty inline asm) to return its
+  input; the SIMD paths are tested, not proved.
+- `ChaCha20Aead.cry`'s Poly1305 and AEAD are written from RFC 8439
+  (cryptol-specs has neither), checked against the RFC's test vectors.
 
 - SHA-256's hasher holds on a CPU with neither SHA-256 instructions nor
   AVX2: `cpu::hardware_sha256` and `cpu::sha256_blocks_avx2` (C shims
@@ -204,8 +229,9 @@ pieces of ChaCha20 and SHA-256. In particular:
   Wycheproof and goose-crypto's tests that compare each kernel with the
   Goose path (`hw_paths`), not proved. So are the SIMD paths in Goose
   (`sha256_blocks4`).
-- **The rest of each proved algorithm.** ChaCha20: the keystream XOR over
-  a message and the counter; Poly1305, so not ChaCha20-Poly1305. SHA-256 and
+- **The rest of each proved algorithm.** ChaCha20: lengths other than those
+  proved; Poly1305's arithmetic, its limb form against RFC 8439 (tested,
+  above). SHA-256 and
   HMAC: lengths other than those proved. ML-KEM: SampleNTT (the
   matrix), and the entropy-drawing wrappers `mlkem_keygen`, `mlkem_encaps`
   and `mlkem_decaps` (from the seed): each calls the proved functions on

@@ -1,0 +1,310 @@
+// ChaCha20 encryption, Poly1305 and ChaCha20-Poly1305 (RFC 8439) whole, in
+// C: goose-crypto's chacha20_xor at the lengths below computes
+// specs/ChaCha20Aead.cry's xorImpl (its loop over the four-block kernel,
+// proved here as in proofs/chacha20.saw), which is cryptol-specs'
+// ChaCha20 encrypt (RFC 7539 = RFC 8439 §2.4), proved at each length with
+// the double round uninterpreted.
+//
+// The SIMD path (cpu::chacha20_blocks, a C shim of AVX2 or NEON code) is
+// ASSUMED to process nothing, as on a CPU without it; it is tested, not
+// proved.
+//
+// Build: GOOSE_FLAGS="--no-inline-fns -O0" scripts/bitcode.sh chacha20h
+
+enable_experimental;
+import "../specs/ChaCha20Words.cry";
+import "../specs/ChaCha20Aead.cry";
+import "../specs/Poly1305Limbs.cry";
+import "Primitive/Symmetric/Cipher/Stream/chacha20.cry" as C;
+
+m <- llvm_load_module "../build/chacha20h.bc";
+let i8 = llvm_int 8;
+let i32 = llvm_int 32;
+let i64 = llvm_int 64;
+let step name thing = do { print (str_concat "-- " name); time thing; };
+let fresh_in name ty = do {
+    x <- llvm_fresh_var name ty;
+    p <- llvm_alloc_readonly_aligned 1 ty;
+    llvm_points_to p (llvm_term x);
+    return (x, p);
+};
+
+let word name = do {
+    x <- llvm_fresh_var name i32;
+    p <- llvm_alloc_aligned 1 i32;
+    llvm_points_to p (llvm_term x);
+    return (x, p);
+};
+
+// chacha_qr(a, b, c, d): the quarter round, in place.
+let qr_spec = do {
+    (a, ap) <- word "a";
+    (b, bp) <- word "b";
+    (c, cp) <- word "c";
+    (d, dp) <- word "d";
+    llvm_execute_func [ap, bp, cp, dp];
+    let r = {{ C::qround [a, b, c, d] }};
+    llvm_points_to ap (llvm_term {{ r @ 0 }});
+    llvm_points_to bp (llvm_term {{ r @ 1 }});
+    llvm_points_to cp (llvm_term {{ r @ 2 }});
+    llvm_points_to dp (llvm_term {{ r @ 3 }});
+};
+
+// chacha_dround(x0, ..., x15): a column round, then a diagonal round.
+let dround_spec = do {
+    (x0, x0p) <- word "x0";
+    (x1, x1p) <- word "x1";
+    (x2, x2p) <- word "x2";
+    (x3, x3p) <- word "x3";
+    (x4, x4p) <- word "x4";
+    (x5, x5p) <- word "x5";
+    (x6, x6p) <- word "x6";
+    (x7, x7p) <- word "x7";
+    (x8, x8p) <- word "x8";
+    (x9, x9p) <- word "x9";
+    (x10, x10p) <- word "x10";
+    (x11, x11p) <- word "x11";
+    (x12, x12p) <- word "x12";
+    (x13, x13p) <- word "x13";
+    (x14, x14p) <- word "x14";
+    (x15, x15p) <- word "x15";
+    llvm_execute_func [x0p, x1p, x2p, x3p, x4p, x5p, x6p, x7p, x8p, x9p, x10p, x11p, x12p, x13p, x14p, x15p];
+    let r = {{ C::cdround [x0, x1, x2, x3, x4, x5, x6, x7, x8, x9, x10, x11, x12, x13, x14, x15] }};
+    llvm_points_to x0p (llvm_term {{ r @ 0 }});
+    llvm_points_to x1p (llvm_term {{ r @ 1 }});
+    llvm_points_to x2p (llvm_term {{ r @ 2 }});
+    llvm_points_to x3p (llvm_term {{ r @ 3 }});
+    llvm_points_to x4p (llvm_term {{ r @ 4 }});
+    llvm_points_to x5p (llvm_term {{ r @ 5 }});
+    llvm_points_to x6p (llvm_term {{ r @ 6 }});
+    llvm_points_to x7p (llvm_term {{ r @ 7 }});
+    llvm_points_to x8p (llvm_term {{ r @ 8 }});
+    llvm_points_to x9p (llvm_term {{ r @ 9 }});
+    llvm_points_to x10p (llvm_term {{ r @ 10 }});
+    llvm_points_to x11p (llvm_term {{ r @ 11 }});
+    llvm_points_to x12p (llvm_term {{ r @ 12 }});
+    llvm_points_to x13p (llvm_term {{ r @ 13 }});
+    llvm_points_to x14p (llvm_term {{ r @ 14 }});
+    llvm_points_to x15p (llvm_term {{ r @ 15 }});
+};
+
+// chacha20_blocks4(s, counter, ks): four blocks from the state s.
+let blocks4_spec = do {
+    (s, s_p) <- fresh_in "s" (llvm_array 16 i32);
+    counter <- llvm_fresh_var "counter" i32;
+    ks_p <- llvm_alloc_aligned 1 (llvm_array 64 i32);
+    llvm_execute_func [s_p, llvm_term counter, ks_p];
+    llvm_points_to ks_p (llvm_term {{ blocks4 s counter }});
+};
+
+
+/* -- chacha20_xor ----------------------------------------------------------------- */
+
+// ASSUMED: cpu::chacha20_blocks does nothing (no SIMD code for the CPU).
+let no_simd_spec n = do {
+    (key, pk) <- fresh_in "key" (llvm_array 32 i8);
+    counter <- llvm_fresh_var "counter" i32;
+    (nonce, pn) <- fresh_in "nonce" (llvm_array 12 i8);
+    data <- llvm_fresh_var "data" (llvm_array n i8);
+    pd <- llvm_alloc_aligned 1 (llvm_array n i8);
+    llvm_points_to pd (llvm_term data);
+    llvm_execute_func [pk, llvm_term {{ 32 : [64] }}, llvm_term counter, pn, llvm_term {{ 12 : [64] }}, pd, llvm_term {{ `n : [64] }}];
+    llvm_points_to pd (llvm_term data);
+    llvm_return (llvm_term {{ 0 : [64] }});
+};
+// chacha20_xor(key, counter, nonce, data): data ^= the keystream, for a
+// counter that does not wrap within the data.
+let xor_spec n = do {
+    (key, pk) <- fresh_in "key" (llvm_array 32 i8);
+    counter <- llvm_fresh_var "counter" i32;
+    llvm_precond {{ (zext counter : [64]) + (`n + 63) / 64 <= 2 ^^ 32 }};
+    (nonce, pn) <- fresh_in "nonce" (llvm_array 12 i8);
+    data <- llvm_fresh_var "data" (llvm_array n i8);
+    pd <- llvm_alloc_aligned 1 (llvm_array n i8);
+    llvm_points_to pd (llvm_term data);
+    llvm_execute_func [pk, llvm_term {{ 32 : [64] }}, llvm_term counter, pn, llvm_term {{ 12 : [64] }}, pd, llvm_term {{ `n : [64] }}];
+    llvm_points_to pd (llvm_term {{ xorImpl key counter nonce data }});
+};
+
+qr     <- llvm_verify m "bignum_chacha_qr_g6" [] true qr_spec (w4_unint_z3 []);
+dround <- llvm_verify m "bignum_chacha_dround_g6" [qr] true dround_spec (w4_unint_z3 []);
+b4     <- llvm_verify m "bignum_chacha20_blocks4_g6" [dround] true blocks4_spec (w4_unint_z3 ["cdround"]);
+let xor_lengths = [0, 1, 63, 64, 65, 114, 255, 256, 257, 300, 512, 600];
+no_simd <- for xor_lengths (\n -> llvm_unsafe_assume_spec m "cpu_chacha20_blocks_g3" (no_simd_spec n));
+xor_ovs <- for xor_lengths (\n ->
+    step (str_concat "chacha20_xor, bytes: " (show n)) (llvm_verify m "bignum_chacha20_xor_g6" (concat [b4] no_simd) true (xor_spec n) (w4_unint_z3 ["blocks4"])));
+for xor_lengths (\n ->
+    step (str_concat "xorImpl is cryptol-specs' encrypt, bytes: " (show n)) (prove_print (w4_unint_z3 ["cdround"]) {{ \k c nonce (d : [n][8]) -> xorImpl k c nonce d == C::encrypt k c nonce d }}));
+
+/* -- Poly1305 ---------------------------------------------------------------------- */
+
+// The limb masks, in goose's globals.
+let glob f = llvm_field (llvm_global "gs_globals_main") f;
+let masks_pre = do {
+    llvm_alloc_global "gs_globals_main";
+    llvm_points_to (glob "bignum_POLY_M44_g6") (llvm_term {{ M44 }});
+    llvm_points_to (glob "bignum_POLY_M42_g6") (llvm_term {{ M42 }});
+};
+let masks_post = do {
+    llvm_points_to (glob "bignum_POLY_M44_g6") (llvm_term {{ M44 }});
+    llvm_points_to (glob "bignum_POLY_M42_g6") (llvm_term {{ M42 }});
+};
+// The AEAD's length limit as well, which it reads before anything else.
+let aead_pre = do {
+    masks_pre;
+    llvm_points_to (glob "bignum_CHACHA20_POLY1305_MAX_g6") (llvm_term {{ 274877906880 : [64] }});
+};
+// cpu::mul_wide(a, b, &lo): the high half; lo the low half.
+let mul_wide_spec = do {
+    a <- llvm_fresh_var "a" i64;
+    b <- llvm_fresh_var "b" i64;
+    lo <- llvm_alloc_aligned 1 i64;
+    llvm_execute_func [llvm_term a, llvm_term b, lo];
+    llvm_points_to lo (llvm_term {{ (mulWide a b).1 }});
+    llvm_return (llvm_term {{ (mulWide a b).0 }});
+};
+// cpu::add_carry(a, b, 0, &c): the sum; c the carry out.
+let add_carry_spec = do {
+    a <- llvm_fresh_var "a" i64;
+    b <- llvm_fresh_var "b" i64;
+    c <- llvm_alloc_aligned 1 i64;
+    llvm_execute_func [llvm_term a, llvm_term b, llvm_term {{ 0 : [64] }}, c];
+    llvm_points_to c (llvm_term {{ (addCarry a b).1 }});
+    llvm_return (llvm_term {{ (addCarry a b).0 }});
+};
+let add128_spec = do {
+    ah <- llvm_fresh_var "ah" i64;
+    al <- llvm_fresh_var "al" i64;
+    bh <- llvm_fresh_var "bh" i64;
+    bl <- llvm_fresh_var "bl" i64;
+    lo <- llvm_alloc_aligned 1 i64;
+    llvm_execute_func [llvm_term ah, llvm_term al, llvm_term bh, llvm_term bl, lo];
+    llvm_points_to lo (llvm_term {{ (add128 ah al bh bl).1 }});
+    llvm_return (llvm_term {{ (add128 ah al bh bl).0 }});
+};
+let dot3_spec = do {
+    xs <- for (eval_list {{ [0 .. 5] : [6][8] }}) (\_ -> llvm_fresh_var "x" i64);
+    lo <- llvm_alloc_aligned 1 i64;
+    llvm_execute_func (concat (map llvm_term xs) [lo]);
+    let d = {{ \(a0 : [64]) b0 a1 b1 a2 b2 -> dot3 a0 b0 a1 b1 a2 b2 }};
+    let r = term_apply d xs;
+    llvm_points_to lo (llvm_term {{ r.1 }});
+    llvm_return (llvm_term {{ r.0 }});
+};
+// The Poly1305 state: r, h, s, the block buffer and its fill.
+let poly_state = do {
+    r <- llvm_fresh_var "r" (llvm_array 3 i64);
+    h <- llvm_fresh_var "h" (llvm_array 3 i64);
+    s <- llvm_fresh_var "s" (llvm_array 2 i64);
+    buf <- llvm_fresh_var "buf" (llvm_array 16 i8);
+    used <- llvm_fresh_var "used" i64;
+    p <- llvm_alloc_aligned 1 (llvm_alias "struct.bignum_Poly1305_g6");
+    llvm_points_to p (llvm_struct_value [llvm_struct_value [llvm_term r], llvm_struct_value [llvm_term h], llvm_struct_value [llvm_term s], llvm_struct_value [llvm_term buf], llvm_term used]);
+    return (p, r, h, s, buf, used);
+};
+// poly1305_blocks(st, m, hibit): n whole blocks into h.
+let blocks_spec n = do {
+    masks_pre;
+    (p, r, h, s, buf, used) <- poly_state;
+    (msg, pm) <- fresh_in "m" (llvm_array (eval_int {{ 16 * `n : [64] }}) i8);
+    hibit <- llvm_fresh_var "hibit" i64;
+    llvm_execute_func [p, pm, llvm_term {{ 16 * `n : [64] }}, llvm_term hibit];
+    llvm_points_to p (llvm_struct_value [llvm_struct_value [llvm_term r], llvm_struct_value [llvm_term {{ polyBlocksImpl`{n} r h (split msg) hibit }}], llvm_struct_value [llvm_term s], llvm_struct_value [llvm_term buf], llvm_term used]);
+    masks_post;
+};
+// poly1305(key, msg) into out.
+let poly_spec n = do {
+    masks_pre;
+    (key, pk) <- fresh_in "key" (llvm_array 32 i8);
+    (msg, pm) <- fresh_in "msg" (llvm_array n i8);
+    out <- llvm_alloc_aligned 1 (llvm_array 16 i8);
+    llvm_execute_func [pk, llvm_term {{ 32 : [64] }}, pm, llvm_term {{ `n : [64] }}, out];
+    llvm_points_to out (llvm_term {{ polyImpl key msg }});
+    masks_post;
+};
+
+mw <- llvm_verify m "cpu_mul_wide_g3" [] true mul_wide_spec (w4_unint_z3 []);
+ac <- llvm_verify m "cpu_add_carry_g3" [] true add_carry_spec (w4_unint_z3 []);
+a128 <- llvm_verify m "bignum_poly_add128_g6" [ac] true add128_spec (w4_unint_z3 []);
+d3 <- llvm_verify m "bignum_poly_dot3_g6" [mw, a128] true dot3_spec (w4_unint_z3 ["mul128"]);
+pb_ovs <- step "poly1305_blocks" (for [0, 1, 2, 3, 4, 5, 6, 7] (\n -> llvm_verify m "bignum_poly1305_blocks_g6_17" [d3, a128] true (blocks_spec n) (w4_unint_z3 ["dot3", "add128"])));
+for [0, 1, 15, 16, 17, 34, 64, 100] (\n ->
+    step (str_concat "poly1305, bytes: " (show n)) (llvm_verify m "poly_g" pb_ovs true (poly_spec n) (w4_unint_z3 ["polyBlock"])));
+// chacha20_block(key, counter, nonce): one keystream block, returned
+// through the struct pointer clang passes first (sret).
+let block_spec = do {
+    out_p <- llvm_alloc_aligned 1 (llvm_alias "struct.a64_u8");
+    (key, key_p) <- fresh_in "key" (llvm_array 32 i8);
+    counter <- llvm_fresh_var "counter" i32;
+    (nonce, nonce_p) <- fresh_in "nonce" (llvm_array 12 i8);
+    llvm_execute_func [out_p, key_p, llvm_term {{ 32 : [64] }}, llvm_term counter,
+                       nonce_p, llvm_term {{ 12 : [64] }}];
+    llvm_points_to (llvm_field out_p "e") (llvm_term {{ C::stream`{64} key counter nonce }});
+};
+
+
+/* -- ChaCha20-Poly1305 ---------------------------------------------------------------- */
+
+// ASSUMED: the one-call kernel cpu::chacha20_poly1305 (a C shim of AVX2 or
+// NEON code) declines, as on a CPU without it, leaving data as it was.
+let no_kernel_spec a n = do {
+    (key, pk) <- fresh_in "key" (llvm_array 32 i8);
+    (nonce, pn) <- fresh_in "nonce" (llvm_array 12 i8);
+    (aad, pa) <- fresh_in "aad" (llvm_array a i8);
+    data <- llvm_fresh_var "data" (llvm_array n i8);
+    pd <- llvm_alloc_aligned 1 (llvm_array n i8);
+    llvm_points_to pd (llvm_term data);
+    tag <- llvm_alloc_aligned 1 (llvm_array 16 i8);
+    dec <- llvm_fresh_var "dec" i8;
+    llvm_execute_func [pk, llvm_term {{ 32 : [64] }}, pn, llvm_term {{ 12 : [64] }}, pa, llvm_term {{ `a : [64] }}, pd, llvm_term {{ `n : [64] }}, tag, llvm_term dec];
+    llvm_points_to pd (llvm_term data);
+    llvm_return (llvm_term {{ 0 : [8] }});
+};
+// ASSUMED: ct_barrier_u32, an empty inline asm, returns its input.
+let barrier_spec = do {
+    v <- llvm_fresh_var "v" i32;
+    llvm_execute_func [llvm_term v];
+    llvm_return (llvm_term v);
+};
+let aead_enc_spec a n = do {
+    aead_pre;
+    (key, pk) <- fresh_in "key" (llvm_array 32 i8);
+    (nonce, pn) <- fresh_in "nonce" (llvm_array 12 i8);
+    (aad, pa) <- fresh_in "aad" (llvm_array a i8);
+    data <- llvm_fresh_var "data" (llvm_array n i8);
+    pd <- llvm_alloc_aligned 1 (llvm_array n i8);
+    llvm_points_to pd (llvm_term data);
+    tag <- llvm_alloc_aligned 1 (llvm_array 16 i8);
+    llvm_execute_func [pk, llvm_term {{ 32 : [64] }}, pn, llvm_term {{ 12 : [64] }}, pa, llvm_term {{ `a : [64] }}, pd, llvm_term {{ `n : [64] }}, tag];
+    let r = {{ aeadEncryptImpl key nonce aad data }};
+    llvm_points_to pd (llvm_term {{ r.0 }});
+    llvm_points_to tag (llvm_term {{ r.1 }});
+    masks_post;
+};
+let aead_dec_spec a n = do {
+    aead_pre;
+    (key, pk) <- fresh_in "key" (llvm_array 32 i8);
+    (nonce, pn) <- fresh_in "nonce" (llvm_array 12 i8);
+    (aad, pa) <- fresh_in "aad" (llvm_array a i8);
+    data <- llvm_fresh_var "data" (llvm_array n i8);
+    pd <- llvm_alloc_aligned 1 (llvm_array n i8);
+    llvm_points_to pd (llvm_term data);
+    (tag, pt) <- fresh_in "tag" (llvm_array 16 i8);
+    llvm_execute_func [pk, llvm_term {{ 32 : [64] }}, pn, llvm_term {{ 12 : [64] }}, pa, llvm_term {{ `a : [64] }}, pd, llvm_term {{ `n : [64] }}, pt, llvm_term {{ 16 : [64] }}];
+    let r = {{ aeadDecryptImpl key nonce aad data tag }};
+    llvm_points_to pd (llvm_term {{ r.0 }});
+    llvm_return (llvm_term {{ if r.1 then 1 else 0 : [8] }});
+    masks_post;
+};
+block_ov <- llvm_verify m "bignum_chacha20_block_g6" [dround] true block_spec (w4_unint_z3 ["cdround"]);
+barrier <- llvm_unsafe_assume_spec m "bignum_ct_barrier_u32_g6" barrier_spec;
+let aead_sizes = [(0, 0), (5, 1), (16, 64), (12, 114)];
+no_kernel <- for aead_sizes (\(a, n) -> llvm_unsafe_assume_spec m "cpu_chacha20_poly1305_g3" (no_kernel_spec a n));
+let aead_ovs = concat [block_ov, barrier] (concat no_kernel (concat xor_ovs pb_ovs));
+for aead_sizes (\(a, n) -> do {
+    step (str_concat "ChaCha20-Poly1305 encryption, aad and data bytes: " (show (eval_int {{ `a * 1000 + `n : [32] }})))
+        (llvm_verify m "aead_encrypt_g" aead_ovs true (aead_enc_spec a n) (w4_unint_z3 ["polyBlock", "xorImpl", "cdround"]));
+    step "  decryption"
+        (llvm_verify m "aead_decrypt_g" aead_ovs true (aead_dec_spec a n) (w4_unint_z3 ["polyBlock", "xorImpl", "cdround"]));
+});
+print "Proved: chacha20_xor is cryptol-specs' ChaCha20; poly1305 and ChaCha20-Poly1305 compute their limb forms; at the lengths above";

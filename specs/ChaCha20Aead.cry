@@ -1,0 +1,100 @@
+/*
+ * ChaCha20 encryption, Poly1305 and ChaCha20-Poly1305 (RFC 8439 §2.4, §2.5,
+ * §2.8). ChaCha20 is cryptol-specs' (RFC 7539, the same algorithm);
+ * cryptol-specs has no Poly1305, so it and the AEAD are written out here
+ * from RFC 8439, over integers mod 2^130 - 5, and checked against the RFC's
+ * test vectors (`rfc*` below). xorImpl is chacha20_xor's loop over the
+ * four-block kernel, which proofs/chacha20_aead.saw proves equal to
+ * cryptol-specs' encrypt.
+ */
+module ChaCha20Aead where
+
+import Primitive::Symmetric::Cipher::Stream::chacha20 as C
+import ChaCha20Words
+
+/* -- ChaCha20 encryption as chacha20_xor computes it ---------------------------- */
+
+// The 256 bytes of one call of the four-block kernel (blocks4IsStream's
+// layout): block j's words, little-endian.
+chunkBytes : [64][32] -> [256][8]
+chunkBytes ks = join [ join (map leBytes [ ks @ (4 * w + j) | w <- [0 .. 15 : [8]] ]) | j <- [0 .. 3 : [8]] ]
+
+// data ^ the keystream from block c, 256 bytes (four blocks) at a time.
+xorImpl : {n} (fin n) => [32][8] -> [32] -> [12][8] -> [n][8] -> [n][8]
+xorImpl k c nonce data = data ^ take`{n} (join [ chunkBytes (blocks4 s (c + 4 * t)) | t <- [0 ...] ])
+  where s = C::kexp k 0 nonce
+
+/* -- Poly1305 (RFC 8439 §2.5) ------------------------------------------------- */
+
+type P = 2 ^^ 130 - 5
+
+le : {m} (fin m) => [m][8] -> Integer
+le bs = toInteger (join (reverse bs))
+
+// r clamped: some bits of r's bytes cleared.
+clamp : [16][8] -> Integer
+clamp r = toInteger (join (reverse r) && 0x0ffffffc0ffffffc0ffffffc0fffffff)
+
+// The message's 16-byte blocks, each read with a 1 byte after it (the last,
+// shorter one too).
+polyBlocks : {m} (fin m) => [m][8] -> [m /^ 16]Integer
+polyBlocks msg = [ le b + 2 ^^ (8 * len) | b <- blocks | len <- lens ]
+  where
+    blocks = split (msg # zero) : [m /^ 16][16][8]
+    lens = take`{m /^ 16} [ min 16 (`m - 16 * i) | i <- [0 ...] : [inf]Integer ]
+
+poly1305 : {m} (fin m) => [32][8] -> [m][8] -> [16][8]
+poly1305 key msg = reverse (split (fromInteger ((acc + le s) % 2 ^^ 128) : [128]))
+  where
+    r = clamp (take`{16} key)
+    s = drop`{16} key
+    acc = foldl (\a n -> ((a + n) * r) % `P) 0 (polyBlocks msg)
+
+/* -- ChaCha20-Poly1305 (RFC 8439 §2.8) ----------------------------------------- */
+
+pad16 : {m} (fin m) => [m][8] -> [(16 - m % 16) % 16][8]
+pad16 _ = zero
+
+le64 : [64] -> [8][8]
+le64 x = reverse (split x)
+
+// The MAC's input: aad, padding, the ciphertext, padding, both lengths.
+macData : {a, m} (fin a, fin m, 64 >= width a, 64 >= width m) => [a][8] -> [m][8] -> [a + (16 - a % 16) % 16 + m + (16 - m % 16) % 16 + 16][8]
+macData aad ct = aad # pad16 aad # ct # pad16 ct # le64 `a # le64 `m
+
+// Encryption: the ciphertext and the tag.
+aeadEncrypt : {a, m} (fin a, fin m, 64 >= width a, 64 >= width m) => [32][8] -> [12][8] -> [a][8] -> [m][8] -> ([m][8], [16][8])
+aeadEncrypt key nonce aad pt = (ct, poly1305 otk (macData aad ct))
+  where
+    otk = take`{32} (C::stream`{64} key 0 nonce)
+    ct = C::encrypt key 1 nonce pt
+
+/* -- RFC 8439's test vectors ------------------------------------------------------ */
+
+// §2.5.2: Poly1305 of "Cryptographic Forum Research Group".
+property rfcPoly1305 =
+    poly1305 (split 0x85d6be7857556d337f4452fe42d506a80103808afb0db2fd4abff6af4149f51b)
+             "Cryptographic Forum Research Group"
+      == split 0xa8061dc1305136c6c22b8baf0c0127a9
+
+// §2.8.2: the AEAD's example (the tag).
+property rfcAead =
+    (aeadEncrypt key nonce aad pt).1 == split 0x1ae10b594f09e26a7e902ecbd0600691
+  where
+    key = split 0x808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f
+    nonce = split 0x070000004041424344454647
+    aad = split 0x50515253c0c1c2c3c4c5c6c7
+    pt = "Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it."
+
+/* -- The AEAD as goose-crypto computes it ------------------------------------------ */
+
+// chacha20_poly1305_encrypt over polyImpl (Poly1305Limbs.cry, given as a
+// parameter here to keep this module free of it): the one-time key from
+// block 0, the data encrypted from block 1, the MAC of macData.
+aeadEncryptWith : {a, m} (fin a, fin m, 64 >= width a, 64 >= width m)
+               => ([32][8] -> [a + (16 - a % 16) % 16 + m + (16 - m % 16) % 16 + 16][8] -> [16][8])
+               -> [32][8] -> [12][8] -> [a][8] -> [m][8] -> ([m][8], [16][8])
+aeadEncryptWith mac key nonce aad pt = (ct, mac otk (macData aad ct))
+  where
+    otk = take`{32} (C::stream`{64} key 0 nonce)
+    ct = xorImpl key 1 nonce pt

@@ -1,0 +1,173 @@
+/*
+ * Poly1305 as goose-crypto computes it (bignum/chacha20.goose,
+ * poly1305-donna-64): the accumulator h and the clamped key r in three
+ * limbs of 44, 44 and 42 bits, each block's product as three 128-bit dot
+ * products of limbs, carried back into limbs. Each function here is the
+ * C's steps, so that proofs/chacha20_aead.saw only matches them;
+ * proofs/poly1305_fips.saw proves polyImpl equal to ChaCha20Aead.cry's
+ * poly1305 (RFC 8439 §2.5) at the lengths proved.
+ */
+module Poly1305Limbs where
+
+import ChaCha20Aead as A
+import Primitive::Symmetric::Cipher::Stream::chacha20 as C
+
+M44 : [64]
+M44 = zext 0xfffffffffff
+
+M42 : [64]
+M42 = zext 0x3ffffffffff
+
+// cc_ld64: eight bytes, little-endian.
+ld64 : [8][8] -> [64]
+ld64 bs = join (reverse bs)
+
+st64 : [64] -> [8][8]
+st64 x = reverse (split x)
+
+// The 128-bit product of two 64-bit numbers, and cpu::mul_wide: its
+// (high, low) halves. mul128 is named so that proofs can keep it opaque.
+mul128 : [64] -> [64] -> [128]
+mul128 a b = (zext a : [128]) * zext b
+
+mulWide : [64] -> [64] -> ([64], [64])
+mulWide a b = (take p, drop p) where p = mul128 a b
+
+// cpu::add_carry with no carry in: the sum and the carry out.
+addCarry : [64] -> [64] -> ([64], [64])
+addCarry a b = (drop s, zext (take`{1} s)) where s = (zext a : [65]) + zext b
+
+// poly_add128: two 128-bit (high, low) numbers added, mod 2^128.
+add128 : [64] -> [64] -> [64] -> [64] -> ([64], [64])
+add128 ah al bh bl = (ah + bh + c, l) where (l, c) = addCarry al bl
+
+// poly_dot3: a0 b0 + a1 b1 + a2 b2, as 128 bits.
+dot3 : [64] -> [64] -> [64] -> [64] -> [64] -> [64] -> ([64], [64])
+dot3 a0 b0 a1 b1 a2 b2 = add128 h01 l01 h2 l2
+  where
+    (h0, l0) = mulWide a0 b0
+    (h1, l1) = mulWide a1 b1
+    (h2, l2) = mulWide a2 b2
+    (h01, l01) = add128 h0 l0 h1 l1
+
+// poly1305_init: r clamped as it is split into limbs, and s.
+initR : [32][8] -> [3][64]
+initR key = [ t0 && zext 0xffc0fffffff, ((t0 >> 44) || (t1 << 20)) && zext 0xfffffc0ffff, (t1 >> 24) && zext 0x00ffffffc0f ]
+  where
+    t0 = ld64 (key @@ [0 .. 7])
+    t1 = ld64 (key @@ [8 .. 15])
+
+initS : [32][8] -> [2][64]
+initS key = [ ld64 (key @@ [16 .. 23]), ld64 (key @@ [24 .. 31]) ]
+
+// One block of poly1305_blocks: h = (h + block + hibit 2^128) r, the
+// product's limbs carried back. In three stages, for the proofs: the
+// block added into h, the three dot products, the carries.
+polyBlock : [3][64] -> [3][64] -> [16][8] -> [64] -> [3][64]
+polyBlock r h blk hibit = carryOut (products r (inLimbs h blk hibit))
+
+inLimbs : [3][64] -> [16][8] -> [64] -> [3][64]
+inLimbs h blk hibit =
+    [ h @ 0 + (t0 && M44), h @ 1 + (((t0 >> 44) || (t1 << 20)) && M44), h @ 2 + (((t1 >> 24) && M42) || hibit) ]
+  where
+    t0 = ld64 (take`{8} blk)
+    t1 = ld64 (drop`{8} blk)
+
+// d0 = a0 r0 + a1 (20 r2) + a2 (20 r1), d1 = a0 r1 + a1 r0 + a2 (20 r2),
+// d2 = a0 r2 + a1 r1 + a2 r0, each (high, low).
+products : [3][64] -> [3][64] -> [3]([64], [64])
+products [r0, r1, r2] [h0, h1, h2] = [ dot3 h0 r0 h1 s2 h2 s1, dot3 h0 r1 h1 r0 h2 s2, dot3 h0 r2 h1 r1 h2 r0 ]
+  where
+    s1 = r1 * 20
+    s2 = r2 * 20
+
+// The carries: the limbs, and c2, the part past 2^130 folded back as 5 c2.
+carryOut : [3]([64], [64]) -> [3][64]
+carryOut d = (carryAll d).0
+
+carryC2 : [3]([64], [64]) -> [64]
+carryC2 d = (carryAll d).1
+
+carryAll : [3]([64], [64]) -> ([3][64], [64])
+carryAll [(d0h, d0l), (d1h0, d1l0), (d2h0, d2l0)] = ([h0'', h1'', h2'], c2)
+  where
+    c0 = (d0l >> 44) || (d0h << 20)
+    h0' = d0l && M44
+    (d1h, d1l) = add128 d1h0 d1l0 0 c0
+    c1 = (d1l >> 44) || (d1h << 20)
+    h1' = d1l && M44
+    (d2h, d2l) = add128 d2h0 d2l0 0 c1
+    c2 = (d2l >> 42) || (d2h << 22)
+    h2' = d2l && M42
+    h0x = h0' + c2 * 5
+    c3 = h0x >> 44
+    h0'' = h0x && M44
+    h1'' = h1' + c3
+
+// poly1305_blocks over n whole blocks.
+polyBlocksImpl : {n} (fin n) => [3][64] -> [3][64] -> [n][16][8] -> [64] -> [3][64]
+polyBlocksImpl r h blks hibit = foldl (\acc b -> polyBlock r acc b hibit) h blks
+
+// poly1305_final's reduction and the addition of s, mod 2^128.
+polyFinal : [3][64] -> [2][64] -> [16][8]
+polyFinal [ha, hb, hc] [t0, t1] = st64 (o0 || (o1 << 44)) # st64 ((o1 >> 20) || (o2 << 24))
+  where
+    c1 = hb >> 44
+    h1a = hb && M44
+    h2a = hc + c1
+    c2 = h2a >> 42
+    h2b = h2a && M42
+    h0a = ha + c2 * 5
+    c3 = h0a >> 44
+    h0b = h0a && M44
+    h1b = h1a + c3
+    c4 = h1b >> 44
+    h1c = h1b && M44
+    h2c = h2b + c4
+    c5 = h2c >> 42
+    h2d = h2c && M42
+    h0c = h0b + c5 * 5
+    c6 = h0c >> 44
+    h0d = h0c && M44
+    h1d = h1c + c6
+    g0a = h0d + 5
+    cg0 = g0a >> 44
+    g0 = g0a && M44
+    g1a = h1d + cg0
+    cg1 = g1a >> 44
+    g1 = g1a && M44
+    g2 = h2d + cg1 - (1 << 42)
+    keep = (g2 >> 63) - 1
+    f0 = (h0d && ~keep) || (g0 && keep)
+    f1 = (h1d && ~keep) || (g1 && keep)
+    f2 = (h2d && ~keep) || (g2 && M42 && keep)
+    o0a = f0 + (t0 && M44)
+    co0 = o0a >> 44
+    o0 = o0a && M44
+    o1a = f1 + ((((t0 >> 44) || (t1 << 20)) && M44) + co0)
+    co1 = o1a >> 44
+    o1 = o1a && M44
+    o2 = (f2 + (((t1 >> 24) && M42) + co1)) && M42
+
+// The one-shot MAC: whole blocks with 2^128, then the rest with a 1 byte
+// after it and no 2^128.
+polyImpl : {m} (fin m) => [32][8] -> [m][8] -> [16][8]
+polyImpl key msg = polyFinal hLast (initS key)
+  where
+    r = initR key
+    hWhole = polyBlocksImpl r zero (split (take`{16 * (m / 16)} msg) : [m / 16][16][8]) (1 << 40)
+    rest = drop`{16 * (m / 16)} msg
+    hLast = if `(m % 16) == (0 : Integer) then hWhole
+            else polyBlock r hWhole (take`{16} (rest # [0x01] # (zero : [16][8]))) 0
+
+// ChaCha20-Poly1305 encryption and decryption as goose-crypto computes them
+// (chacha20_poly1305_encrypt, _decrypt): the ciphertext and the tag; the
+// plaintext when the tag matches, zeros when it does not.
+aeadEncryptImpl : {a, m} (fin a, fin m, 64 >= width a, 64 >= width m) => [32][8] -> [12][8] -> [a][8] -> [m][8] -> ([m][8], [16][8])
+aeadEncryptImpl key nonce aad pt = A::aeadEncryptWith polyImpl key nonce aad pt
+
+aeadDecryptImpl : {a, m} (fin a, fin m, 64 >= width a, 64 >= width m) => [32][8] -> [12][8] -> [a][8] -> [m][8] -> [16][8] -> ([m][8], Bit)
+aeadDecryptImpl key nonce aad ct tag = if ok then (A::xorImpl key 1 nonce ct, True) else (zero, False)
+  where
+    otk = take`{32} (C::stream`{64} key 0 nonce)
+    ok = tag == polyImpl otk (A::macData aad ct)
