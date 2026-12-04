@@ -1,0 +1,145 @@
+// ML-KEM's hashes in C (FIPS 203 §4.1): goose-crypto's sha3(bits, data)
+// and shake(256, data, 32), at the lengths ML-KEM-512, -768 and -1024 hash,
+// compute KeccakF.cry's lane sponge (sha3_512L, sha3_256L, shake256L),
+// which proofs/sha3.saw proves equal to cryptol-specs' SHA3-512, SHA3-256
+// and SHAKE256 at the same lengths:
+//
+//   G = SHA3-512 of 33 bytes (d || k) and of 64 (m || H(ek), m' || h);
+//   H = SHA3-256 of an encapsulation key, 800, 1184 and 1568 bytes;
+//   J = SHAKE256 to 32 bytes of z || c, 800, 1120 and 1600 bytes.
+//
+// sha3_init, sha3_update, keccak_pad, shake_read and sha3_final are
+// executed; Keccak-f and keccak_xor_f absorbing a block are overrides
+// proved here, on the same bitcode as proofs/mlkem_kpke.saw (build/kem0.bc).
+//
+// Build: GOOSE_FLAGS="--no-inline-fns -O0" scripts/bitcode.sh kem0
+
+enable_experimental;
+import "../specs/KeccakF.cry";
+import "../specs/MLKEMNTT.cry";
+
+m <- llvm_load_module "../build/kem0.bc";
+let i8 = llvm_int 8;
+let i64 = llvm_int 64;
+let step name thing = do { print (str_concat "-- " name); time thing; };
+let array_in name n ty = do {
+    x <- llvm_fresh_var name (llvm_array n ty);
+    p <- llvm_alloc_readonly_aligned 1 (llvm_array n ty);
+    llvm_points_to p (llvm_term x);
+    return (x, p);
+};
+
+// The tables in the globals: every spec that has them keeps all three, so
+// that these overrides can stand in proofs that use the NTT's.
+let rc_ptr = llvm_elem (llvm_elem (llvm_global "gs_globals_main") 10) 0;
+let zetas_ptr = llvm_elem (llvm_elem (llvm_global "gs_globals_main") 15) 0;
+let gammas_ptr = llvm_elem (llvm_elem (llvm_global "gs_globals_main") 16) 0;
+let tables_pre = do {
+    llvm_alloc_global "gs_globals_main";
+    llvm_points_to rc_ptr (llvm_term {{ KECCAK_RC }});
+    llvm_points_to zetas_ptr (llvm_term {{ ZETAS }});
+    llvm_points_to gammas_ptr (llvm_term {{ GAMMAS }});
+};
+let tables_post = do {
+    llvm_points_to rc_ptr (llvm_term {{ KECCAK_RC }});
+    llvm_points_to zetas_ptr (llvm_term {{ ZETAS }});
+    llvm_points_to gammas_ptr (llvm_term {{ GAMMAS }});
+};
+
+/* -- Keccak-f, and absorbing a block --------------------------------------- */
+
+let lane_ix = eval_list {{ [0 .. 24] : [25][8] }};
+let lanes_of = {{ \(x0 : [64]) (x1 : [64]) (x2 : [64]) (x3 : [64]) (x4 : [64]) (x5 : [64]) (x6 : [64]) (x7 : [64]) (x8 : [64]) (x9 : [64]) (x10 : [64]) (x11 : [64]) (x12 : [64]) (x13 : [64]) (x14 : [64]) (x15 : [64]) (x16 : [64]) (x17 : [64]) (x18 : [64]) (x19 : [64]) (x20 : [64]) (x21 : [64]) (x22 : [64]) (x23 : [64]) (x24 : [64]) -> [x0, x1, x2, x3, x4, x5, x6, x7, x8, x9, x10, x11, x12, x13, x14, x15, x16, x17, x18, x19, x20, x21, x22, x23, x24] }};
+let round_spec = do {
+    ps <- for lane_ix (\_ -> llvm_alloc_aligned 1 i64);
+    xs <- for lane_ix (\_ -> llvm_fresh_var "lane" i64);
+    for lane_ix (\k -> llvm_points_to (nth ps (eval_int k)) (llvm_term (nth xs (eval_int k))));
+    let l = term_apply lanes_of xs;
+    rc <- llvm_fresh_var "rc" i64;
+    llvm_execute_func (concat ps [llvm_term rc]);
+    for lane_ix (\k -> llvm_points_to (nth ps (eval_int k)) (llvm_term {{ roundImpl l rc @ k }}));
+    return ();
+};
+let lanes_in name = do {
+    a <- llvm_alloc_aligned 1 (llvm_alias "struct.a25_u64");
+    l <- llvm_fresh_var name (llvm_array 25 i64);
+    llvm_points_to a (llvm_struct_value [llvm_term l]);
+    return (a, l);
+};
+let xor_f0_spec = do {
+    tables_pre;
+    (a, l) <- lanes_in "l";
+    nothing <- llvm_fresh_pointer i8;
+    llvm_execute_func [a, nothing, llvm_term {{ 0 : [64] }}, llvm_term {{ 0 : [64] }}, llvm_term {{ 0 : [64] }}];
+    llvm_points_to a (llvm_struct_value [llvm_term {{ keccakImpl l }}]);
+    tables_post;
+};
+let keccak_f_spec = do {
+    tables_pre;
+    (a, l) <- lanes_in "l";
+    llvm_execute_func [a];
+    llvm_points_to a (llvm_struct_value [llvm_term {{ keccakImpl l }}]);
+    tables_post;
+};
+// keccak_xor_f(a, data, at, 17): the 136-byte block of data at `at` xored
+// into the first 17 lanes, then Keccak-f. One spec per (length, offset)
+// that the hashes below absorb.
+let xor_fa_spec n at = do {
+    tables_pre;
+    (a, l) <- lanes_in "l";
+    (x, px) <- array_in "x" n i8;
+    llvm_execute_func [a, px, llvm_term {{ `n : [64] }}, llvm_term {{ `at : [64] }}, llvm_term {{ 17 : [64] }}];
+    llvm_points_to a (llvm_struct_value [llvm_term {{ keccakImpl (l ^ (loadLanes`{17} (take`{136} (drop`{at} x)) # (zero : [8][64]))) }}]);
+    tables_post;
+};
+
+round_ov <- llvm_verify m "bignum_keccak_round_g6" [] true round_spec (w4_unint_z3 []);
+xf0_ov <- llvm_verify m "bignum_keccak_xor_f_g6_11" [round_ov] true xor_f0_spec (w4_unint_z3 ["roundImpl"]);
+kf_ov <- llvm_verify m "bignum_keccak_f_g6" [xf0_ov] true keccak_f_spec (w4_unint_z3 ["keccakImpl"]);
+// Whole blocks of 136 bytes in n bytes: at 0, 136, ..., while 136 more fit.
+let offsets n = eval_list {{ [ 136 * i | i <- [0 .. n / 136 - 1] ] : [n / 136][16] }};
+xfa_ovs <- step "keccak_xor_f, a block" (for [800, 1120, 1184, 1568, 1600] (\n ->
+    for (offsets n) (\at -> llvm_verify m "bignum_keccak_xor_f_g6_11" [round_ov] true (xor_fa_spec n (eval_int at)) (w4_unint_z3 ["roundImpl"]))));
+
+/* -- sha3 and shake -------------------------------------------------------- */
+
+// The hashes return through the caller's stack: a buffer at the
+// destination's top, which moves past what is written.
+let dest n = do {
+    dst <- llvm_alloc (llvm_alias "struct.gs_stack");
+    buf <- llvm_alloc (llvm_array n i8);
+    llvm_points_to (llvm_field dst "top") (llvm_elem buf 0);
+    rl <- llvm_alloc_aligned 1 i64;
+    return (dst, buf, rl);
+};
+let dest_post dst buf rl n t = do {
+    llvm_points_to_at_type (llvm_elem buf 0) (llvm_array n i8) (llvm_term t);
+    llvm_points_to (llvm_field dst "top") (llvm_elem buf n);
+    llvm_points_to rl (llvm_term {{ `n : [64] }});
+};
+let sha3_spec bits n out f = do {
+    tables_pre;
+    (x, px) <- array_in "x" n i8;
+    (d0, b0, r0) <- dest out;
+    llvm_execute_func [llvm_term {{ `bits : [64] }}, px, llvm_term {{ `n : [64] }}, d0, r0, llvm_term {{ 0 : [64] }}];
+    dest_post d0 b0 r0 out {{ f x }};
+    tables_post;
+};
+let shake_spec n = do {
+    tables_pre;
+    (x, px) <- array_in "x" n i8;
+    (d0, b0, r0) <- dest 32;
+    llvm_execute_func [llvm_term {{ 256 : [64] }}, px, llvm_term {{ `n : [64] }}, llvm_term {{ 32 : [64] }}, d0, r0, llvm_term {{ 0 : [64] }}];
+    dest_post d0 b0 r0 32 {{ shake256L`{32, n} x }};
+    tables_post;
+};
+
+let ovs = concat [kf_ov, xf0_ov] (concat (concat (concat (nth xfa_ovs 0) (nth xfa_ovs 1)) (nth xfa_ovs 2)) (concat (nth xfa_ovs 3) (nth xfa_ovs 4)));
+let hash_tac = w4_unint_yices ["keccakImpl"];
+g33_ov <- step "G, 33 bytes" (llvm_verify m "bignum_sha3_g6_6" ovs true (sha3_spec 512 33 64 {{ sha3_512L`{33} }}) hash_tac);
+g64_ov <- step "G, 64 bytes" (llvm_verify m "bignum_sha3_g6_6" ovs true (sha3_spec 512 64 64 {{ sha3_512L`{64} }}) hash_tac);
+h_ovs <- for [800, 1184, 1568] (\n ->
+    step (str_concat "H, bytes: " (show n)) (llvm_verify m "bignum_sha3_g6_6" ovs true (sha3_spec 256 n 32 {{ sha3_256L`{n} }}) hash_tac));
+j_ovs <- for [800, 1120, 1600] (\n ->
+    step (str_concat "J, bytes: " (show n)) (llvm_verify m "bignum_shake_g6" ovs true (shake_spec n) hash_tac));
+print "Proved: sha3 and shake compute the lane sponge at ML-KEM's lengths";
