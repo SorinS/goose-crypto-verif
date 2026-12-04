@@ -107,3 +107,16 @@ Decaps_internal dk c = if c != c' then Kbar else K'
     (K', r') = G (m' # h)
     Kbar = J (z # c)
     c' = EncryptPKE`{k, eta1, du, dv} ekPKE m' r'
+
+/* -- The input checks (§7.2, §7.3) -------------------------------------------- */
+
+// Encapsulation key check: the modulus check, ByteEncode_12 of
+// ByteDecode_12 of each polynomial is the polynomial (cryptol-specs'
+// encapsulationKeyCheck).
+encapsulationKeyCheck : {k} (fin k, k >= 1) => [384 * k + 32]Byte -> Bit
+encapsulationKeyCheck ek = join [ P::ByteEncode12 (P::ByteDecode12 b) | b <- split`{k} (take`{384 * k} ek) ] == take`{384 * k} ek
+
+// Decapsulation key check: the hash check, H of dk's ek is dk's copy of it
+// (cryptol-specs' decapsulationKeyCheck). The type checks are the lengths.
+decapsulationKeyCheck : {k} (fin k, k >= 1) => [768 * k + 96]Byte -> Bit
+decapsulationKeyCheck dk = H (take`{384 * k + 32} (drop`{384 * k} dk)) == take`{32} (drop`{768 * k + 32} dk)

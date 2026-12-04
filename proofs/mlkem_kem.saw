@@ -5,7 +5,7 @@
 // whose coefficients are below q (mlkem_ek_ok, FIPS 203 §7.2's modulus
 // check), a decapsulation key whose copy of H(ek) is H of its ek (§7.3's
 // hash check). For inputs they refuse they return false, with nothing
-// written.
+// written: proved here too (the refusal specs).
 //
 // The functions under them are overrides:
 //
@@ -306,6 +306,47 @@ let decaps_spec k eta1 du dv = do {
     tables_post;
 };
 
+// The inputs they refuse (FIPS 203 §7.2's modulus check, §7.3's hash
+// check failing): false, and the caller's buffers as they were.
+let array_mut name n ty = do {
+    x <- llvm_fresh_var name (llvm_array n ty);
+    p <- llvm_alloc_aligned 1 (llvm_array n ty);
+    llvm_points_to p (llvm_term x);
+    return (x, p);
+};
+let encaps_refuse_spec k du dv = do {
+    tables_pre;
+    (stks, bufs) <- stacks_at 0 10 16384;
+    (ek, pek) <- array_in "ek" (eval_int {{ 384 * `k + 32 : [64] }}) i8;
+    (mm, pm) <- array_in "m" 32 i8;
+    llvm_precond {{ ~ (ekOK`{k} ek) }};
+    let nc = eval_int {{ 32 * (`du * `k + `dv) : [64] }};
+    (key0, pkey) <- array_mut "key0" 32 i8;
+    (ct0, pct) <- array_mut "ct0" nc i8;
+    llvm_execute_func [llvm_term {{ `k : [64] }}, pek, llvm_term {{ 384 * `k + 32 : [64] }}, pm, llvm_term {{ 32 : [64] }},
+                       pkey, llvm_term {{ 32 : [64] }}, pct, llvm_term {{ `nc : [64] }}, llvm_term {{ 0 : [64] }}];
+    llvm_points_to pkey (llvm_term key0);
+    llvm_points_to pct (llvm_term ct0);
+    llvm_return (llvm_term {{ 0 : [8] }});
+    stacks_at_post 0 10 stks bufs;
+    tables_post;
+};
+let decaps_refuse_spec k du dv = do {
+    tables_pre;
+    (stks, bufs) <- stacks_at 0 10 16384;
+    (dk, pdk) <- array_in "dk" (eval_int {{ 768 * `k + 96 : [64] }}) i8;
+    let nc = eval_int {{ 32 * (`du * `k + `dv) : [64] }};
+    (c, pc) <- array_in "c" nc i8;
+    llvm_precond {{ ~ (dkOK`{k} dk) }};
+    (key0, pkey) <- array_mut "key0" 32 i8;
+    llvm_execute_func [llvm_term {{ `k : [64] }}, pdk, llvm_term {{ 768 * `k + 96 : [64] }}, pc, llvm_term {{ `nc : [64] }},
+                       pkey, llvm_term {{ 32 : [64] }}, llvm_term {{ 0 : [64] }}];
+    llvm_points_to pkey (llvm_term key0);
+    llvm_return (llvm_term {{ 0 : [8] }});
+    stacks_at_post 0 10 stks bufs;
+    tables_post;
+};
+
 let kem_un = ["kpkeKeyGenWithBV", "kpkeEncryptBV", "kpkeDecryptBV", "matrixBV", "sha3_512L", "sha3_256L", "shake256L", "P::decodeBV"];
 let kem k eta1 du dv = do {
     print (str_concat "== k = " (show k));
@@ -319,9 +360,11 @@ let kem k eta1 du dv = do {
     step "keys_from_seed" (llvm_verify m "bignum_mlkem_keys_from_seed_into_g6" ovs true (keys_spec k eta1) (w4_unint_z3 kem_un));
     step "encaps_with" (llvm_verify m "bignum_mlkem_encaps_with_into_g6" ovs true (encaps_spec k eta1 du dv) (w4_unint_z3 kem_un));
     step "decaps_dk" (llvm_verify m "bignum_mlkem_decaps_dk_into_g6" ovs true (decaps_spec k eta1 du dv) (w4_unint_z3 kem_un));
+    step "encaps_with, refused" (llvm_verify m "bignum_mlkem_encaps_with_into_g6" ovs true (encaps_refuse_spec k du dv) (w4_unint_z3 kem_un));
+    step "decaps_dk, refused" (llvm_verify m "bignum_mlkem_decaps_dk_into_g6" ovs true (decaps_refuse_spec k du dv) (w4_unint_z3 kem_un));
     return ();
 };
 kem 2 3 10 4;
 kem 3 2 10 4;
 kem 4 2 11 5;
-print "Proved: keys_from_seed, encaps_with and decaps_dk compute MLKEMKEM.cry's forms, k = 2, 3, 4";
+print "Proved: keys_from_seed, encaps_with and decaps_dk compute MLKEMKEM.cry's forms, and refuse what they refuse, k = 2, 3, 4";

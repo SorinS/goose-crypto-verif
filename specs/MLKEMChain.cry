@@ -326,3 +326,21 @@ compAdd3 x z b = (inr x 3329 /\ inr z 3329 /\ inr b 3329) ==>
 // that its congruence is one of integers (no solver finishes it on Z q).
 cmpI : {d} (d < width q) => Integer -> [d]
 cmpI n = fromInteger (P::roundNearest (((2 ^^ `d) /. `q) * fromInteger n))
+
+/* -- The encapsulation key's modulus check -------------------------------------- */
+
+// A 12-bit value reduced mod q (it is below 2q).
+mod12 : [12] -> [12]
+mod12 x = if x < `q then x else x - `q
+
+// ByteDecode_12 then toBitVec reduces mod q.
+modqOK : [12] -> Bit
+modqOK x = P::toBitVec12 (fromInteger (toInteger x)) == mod12 x
+
+modqAll : Bit
+modqAll = all modqOK ([0 .. 4095] : [4096][12])
+
+// A polynomial's encoding survives the round trip through Z q exactly when
+// its coefficients are below q.
+ekPolyBV : [384][8] -> Bit
+ekPolyBV b = (P::encodeBV`{12} [ mod12 x | x <- P::decodeBV`{12} b ] == b) == all (\x -> x < `q) (P::decodeBV`{12} b)

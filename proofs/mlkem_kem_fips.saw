@@ -2,7 +2,9 @@
 // computes, at the Cryptol level: specs/MLKEMKEM.cry's keysFromSeedBV,
 // encapsBV and decapsBV, which proofs/mlkem_kem.saw proves the C computes,
 // equal specs/MLKEMFIPS.cry's KeyGen_internal, Encaps_internal and
-// Decaps_internal, for ML-KEM-512, -768 and -1024.
+// Decaps_internal, for ML-KEM-512, -768 and -1024. And the inputs the C
+// accepts (ekOK, dkOK) are those FIPS 203's input checks accept (§7.2's
+// modulus check, §7.3's hash check).
 //
 // G, H and J are KeccakF.cry's lane sponges, at each length ML-KEM hashes,
 // through proofs/sha3.saw's lemmas; with those and the K-PKE theorems of
@@ -14,6 +16,9 @@
 
 enable_experimental;
 import "../specs/KeccakF.cry";
+import "../specs/MLKEMNTT.cry";
+import "../specs/MLKEMPoly.cry" as P;
+import "../specs/MLKEMChain.cry";
 import "../specs/SHA3KEM.cry";
 import "../specs/MLKEMKPKE.cry";
 import "../specs/MLKEMFIPS.cry";
@@ -86,6 +91,51 @@ let j_rule n = do {
 g33 <- g_rule 33;
 g64 <- g_rule 64;
 
+/* -- the input checks (§7.2, §7.3) --------------------------------------------- */
+
+// FIPS 203's modulus check of a polynomial is goose-crypto's coefficients-
+// below-q test: ByteDecode_12 reduces mod q, so the round trip keeps the
+// polynomial exactly when every coefficient is below q.
+let coefs = eval_list {{ [0 .. 255] : [256][16] }};
+dec12 <- step "decode12 is ByteDecode12" z3 {{ \b -> P::decode12IsByteDecode12 b }};
+rule12 <- step "ByteDecode12 rule" (do { b <- goal_intro "b"; goal_insert_and_specialize dec12 [b]; w4_unint_yices ["P::decodeBV", "P::ByteDecode12"]; })
+  {{ \b -> P::ByteDecode12 b == [ fromInteger (toInteger x) | x <- P::decodeBV`{12} b ] }};
+modq_tab <- step "mod q, table" z3 {{ modqAll }};
+modq <- step "mod q" (do { goal_insert modq_tab; w4_unint_bitwuzla ["modqOK"]; }) {{ \x -> modqOK x }};
+bits <- step "encodeBV 12 is its bits" z3 {{ \F -> P::encode12IsBits F }};
+rt1 <- step "decode then encode" z3 {{ \b -> P::encodeBV`{12} (P::decodeBV`{12} b) == b }};
+rt2 <- step "encode then decode" z3 {{ \xs -> P::decodeBV`{12} (P::encodeBV`{12} xs) == xs }};
+m12 <- step "mod12 fixes exactly the values below q" z3 {{ \x -> (mod12 x == x) == (x < `q) }};
+polybv <- step "the round trip, bit-vectors" (do {
+    b <- goal_intro "b";
+    let xs = {{ P::decodeBV`{12} b }};
+    let ys = {{ [ mod12 x | x <- P::decodeBV`{12} b ] }};
+    goal_insert_and_specialize rt1 [b];
+    goal_insert_and_specialize rt2 [ys];
+    for coefs (\i -> goal_insert_and_specialize m12 [{{ (P::decodeBV`{12} b) @ i }}]);
+    unfolding ["ekPolyBV"];
+    w4_unint_z3 ["P::decodeBV", "P::encodeBV", "mod12"];
+  }) {{ \b -> ekPolyBV b }};
+enc12f <- step "ByteEncode_12 factors" (unint_yices []) {{ \F -> P::ByteEncode12 F == P::byteEncode12Bits [ P::toBitVec12 y | y <- F ] }};
+tbv <- step "toBitVec12 after ByteDecode12, a polynomial" (do {
+    xs <- goal_intro "xs";
+    for coefs (\i -> goal_insert_and_specialize modq [{{ xs @ i }}]);
+    unfolding ["modqOK"];
+    w4_unint_z3 ["P::toBitVec12", "mod12"];
+  }) {{ \(xs : [256][12]) -> [ P::toBitVec12 y | y <- [ fromInteger (toInteger x) | x <- xs ] ] == [ mod12 x | x <- xs ] }};
+bits_r <- step "byteEncode12Bits is encodeBV" (do { F <- goal_intro "F"; goal_insert_and_specialize bits [F]; unfolding ["P::encode12IsBits"]; w4_unint_z3 ["P::encodeBV", "P::byteEncode12Bits"]; })
+  {{ \F -> P::byteEncode12Bits F == P::encodeBV`{12} F }};
+ekpoly <- step "the modulus check, a polynomial" (do {
+    simplify (addsimps [rule12] empty_ss);
+    simplify (addsimps [enc12f] empty_ss);
+    simplify (addsimps [tbv] empty_ss);
+    simplify (addsimps [bits_r] empty_ss);
+    b <- goal_intro "b";
+    goal_insert_and_specialize polybv [b];
+    unfolding ["ekPolyBV"];
+    w4_unint_z3 ["P::decodeBV", "P::encodeBV", "mod12"];
+  }) {{ \b -> (P::ByteEncode12 (P::ByteDecode12 b) == b) == all (\x -> x < `q) (P::decodeBV`{12} b) }};
+
 /* -- the KEM, for one parameter set ------------------------------------------------ */
 
 let kem k eta1 du dv = do {
@@ -133,9 +183,24 @@ let kem k eta1 du dv = do {
         simplify (cryptol_ss ());
         w4_unint_yices (concat ["G", "J"] un);
       }) {{ \dk c -> Decaps_internal`{k, eta1, du, dv} dk c == decapsBV`{k, eta1, du, dv} dk c }};
+    let sp = eval_list {{ [0 .. k - 1] : [k][8] }};
+    step "the encapsulation key check" (do {
+        ek <- goal_intro "ek";
+        for sp (\i -> goal_insert_and_specialize ekpoly [{{ split`{k} (take`{384 * k} ek) @ i }}]);
+        unfolding ["ekOK", "encapsulationKeyCheck"];
+        simplify (cryptol_ss ());
+        w4_unint_z3 ["P::ByteEncode12", "P::ByteDecode12", "P::decodeBV"];
+      }) {{ \ek -> ekOK`{k} ek == encapsulationKeyCheck`{k} ek }};
+    step "the decapsulation key check" (do {
+        dk <- goal_intro "dk";
+        goal_insert_and_specialize h [{{ take`{384 * k + 32} (drop`{384 * k} dk) }}];
+        unfolding ["dkOK", "decapsulationKeyCheck"];
+        simplify (cryptol_ss ());
+        w4_unint_yices ["H", "sha3_256L"];
+      }) {{ \dk -> dkOK`{k} dk == decapsulationKeyCheck`{k} dk }};
     return ();
 };
 kem 2 3 10 4;
 kem 3 2 10 4;
 kem 4 2 11 5;
-print "Proved: keysFromSeedBV, encapsBV and decapsBV are FIPS 203's KeyGen_internal, Encaps_internal and Decaps_internal, k = 2, 3, 4";
+print "Proved: keysFromSeedBV, encapsBV and decapsBV are FIPS 203's KeyGen_internal, Encaps_internal and Decaps_internal, and ekOK, dkOK its input checks, k = 2, 3, 4";
