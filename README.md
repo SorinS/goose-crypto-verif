@@ -87,6 +87,7 @@ an override:
 | ML-KEM | `mlkem_canon`, `_compress`, `_decompress` (d = 4, 5, 10, 11), `_pack`, `_unpack` (and d = 12), `mlkem_encode12`, `_decode12`, `_compress_poly`, `_decompress_poly` | `MLKEMPoly.cry`'s bit-vector forms, each proved equal to its FIPS 203 function | 4 min |
 | ML-KEM NTT | `mlkem_ntt`, `mlkem_ntt_inv`, the layer functions they call, `mlkem_fqmul`, `mlkem_mont`, `mlkem_barrett` | `MLKEMNTT.cry`'s i16 forms, proved to be FIPS 203's NTT (`NTT`) and R times its NTT^-1 (`NTTInv`) for coefficients in (−q, q), through a residue form and Z q, layer by layer (`proofs/mlkem_ntt.saw`) | 51 min |
 | ML-KEM base multiplication | `mlkem_basemul_acc` (k = 2, 3, 4), with `mlkem_fqmul`, `mlkem_mont`, `mlkem_barrett` | `MLKEMBaseMul.cry`'s i16 form, proved to be R^-1 times FIPS 203's sum of k `MultiplyNTTs` products, for a's coefficients in [0, 2^12) and b's below q/2, through residues and Z q, a coefficient pair at a time (`proofs/mlkem_basemul.saw`) | 11 min |
+| ML-KEM K-PKE | `kpke_keygen_with`, `kpke_encrypt` (both of goose's copies), `kpke_decrypt`, for k = 2, 3, 4, with `mlkem_noise`, `mlkem_matrix`, `mlkem_cbd`, `mlkem_encode12`, `mlkem_compress_poly`, the NTT, base multiplication and Keccak-f as overrides proved in the same file | `MLKEMKPKE.cry`'s forms: the C's steps in order, over the forms the rows above take to FIPS 203 (`proofs/mlkem_kpke.saw`; bitcode from `harness/kem0.goose` at goose's -O0) | 4 h 20 min |
 
 Each proof also shows that the function cannot reach the runtime's
 failures (bounds, asserts) on the inputs it covers.
@@ -127,6 +128,14 @@ What is checked rather than proved:
   and b's below q/2 in absolute value, as goose-crypto's ML-KEM calls it
   (sampled or decoded polynomials times NTT outputs); that its callers do
   is not proved. It covers k = 2, 3 and 4, ML-KEM-512, -768 and -1024.
+- The K-PKE proof assumes `mlkem_sample_ntt` and `mlkem_sample_ntt2`
+  compute SampleNTT (as above, their loop is not traced), so the matrix
+  is FIPS 203's by assumption. Its bitcode is built with goose's own -O0
+  as well (`GOOSE_FLAGS="--no-inline-fns -O0" scripts/bitcode.sh kem0`),
+  so that goose keeps every function a function and each is proved once;
+  the shipped -O2 build inlines them, which this proof trusts goose to do
+  without changing their meaning. That `MLKEMKPKE.cry`'s forms are FIPS
+  203's K-PKE (composing the rows above) is not yet mechanized.
 
 Where goose-crypto differs from FIPS 203 on purpose, the proofs say so:
 `mlkem_decode12` returns the 12-bit values unreduced (FIPS 203's

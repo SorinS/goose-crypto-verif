@@ -1,0 +1,105 @@
+/*
+ * K-PKE (FIPS 203 §5) as goose-crypto computes it, in the bit-vector forms
+ * the component proofs give its pieces: nttBV and invBV (MLKEMNTT.cry),
+ * basemulBV (MLKEMBaseMul.cry), encodeBV, decodeBV, compressBV and
+ * decompressBV (MLKEMPoly.cry), barrettBV. Each function here is the C's
+ * steps in order, so that its proof only matches the pieces' overrides.
+ */
+module MLKEMKPKE where
+
+import MLKEMNTT (nttBV, invBV, barrettBV, fqmulBV)
+import MLKEMBaseMul (basemulBV)
+import MLKEMPoly as P
+import KeccakF (keccakImpl)
+import MLKEMSample (cbdEta2, cbdEta3, prfInit, SampleNTT)
+
+/* -- K-PKE.Decrypt (Algorithm 15) ------------------------------------------ */
+
+// kpke_decrypt(dk, c, k): u from c's first k du-bit polynomials,
+// decompressed and in NTT form; s from dk, 12 bits a coefficient, as they
+// are; w = NTT^-1(s . u) (times R R^-1); v from c's last dv-bit
+// polynomial; the message's bit x is Compress_1(v[x] - w[x]).
+kpkeDecryptBV : {k, du, dv} (fin k, k >= 1, 1 <= du, du < 12, 1 <= dv, dv < 12)
+             => [384 * k][8] -> [32 * (du * k + dv)][8] -> [32][8]
+kpkeDecryptBV dk c = P::encodeBV`{1} bits
+  where
+    u = [ nttBV (map P::decompressBV`{du} (P::decodeBV`{du} ci)) | ci <- split`{k} (take`{32 * du * k} c) ]
+    s = [ map zext (P::decodeBV`{12} di) | di <- split`{k} dk ] : [k][256][16]
+    w = invBV (basemulBV s u)
+    v = map P::decompressBV`{dv} (P::decodeBV`{dv} (drop`{32 * du * k} c))
+    bits = [ P::compressBV`{1} (P::canon (barrettBV (vx - wx))) | vx <- v | wx <- w ]
+
+/* -- The samplers --------------------------------------------------------- */
+
+// mlkem_cbd(f, s, b, eta): proofs/mlkem_cbd.saw proves the C computes this
+// and that it is SamplePolyCBD_eta(PRF_eta(s, b)).
+cbdPoly : {eta} (2 <= eta, eta <= 3) => [32][8] -> [8] -> [256][16]
+cbdPoly s b = if `eta == (2 : Integer) then cbdEta2 (take`{16} l1)
+              else cbdEta3 (take`{17} l1 # take`{7} (keccakImpl l1))
+  where l1 = keccakImpl (prfInit s b)
+
+// mlkem_noise(out, seed, count, first, eta1): polynomial i from nonce i,
+// with eta1 for the first `first` and 2 after.
+noiseBV : {count, first, eta1} (fin count, count >= 1, fin first, 256 >= first, 2 <= eta1, eta1 <= 3, 256 >= count) => [32][8] -> [count][256][16]
+noiseBV seed = [ if i < `first then cbdPoly`{eta1} seed (drop i) else cbdPoly`{2} seed (drop i)
+               | i <- [0 .. count - 1] : [count][16] ]
+
+// mlkem_sample_ntt(f, rho, x, y): ASSUMED (the loop is not traced, see
+// proofs/mlkem_rej.saw) to be FIPS 203's SampleNTT(rho || x || y), each
+// coefficient in [0, q) as an i16.
+sampleBV : [32][8] -> [8] -> [8] -> [256][16]
+sampleBV rho x y = [ fromInteger (fromZ c) | c <- SampleNTT (rho # [x, y]) ]
+
+// mlkem_matrix(a, rho, k, transpose): entry (i, j), row by row, is
+// SampleNTT(rho || j || i), or of rho || i || j for the transpose.
+matrixBV : {k} (fin k, k >= 1, 255 >= k) => Bit -> [32][8] -> [k * k][256][16]
+matrixBV transpose rho = [ if transpose then sampleBV rho i j else sampleBV rho j i
+                         | i <- [0 .. k - 1] : [k][8], j <- [0 .. k - 1] : [k][8] ]
+
+/* -- K-PKE.KeyGen (Algorithm 13), from the matrix on --------------------- */
+
+// The 12-bit encoding mlkem_encode12 writes: each coefficient's residue.
+encode12BV : [256][16] -> [384][8]
+encode12BV f = P::encodeBV`{12} [ drop (P::canon x) | x <- f ]
+
+// kpke_keygen_with(a, rho, sigma, k): s and e from nonces 0 .. 2k-1, in
+// NTT form; row i of t is barrett(fqmul(A_i . s, R^2) + e_i), R^2 = 1353
+// taking out the R^-1 the products carry; ek is t's encoding and rho, dk
+// s's encoding.
+kpkeKeyGenWithBV : {k, eta1} (fin k, k >= 1, 128 >= k, 2 <= eta1, eta1 <= 3)
+                => [k * k][256][16] -> [32][8] -> [32][8] -> ([384 * k + 32][8], [384 * k][8])
+kpkeKeyGenWithBV a rho sigma = (join [ encode12BV t | t <- ts ] # rho, join [ encode12BV si | si <- s ])
+  where
+    se = map nttBV (noiseBV`{2 * k, 2 * k, eta1} sigma)
+    s = take`{k} se
+    e = drop`{k} se
+    rows = split`{k} a : [k][k][256][16]
+    ts = [ [ barrettBV (fqmulBV x 1353 + y) | x <- basemulBV row s | y <- ei ] | row <- rows | ei <- e ]
+
+/* -- K-PKE.Encrypt (Algorithm 14) ------------------------------------------ */
+
+// kpke_encrypt(ek, m, r, k): the transposed matrix from ek's rho; y (eta1),
+// e1 and e2 (eta 2) from nonces 0 .. 2k; u_i = barrett(NTT^-1(A^T_i . y) +
+// e1_i), compressed to du bits; v = barrett(NTT^-1(t . y) + e2 +
+// Decompress_1(m)) with t ek's polynomials as they are, compressed to dv.
+kpkeEncryptBV : {k, eta1, du, dv} (fin k, k >= 1, 85 >= k, 2 <= eta1, eta1 <= 3, 1 <= du, du < 12, 1 <= dv, dv < 12)
+             => [384 * k + 32][8] -> [32][8] -> [32][8] -> [32 * (du * k + dv)][8]
+kpkeEncryptBV ek m r = join [ compressPolyBV`{du} ui | ui <- u ] # compressPolyBV`{dv} v
+  where
+    rho = drop`{384 * k} ek : [32][8]
+    a = matrixBV`{k} True rho
+    noise = noiseBV`{2 * k + 1, k, eta1} r
+    y = map nttBV (take`{k} noise)
+    e1 = take`{front = k, back = 1} (drop`{front = k} noise)
+    e2 = noise @ (2 * `k : [16])
+    rows = split`{k} a : [k][k][256][16]
+    u = [ [ barrettBV (x + z) | x <- invBV (basemulBV row y) | z <- e1i ] | row <- rows | e1i <- e1 ]
+    t = [ map zext (P::decodeBV`{12} ti) | ti <- split`{k} (take`{384 * k} ek) ] : [k][256][16]
+    // Decompress_1 of m's bit x, (m[x / 8] >> x % 8) & 1, as a mask on 1665.
+    mbit x = (0 - zext (((m @ (x / 8)) >> (x % 8)) && 1)) && (1665 : [16])
+    v = [ barrettBV (vx + z + mbit x) | vx <- invBV (basemulBV t y) | z <- e2 | x <- [0 .. 255] : [256][16] ]
+
+// mlkem_compress_poly(out, f, d): Compress_d of each residue, then
+// ByteEncode_d.
+compressPolyBV : {d} (1 <= d, d < 12) => [256][16] -> [32 * d][8]
+compressPolyBV f = P::encodeBV`{d} [ P::compressBV`{d} (P::canon x) | x <- f ]
