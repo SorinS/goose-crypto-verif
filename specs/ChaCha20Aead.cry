@@ -43,8 +43,12 @@ polyBlocks msg = [ le b + 2 ^^ (8 * len) | b <- blocks | len <- lens ]
     blocks = split (msg # zero) : [m /^ 16][16][8]
     lens = take`{m /^ 16} [ min 16 (`m - 16 * i) | i <- [0 ...] : [inf]Integer ]
 
+// The low 128 bits of a number, little-endian.
+le128 : Integer -> [16][8]
+le128 x = reverse (split (fromInteger x : [128]))
+
 poly1305 : {m} (fin m) => [32][8] -> [m][8] -> [16][8]
-poly1305 key msg = reverse (split (fromInteger ((acc + le s) % 2 ^^ 128) : [128]))
+poly1305 key msg = le128 ((acc + le s) % 2 ^^ 128)
   where
     r = clamp (take`{16} key)
     s = drop`{16} key

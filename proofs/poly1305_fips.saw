@@ -1,0 +1,397 @@
+// Poly1305 as goose-crypto computes it (specs/Poly1305Limbs.cry's polyImpl,
+// which proofs/chacha20_aead.saw proves the C computes) is RFC 8439's
+// (specs/ChaCha20Aead.cry's poly1305), at the lengths proved in C.
+//
+// The limbs' integer values are what is reasoned about, through `ti`
+// (toInteger, kept opaque). Solvers do not relate 64-bit bit-vectors to
+// integers in general, so:
+//
+//   - each stage of a block is a bit-vector identity at a width nothing
+//     overflows (256 bits; bitwuzla, yices);
+//   - its integer meaning comes from a few shapes SBV's z3 does relate (a
+//     zero-extended sum, a concatenation, a value's range, a bounded shift,
+//     a zero-extended multiple of a constant), each proved, and bounded sums
+//     derived from them;
+//   - the integer meaning of a 64 x 64 product (mulInt) is ADMITTED.
+//
+// The arithmetic mod P (a block's, the end's, a step of the chain from one
+// block to the next) is proved over plain integers and then instantiated,
+// so that the solver given the whole only matches terms; le128 (the RFC's
+// integer-to-bytes conversion) stays opaque for the same reason.
+//
+// See specs/Poly1305Proof.cry for the statements.
+
+enable_experimental;
+import "../specs/Poly1305Limbs.cry";
+import "../specs/Poly1305Proof.cry";
+import "../specs/ChaCha20Aead.cry";
+import "Primitive/Symmetric/Cipher/Stream/chacha20.cry" as C;
+let step name tac goal = do { print (str_concat "-- " name); time (prove_print tac goal); };
+let sbv = unint_z3 [];
+
+/* -- the shapes, proved with ti visible ----------------------------------------------- */
+
+z64 <- step "zext 64 to 256" sbv {{ \(x : [64]) -> zextB`{64, 256} x }};
+z128 <- step "zext 128 to 256" sbv {{ \(x : [128]) -> zextB`{128, 256} x }};
+let range_at n = step (str_concat "range, bits: " (show n)) sbv {{ \(x : [n]) -> rangeB x }};
+r1 <- range_at 1;
+r64 <- range_at 64;
+r128 <- range_at 128;
+r256 <- range_at 256;
+let cat_at a b = step "  concatenation" sbv {{ \(x : [a]) (y : [b]) -> catB x y }};
+c1_128 <- cat_at 1 128;
+c1_256 <- cat_at 1 256;
+az128 <- step "zero-extended sum, 128" sbv {{ \(x : [128]) y -> addZ x y }};
+az256 <- step "zero-extended sum, 256" sbv {{ \(x : [256]) y -> addZ x y }};
+let shl_at k = step (str_concat "shift left, 256 bits by " (show k)) sbv {{ \(x : [256]) -> shlB`{256, k} x }};
+shl44 <- shl_at 44;
+shl88 <- shl_at 88;
+b1_44 <- step "bw1 44" sbv {{ \l c -> bw1`{44} l c }};
+b1_42 <- step "bw1 42" sbv {{ \l c -> bw1`{42} l c }};
+b2 <- step "bw2" sbv {{ \x y -> bw2 x y }};
+b3 <- step "bw3" sbv {{ \x -> bw3 x }};
+b5 <- step "bw5" sbv {{ \c -> bw5 c }};
+b20 <- step "bw20" sbv {{ \c -> bw20 c }};
+le_ti <- step "le" (do { unfolding ["leTi", "le", "ti"]; w4_unint_z3 []; }) {{ \blk -> leTi blk }};
+hib_ti <- step "hibit" (do { unfolding ["hibTi", "hibitVal", "hibitOK", "ti"]; w4_unint_z3 []; }) {{ \hb -> hibTi hb }};
+// Bounds read either way: a bit-vector below 2^k is an integer below 2^k.
+let lt_at n k = step (str_concat "bound, 2^" (show k)) sbv {{ \(x : [n]) -> (x < 2 ^^ `k) == (ti x < 2 ^^ `k) }};
+lt64 <- for [42, 43, 44, 45, 46, 52, 54, 60] (\k -> lt_at 64 k);
+lt128 <- for [95, 127] (\k -> lt_at 128 k);
+mul_int <- prove_print (admit "the integer product of two 64-bit numbers: ADMITTED") {{ \a b -> mulInt a b }};
+mul_bound <- step "a product of bounded numbers" (w4_unint_z3 []) {{ \a b ba bb -> mulBound a b ba bb }};
+poly_id <- step "the polynomial identity" (w4_unint_z3 []) {{ \a0 a1 a2 r0 r1 r2 -> polyId a0 a1 a2 r0 r1 r2 }};
+
+// A sum that does not overflow, from the zero-extended sum, the top bit as a
+// concatenation, and the ranges.
+let add_g n az c1 rn = step (str_concat "bounded sum, bits: " (show n)) (do {
+    x <- goal_intro "x";
+    y <- goal_intro "y";
+    let s = {{ zext x + zext y : [n + 1] }};
+    goal_insert_and_specialize az [x, y];
+    goal_insert_and_specialize c1 [{{ take`{1} s }}, {{ drop`{1} s }}];
+    goal_insert_and_specialize r1 [{{ take`{1} s }}];
+    goal_insert_and_specialize rn [{{ drop`{1} s }}];
+    unfolding ["addZ", "catB", "rangeB", "addG"];
+    beta_reduce_goal;
+    w4_unint_z3 ["ti"];
+  }) {{ \(x : [n]) y -> (x + y == drop`{1} (zext x + zext y : [n + 1])) /\ addG x y }};
+add128 <- add_g 128 az128 c1_128 r128;
+add256 <- add_g 256 az256 c1_256 r256;
+
+// w3 is val3 for 64-bit limbs.
+w3v <- step "w3 is val3" (do {
+    a <- goal_intro "a";
+    b <- goal_intro "b";
+    c <- goal_intro "c";
+    let za = {{ zext a : [256] }};
+    let zb = {{ (zext b : [256]) << 44 }};
+    let zc = {{ (zext c : [256]) << 88 }};
+    goal_insert_and_specialize add256 [{{ za + zb }}, zc];
+    goal_insert_and_specialize add256 [za, zb];
+    goal_insert_and_specialize b1_44 [a, b];
+    goal_insert_and_specialize shl88 [{{ zext c : [256] }}];
+    goal_insert_and_specialize z64 [c];
+    for [a, b, c] (\x -> goal_insert_and_specialize r64 [x]);
+    unfolding ["w3", "val3", "addG", "shlB", "zextB", "bw1", "rangeB"];
+    beta_reduce_goal;
+    w4_unint_z3 ["ti"];
+  }) {{ \(a : [64]) b c -> ti (w3 [a, b, c]) == val3 [a, b, c] }};
+
+/* -- the stages as bit-vector identities ------------------------------------------------- */
+
+in_bv <- step "the block added in, 256 bits" (w4_unint_bitwuzla []) {{ \h blk hb -> inLimbsBV h blk hb }};
+pr_bv <- step "the products, 128 bits" (w4_unint_yices ["mul128"]) {{ \r a -> productsBV r a }};
+same <- step "carryAll is carrySteps" (w4_unint_z3 []) {{ \d -> carryAll d == carrySteps d }};
+cs1 <- step "carry 1" (w4_unint_bitwuzla []) {{ \d -> cs1BV d }};
+cs2 <- step "carry 2" (w4_unint_bitwuzla []) {{ \d c -> cs2BV d c }};
+cs3 <- step "carry 3" (w4_unint_bitwuzla []) {{ \d c -> cs3BV d c }};
+cs4 <- step "carry 4" (w4_unint_bitwuzla []) {{ \a c b -> cs4BV a c b }};
+fin_bv <- step "the end, 256 bits" (w4_unint_bitwuzla []) {{ \h s -> finalBV h s }};
+
+/* -- the stages in integers ----------------------------------------------------------- */
+
+carry_int <- step "the carries" (do {
+    d <- goal_intro "d";
+    let d0 = {{ d @ 0 }};
+    let d1 = {{ d @ 1 }};
+    let d2 = {{ d @ 2 }};
+    let h0 = {{ (cs1 (d @ 0)).0 }};
+    let c0 = {{ (cs1 (d @ 0)).1 }};
+    let h1 = {{ (cs2 (d @ 1) (cs1 (d @ 0)).1).0 }};
+    let c1 = {{ (cs2 (d @ 1) (cs1 (d @ 0)).1).1 }};
+    let h2 = {{ (cs3 (d @ 2) (cs2 (d @ 1) (cs1 (d @ 0)).1).1).0 }};
+    let c2 = {{ (cs3 (d @ 2) (cs2 (d @ 1) (cs1 (d @ 0)).1).1).1 }};
+    let o0 = {{ (cs4 ((cs1 (d @ 0)).0) ((cs3 (d @ 2) (cs2 (d @ 1) (cs1 (d @ 0)).1).1).1) ((cs2 (d @ 1) (cs1 (d @ 0)).1).0)).0 }};
+    let o1 = {{ (cs4 ((cs1 (d @ 0)).0) ((cs3 (d @ 2) (cs2 (d @ 1) (cs1 (d @ 0)).1).1).1) ((cs2 (d @ 1) (cs1 (d @ 0)).1).0)).1 }};
+    goal_insert_and_specialize same [d];
+    goal_insert_and_specialize cs1 [d0];
+    goal_insert_and_specialize cs2 [d1, c0];
+    goal_insert_and_specialize cs3 [d2, c1];
+    goal_insert_and_specialize cs4 [h0, c2, h1];
+    goal_insert_and_specialize b1_44 [h0, c0];
+    goal_insert_and_specialize b3 [{{ pj (d @ 0) }}];
+    goal_insert_and_specialize b1_44 [h1, c1];
+    goal_insert_and_specialize b2 [{{ pj (d @ 1) }}, c0];
+    goal_insert_and_specialize b1_42 [h2, c2];
+    goal_insert_and_specialize b2 [{{ pj (d @ 2) }}, c1];
+    goal_insert_and_specialize b1_44 [o0, o1];
+    let lhs = {{ (zext ((cs1 (d @ 0)).0) : [256]) + zext ((cs3 (d @ 2) (cs2 (d @ 1) (cs1 (d @ 0)).1).1).1) * 5 }};
+    goal_insert_and_specialize add256 [lhs, {{ (zext ((cs2 (d @ 1) (cs1 (d @ 0)).1).0) : [256]) << 44 }}];
+    goal_insert_and_specialize add256 [{{ zext ((cs1 (d @ 0)).0) : [256] }}, {{ (zext ((cs3 (d @ 2) (cs2 (d @ 1) (cs1 (d @ 0)).1).1).1) : [256]) * 5 }}];
+    goal_insert_and_specialize z64 [h0];
+    goal_insert_and_specialize b5 [c2];
+    goal_insert_and_specialize shl44 [{{ zext ((cs2 (d @ 1) (cs1 (d @ 0)).1).0) : [256] }}];
+    goal_insert_and_specialize z64 [h1];
+    for [h0, c0, h1, c1, h2, c2, o0, o1] (\x -> goal_insert_and_specialize r64 [x]);
+    for [d0, d1, d2] (\x -> goal_insert_and_specialize r128 [{{ pj x }}]);
+    unfolding ["carryInt", "carryOut", "carryC2", "carrySteps", "cs1BV", "cs2BV", "cs3BV", "cs4BV", "bw1", "bw2", "bw3", "bw5", "addG", "shlB", "zextB", "val3", "i128", "pj"];
+    beta_reduce_goal;
+    w4_unint_z3 ["ti", "cs1", "cs2", "cs3", "cs4", "carryAll"];
+  }) {{ \d -> carryInt d }};
+
+s20_bv <- step "times 20, 256 bits" (w4_unint_bitwuzla []) {{ \r -> s20BV r }};
+s20_int <- step "times 20" (do {
+    r <- goal_intro "r";
+    goal_insert_and_specialize s20_bv [r];
+    goal_insert_and_specialize z64 [{{ r * 20 }}];
+    goal_insert_and_specialize z64 [r];
+    goal_insert_and_specialize b20 [r];
+    goal_insert_and_specialize (nth lt64 2) [r];
+    unfolding ["s20", "s20BV", "zextB", "bw20"];
+    beta_reduce_goal;
+    w4_unint_z3 ["ti"];
+  }) {{ \r -> s20 r }};
+mod_drop <- step "mod P drops a multiple of P" (w4_unint_z3 []) {{ \y k -> modDrop y k }};
+mod_mul <- step "mod P before a product" (w4_unint_cvc5 []) {{ \x n r -> modMul x n r }};
+from_ti <- step "fromInteger of ti" (do { unfolding ["fromTi", "le128"]; unint_z3 []; }) {{ \y -> fromTi y }};
+red_cases <- step "the reduction's two cases" (w4_unint_z3 []) {{ \v -> redCases v }};
+ti_p <- step "ti of P" sbv {{ tiP }};
+ge_p <- step "compared with P" sbv {{ \x -> geP x }};
+s_ti <- step "s" (do { unfolding ["sTi", "le", "i128", "initS", "ld64", "ti"]; w4_unint_z3 []; }) {{ \key -> sTi key }};
+init_int <- step "the key" (do { unfolding ["initInt", "val3", "clamp", "initR", "ld64", "rBound", "ti"]; w4_unint_z3 []; }) {{ \key -> initInt key }};
+
+in_int <- step "the block added in" (do {
+    h <- goal_intro "h";
+    blk <- goal_intro "blk";
+    hb <- goal_intro "hb";
+    let a = {{ inLimbs h blk hb }};
+    let m = {{ join (reverse blk) }};
+    goal_insert_and_specialize in_bv [h, blk, hb];
+    goal_insert_and_specialize w3v [{{ (inLimbs h blk hb) @ 0 }}, {{ (inLimbs h blk hb) @ 1 }}, {{ (inLimbs h blk hb) @ 2 }}];
+    goal_insert_and_specialize w3v [{{ h @ 0 }}, {{ h @ 1 }}, {{ h @ 2 }}];
+    goal_insert_and_specialize add256 [{{ w3 h + zext (join (reverse blk)) }}, {{ (zext hb : [256]) << 88 }}];
+    goal_insert_and_specialize add256 [{{ w3 h }}, {{ zext (join (reverse blk)) : [256] }}];
+    goal_insert_and_specialize z128 [m];
+    goal_insert_and_specialize shl88 [{{ zext hb : [256] }}];
+    goal_insert_and_specialize z64 [hb];
+    goal_insert_and_specialize r64 [hb];
+    goal_insert_and_specialize r128 [m];
+    for (eval_list {{ [0, 1, 2] : [3][8] }}) (\i -> do { goal_insert_and_specialize r64 [{{ h @ i }}]; goal_insert_and_specialize r64 [{{ (inLimbs h blk hb) @ i }}]; });
+    goal_insert_and_specialize le_ti [blk];
+    goal_insert_and_specialize hib_ti [hb];
+    unfolding ["inLimbsInt", "inLimbsBV", "w3", "val3", "addG", "shlB", "zextB", "rangeB", "leTi", "hibTi"];
+    beta_reduce_goal;
+    w4_unint_z3 ["ti", "inLimbs", "le", "hibitVal"];
+  }) {{ \h blk hb -> inLimbsInt h blk hb }};
+
+pr_int <- step "the products" (do {
+    r <- goal_intro "r";
+    a <- goal_intro "a";
+    let d = {{ products r a }};
+    goal_insert_and_specialize pr_bv [r, a];
+    let ri i = {{ r @ (i : [2]) }};
+    let ai i = {{ a @ (i : [2]) }};
+    let s1 = {{ (r @ 1) * 20 }};
+    let s2 = {{ (r @ 2) * 20 }};
+    let trip x y z = do {
+        goal_insert_and_specialize add128 [{{ mul128 (x.0) (x.1) + mul128 (y.0) (y.1) }}, {{ mul128 (z.0) (z.1) }}];
+        goal_insert_and_specialize add128 [{{ mul128 (x.0) (x.1) }}, {{ mul128 (y.0) (y.1) }}];
+        for [x, y, z] (\p -> do {
+            goal_insert_and_specialize mul_int [{{ p.0 }}, {{ p.1 }}];
+            goal_insert_and_specialize r128 [{{ mul128 (p.0) (p.1) }}];
+        });
+    };
+    trip {{ (a @ 0, r @ 0) }} {{ (a @ 1, (r @ 2) * 20) }} {{ (a @ 2, (r @ 1) * 20) }};
+    trip {{ (a @ 0, r @ 1) }} {{ (a @ 1, r @ 0) }} {{ (a @ 2, (r @ 2) * 20) }};
+    trip {{ (a @ 0, r @ 2) }} {{ (a @ 1, r @ 1) }} {{ (a @ 2, r @ 0) }};
+    goal_insert_and_specialize s20_int [{{ r @ 1 }}];
+    goal_insert_and_specialize s20_int [{{ r @ 2 }}];
+    for (eval_list {{ [0, 1, 2] : [3][8] }}) (\i -> do {
+        goal_insert_and_specialize r64 [{{ r @ i }}];
+        goal_insert_and_specialize r64 [{{ a @ i }}];
+        goal_insert_and_specialize (nth lt128 0) [{{ pj ((products r a) @ i) }}];
+    });
+    goal_insert_and_specialize (nth lt64 2) [{{ r @ 0 }}];
+    goal_insert_and_specialize (nth lt64 2) [{{ r @ 1 }}];
+    goal_insert_and_specialize (nth lt64 0) [{{ r @ 2 }}];
+    goal_insert_and_specialize (nth lt64 3) [{{ a @ 0 }}];
+    goal_insert_and_specialize (nth lt64 4) [{{ a @ 1 }}];
+    goal_insert_and_specialize (nth lt64 1) [{{ a @ 2 }}];
+    for [({{ a @ 0 }}, {{ 2 ^^ 45 : Integer }}), ({{ a @ 1 }}, {{ 2 ^^ 46 : Integer }}), ({{ a @ 2 }}, {{ 2 ^^ 43 : Integer }})] (\(x, bx) ->
+        for [({{ r @ 0 }}, {{ 2 ^^ 44 : Integer }}), ({{ r @ 1 }}, {{ 2 ^^ 44 : Integer }}), ({{ r @ 2 }}, {{ 2 ^^ 42 : Integer }}), ({{ (r @ 1) * 20 }}, {{ 20 * 2 ^^ 44 : Integer }}), ({{ (r @ 2) * 20 }}, {{ 20 * 2 ^^ 42 : Integer }})] (\(y, by) ->
+            goal_insert_and_specialize mul_bound [{{ ti x }}, {{ ti y }}, bx, by]));
+    unfolding ["productsInt", "productsBV", "addG", "mulInt", "s20", "rangeB", "mulBound", "i128", "pj", "rBound", "aBound"];
+    beta_reduce_goal;
+    w4_unint_z3 ["ti", "mul128", "products"];
+  }) {{ \r a -> productsInt r a }};
+
+c128_128 <- cat_at 128 128;
+mul_cong <- step "equal factors" (w4_unint_z3 []) {{ \x y z -> mulCong x y z }};
+block_alg <- step "a block's algebra" (do {
+    vh <- goal_intro "vh"; l <- goal_intro "l"; hv <- goal_intro "hv";
+    a0 <- goal_intro "a0"; a1 <- goal_intro "a1"; a2 <- goal_intro "a2";
+    r0 <- goal_intro "r0"; r1 <- goal_intro "r1"; r2 <- goal_intro "r2";
+    d0 <- goal_intro "d0"; d1 <- goal_intro "d1"; d2 <- goal_intro "d2";
+    c2 <- goal_intro "c2"; v <- goal_intro "v";
+    goal_insert_and_specialize poly_id [a0, a1, a2, r0, r1, r2];
+    goal_insert_and_specialize mod_drop [{{ (a0 + `X * a1 + `X * `X * a2) * (r0 + `X * r1 + `X * `X * r2) }}, {{ 4 * (a1 * r2 + a2 * r1 + `X * a2 * r2) + c2 }}];
+    goal_insert_and_specialize mul_cong [{{ a0 + `X * a1 + `X * `X * a2 }}, {{ vh + l + hv }}, {{ r0 + `X * r1 + `X * `X * r2 }}];
+    unfolding ["blockAlg", "polyId", "modDrop", "mulCong"];
+    w4_unint_z3 [];
+  }) {{ \vh l hv a0 a1 a2 r0 r1 r2 d0 d1 d2 c2 v -> blockAlg vh l hv a0 a1 a2 r0 r1 r2 d0 d1 d2 c2 v }};
+block_int <- step "a block" (do {
+    r <- goal_intro "r";
+    h <- goal_intro "h";
+    blk <- goal_intro "blk";
+    hb <- goal_intro "hb";
+    let a = {{ inLimbs h blk hb }};
+    let d = {{ products r (inLimbs h blk hb) }};
+    goal_insert_and_specialize in_int [h, blk, hb];
+    goal_insert_and_specialize pr_int [r, a];
+    goal_insert_and_specialize carry_int [d];
+    goal_insert_and_specialize block_alg [{{ val3 h }}, {{ le blk }}, {{ hibitVal hb }},
+        {{ ti ((inLimbs h blk hb) @ 0) }}, {{ ti ((inLimbs h blk hb) @ 1) }}, {{ ti ((inLimbs h blk hb) @ 2) }},
+        {{ ti (r @ 0) }}, {{ ti (r @ 1) }}, {{ ti (r @ 2) }},
+        {{ i128 ((products r (inLimbs h blk hb)) @ 0) }}, {{ i128 ((products r (inLimbs h blk hb)) @ 1) }}, {{ i128 ((products r (inLimbs h blk hb)) @ 2) }},
+        {{ ti (carryC2 (products r (inLimbs h blk hb))) }}, {{ val3 (carryOut (products r (inLimbs h blk hb))) }}];
+    unfolding ["blockInt", "polyBlock", "inLimbsInt", "productsInt", "carryInt", "blockAlg", "val3"];
+    beta_reduce_goal;
+    w4_unint_z3 ["ti", "inLimbs", "products", "carryOut", "carryC2", "le", "hibitVal", "mul128", "i128"];
+  }) {{ \r h blk hb -> blockInt r h blk hb }};
+
+z257 <- step "zext 256 to 257" sbv {{ \(x : [256]) -> zextB`{256, 257} x }};
+sub_p_bv <- step "v - P, 257 bits" (w4_unint_bitwuzla []) {{ \v -> subPBV v }};
+sub_p <- step "v - P" (do {
+    v <- goal_intro "v";
+    goal_insert_and_specialize sub_p_bv [v];
+    goal_insert_and_specialize az256 [{{ v - `P }}, {{ `P : [256] }}];
+    goal_insert_and_specialize z257 [v];
+    goal_insert ti_p;
+    unfolding ["subP", "subPBV", "addZ", "zextB", "tiP"];
+    beta_reduce_goal;
+    w4_unint_z3 ["ti"];
+  }) {{ \v -> subP v }};
+final_alg <- step "the end's arithmetic" (do { unfolding ["finalAlg"]; w4_unint_z3 []; }) {{ \ge v red s t q y -> finalAlg ge v red s t q y }};
+halves <- step "a 256-bit number's halves" (do { unfolding ["halves", "ti"]; w4_unint_z3 []; }) {{ \t -> halves t }};
+final_int <- step "the end" (do {
+    h <- goal_intro "h";
+    s <- goal_intro "s";
+    let v = {{ w3 h }};
+    let S = {{ (s @ 1) # (s @ 0) }};
+    let red = {{ if w3 h >= `P then w3 h - `P else w3 h }};
+    let T = {{ (if w3 h >= `P then w3 h - `P else w3 h) + zext ((s @ 1) # (s @ 0)) : [256] }};
+    let Y = {{ drop`{128} ((if w3 h >= `P then w3 h - `P else w3 h) + zext ((s @ 1) # (s @ 0)) : [256]) }};
+    goal_insert_and_specialize fin_bv [h, s];
+    goal_insert_and_specialize final_alg [{{ w3 h >= `P }}, {{ ti (w3 h) }}, {{ ti (if w3 h >= `P then w3 h - `P else w3 h) }}, {{ ti ((s @ 1) # (s @ 0)) }}, {{ ti T }}, {{ ti (take`{128} T) }}, {{ ti Y }}];
+    goal_insert_and_specialize w3v [{{ h @ 0 }}, {{ h @ 1 }}, {{ h @ 2 }}];
+    goal_insert_and_specialize red_cases [v];
+    goal_insert_and_specialize ge_p [v];
+    goal_insert_and_specialize sub_p [v];
+    goal_insert_and_specialize add256 [red, {{ zext ((s @ 1) # (s @ 0)) : [256] }}];
+    goal_insert_and_specialize halves [T];
+    goal_insert_and_specialize r128 [Y];
+    goal_insert_and_specialize r128 [{{ take`{128} T }}];
+    goal_insert_and_specialize r128 [S];
+    goal_insert_and_specialize z128 [S];
+    goal_insert_and_specialize from_ti [Y];
+    for (eval_list {{ [0, 1, 2] : [3][8] }}) (\i -> goal_insert_and_specialize r64 [{{ h @ i }}]);
+    goal_insert_and_specialize (nth lt64 2) [{{ h @ 0 }}];
+    goal_insert_and_specialize (nth lt64 3) [{{ h @ 1 }}];
+    goal_insert_and_specialize (nth lt64 0) [{{ h @ 2 }}];
+    unfolding ["finalInt", "finalBV", "finalAlg", "val3", "redCases", "geP", "subP", "addG", "halves", "rangeB", "zextB", "fromTi", "i128", "hBound"];
+    beta_reduce_goal;
+    w4_unint_z3 ["ti", "w3", "polyFinal", "le128"];
+  }) {{ \h s -> finalInt h s }};
+
+val3_zero <- step "val3 of zero" (do { unfolding ["val3Zero", "val3", "ti"]; w4_unint_z3 []; }) {{ val3Zero }};
+hbound_zero <- step "zero is in bounds" (do { unfolding ["hBoundZero", "hBound"]; w4_unint_z3 []; }) {{ hBoundZero }};
+step_alg <- step "a step of the chain" (do {
+    acc <- goal_intro "acc"; v <- goal_intro "v"; n <- goal_intro "n"; l <- goal_intro "l"; hv <- goal_intro "hv";
+    r <- goal_intro "r"; r1 <- goal_intro "r1"; h1 <- goal_intro "h1";
+    goal_insert_and_specialize mod_mul [v, {{ l + hv }}, r];
+    unfolding ["stepAlg", "modMul"];
+    w4_unint_z3 [];
+  }) {{ \acc v n l hv r r1 h1 -> stepAlg acc v n l hv r r1 h1 }};
+
+/* -- Poly1305 of an L-byte message ---------------------------------------------------- */
+
+// RFC 8439's accumulator before each block is goose-crypto's mod P: so after
+// the block too (block_int, step_alg), and the ends are the same (final_int).
+let poly_at L = do {
+    let nb = eval_int {{ `(L /^ 16) : [64] }};
+    let idx = eval_list {{ take`{nb} [0 ...] : [nb]Integer }};
+    vals <- step (str_concat "  the blocks' values, bytes: " (show L)) (do { unfolding ["blkVals", "blkI", "hbI", "polyBlocks", "le", "hibitVal"]; w4_unint_z3 []; }) {{ \(msg : [L][8]) -> blkVals msg }};
+    step (str_concat "Poly1305, bytes: " (show L)) (do {
+        key <- goal_intro "key";
+        msg <- goal_intro "msg";
+        for idx (\i -> do {
+            goal_insert_and_specialize block_int [{{ initR key }}, {{ (hsI key msg) @ i }}, {{ blkI msg i }}, {{ hbI`{L} i }}];
+            goal_insert_and_specialize step_alg [{{ (accI key msg) @ i }}, {{ val3 ((hsI key msg) @ i) }}, {{ (polyBlocks msg) @ i }},
+                {{ le (blkI msg i) }}, {{ hibitVal (hbI`{L} i) }}, {{ clamp (take`{16} key) }}, {{ val3 (initR key) }}, {{ val3 ((hsI key msg) @ (i + 1)) }}];
+        });
+        goal_insert_and_specialize vals [msg];
+        goal_insert_and_specialize final_int [{{ (hsI key msg) @ (`nb : Integer) }}, {{ initS key }}];
+        goal_insert_and_specialize init_int [key];
+        goal_insert_and_specialize s_ti [key];
+        goal_insert val3_zero;
+        goal_insert hbound_zero;
+        unfolding ["polyImpl", "polyBlocksImpl", "poly1305", "blockInt", "initInt", "finalInt", "sTi", "stepAlg", "val3Zero", "hBoundZero",
+                   "blkVals", "blkI", "hbI", "hsI", "accI"];
+        beta_reduce_goal;
+        w4_unint_z3 ["polyBlock", "polyFinal", "le128", "initR", "initS", "val3", "ti", "i128", "hBound", "rBound", "le", "clamp", "hibitVal"];
+      }) {{ \key (msg : [L][8]) -> polyImpl key msg == poly1305 key msg }};
+};
+// The lengths proofs/chacha20_aead.saw proves the C at: poly1305's, and the
+// AEAD's MAC inputs (16, 48, 96, 160 bytes).
+polys <- for [0, 1, 15, 16, 17, 34, 48, 64, 96, 100, 160] poly_at;
+
+/* -- ChaCha20-Poly1305 ------------------------------------------------------------------ */
+
+// goose-crypto's AEAD encryption (aeadEncryptImpl, which
+// proofs/chacha20_aead.saw proves the C computes) is RFC 8439's, at the aad
+// and data lengths proved in C: its ChaCha20 (xorImpl) is cryptol-specs'
+// encrypt, and its Poly1305 of the MAC data (16, 48, 96, 160 bytes) is
+// RFC 8439's, above. First with those two as premises, since evaluating
+// the goal (needed: the goal's polyImpl is at an unnormalized type, which a
+// solver would take for another function) leaves hypotheses as they are.
+let aead_at a n poly = do {
+    let ML = eval_int {{ `(a + (16 - a % 16) % 16 + n + (16 - n % 16) % 16 + 16) : [64] }};
+    let name = str_concat "ChaCha20-Poly1305 encryption, aad and data bytes: " (show (eval_int {{ `a * 1000 + `n : [32] }}));
+    xor <- step (str_concat "  xorImpl is cryptol-specs' encrypt, bytes: " (show n)) (w4_unint_z3 ["cdround"])
+        {{ \k c nonce (d : [n][8]) -> xorImpl k c nonce d == C::encrypt k c nonce d }};
+    cond <- step (str_concat "  given both, " name) (do {
+        unfolding ["aeadEncryptImpl", "aeadEncryptWith", "aeadEncrypt"];
+        goal_eval_unint ["polyImpl", "poly1305", "xorImpl", "encrypt", "stream"];
+        w4_unint_z3 ["polyImpl", "poly1305", "xorImpl", "encrypt", "stream"];
+      }) {{ \key nonce (aad : [a][8]) (pt : [n][8]) ->
+            (xorImpl key 1 nonce pt == C::encrypt key 1 nonce pt
+             /\ polyImpl (take`{32} (C::stream`{64} key 0 nonce)) (macData aad (C::encrypt key 1 nonce pt) : [ML][8])
+                 == poly1305 (take`{32} (C::stream`{64} key 0 nonce)) (macData aad (C::encrypt key 1 nonce pt) : [ML][8]))
+            ==> aeadEncryptImpl key nonce aad pt == aeadEncrypt key nonce aad pt }};
+    step name (do {
+        key <- goal_intro "key";
+        nonce <- goal_intro "nonce";
+        aad <- goal_intro "aad";
+        pt <- goal_intro "pt";
+        goal_insert_and_specialize cond [key, nonce, aad, pt];
+        goal_insert_and_specialize xor [key, {{ 1 : [32] }}, nonce, pt];
+        goal_insert_and_specialize poly [{{ take`{32} (C::stream`{64} key 0 nonce) }}, {{ macData aad (C::encrypt key 1 nonce pt) : [ML][8] }}];
+        w4_unint_z3 ["polyImpl", "poly1305", "xorImpl", "encrypt", "stream", "aeadEncryptImpl", "aeadEncrypt"];
+      }) {{ \key nonce (aad : [a][8]) (pt : [n][8]) -> aeadEncryptImpl key nonce aad pt == aeadEncrypt key nonce aad pt }};
+};
+aead_at 0 0 (nth polys 3);
+aead_at 5 1 (nth polys 6);
+aead_at 16 64 (nth polys 8);
+aead_at 12 114 (nth polys 10);
+print "Proved: polyImpl is RFC 8439's Poly1305, and aeadEncryptImpl RFC 8439's ChaCha20-Poly1305, at the lengths above";

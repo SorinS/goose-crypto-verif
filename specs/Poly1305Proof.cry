@@ -1,0 +1,326 @@
+/*
+ * Lemma statements for proofs/poly1305_fips.saw: goose-crypto's limb
+ * Poly1305 (Poly1305Limbs.cry) is RFC 8439's (ChaCha20Aead.cry's poly1305).
+ *
+ * Solvers here do not relate 64-bit bit-vectors to integers in general,
+ * but they do for a few shapes: a zero-extended sum, a zero-extended
+ * multiple of a constant, a concatenation, a value's range, a bounded
+ * shift left. So each stage of a block is a bit-vector identity at a
+ * width nothing overflows (256 bits, for bitwuzla), and its integer
+ * meaning comes from those shapes, with the conversion `ti` kept opaque.
+ * The one fact no solver gives, the integer meaning of a 64 x 64 product
+ * (mulInt), is admitted.
+ */
+module Poly1305Proof where
+
+import Poly1305Limbs
+import ChaCha20Aead (P, le, le128, clamp, poly1305, polyBlocks)
+
+type X = 2 ^^ 44
+
+/* -- integers of bit-vectors ----------------------------------------------------- */
+
+// toInteger, named so that proofs can keep it opaque.
+ti : {n} (fin n) => [n] -> Integer
+ti x = toInteger x
+
+// The shapes solvers relate (proved).
+zextB : {m, n} (fin m, fin n, n >= m) => [m] -> Bit
+zextB x = ti (zext x : [n]) == ti x
+
+catB : {a, b} (fin a, fin b) => [a] -> [b] -> Bit
+catB x y = ti (x # y) == ti x * 2 ^^ `b + ti y
+
+rangeB : {n} (fin n) => [n] -> Bit
+rangeB x = 0 <= ti x /\ ti x < 2 ^^ `n
+
+addZ : {n} (fin n) => [n] -> [n] -> Bit
+addZ x y = ti (zext x + zext y : [n + 1]) == ti x + ti y
+
+// Derived from those (proved): a sum that does not overflow.
+addG : {n} (fin n) => [n] -> [n] -> Bit
+addG x y = (ti x + ti y < 2 ^^ `n) ==> ti (x + y) == ti x + ti y
+
+// A bounded shift left (proved).
+shlB : {n, k} (fin n, fin k, n >= k) => [n] -> Bit
+shlB x = (ti x < 2 ^^ (`n - `k)) ==> ti (x << `k) == ti x * 2 ^^ `k
+
+// ADMITTED: the 128-bit product of two 64-bit numbers is their integer
+// product. No solver here relates a multiplication of two 64-bit variables
+// to integers; this is the definition of unsigned multiplication at a
+// width that holds the product.
+mulInt : [64] -> [64] -> Bit
+mulInt a b = ti (mul128 a b) == ti a * ti b
+
+/* -- values of limbs ---------------------------------------------------------------- */
+
+val3 : [3][64] -> Integer
+val3 [a, b, c] = ti a + `X * ti b + `X * `X * ti c
+
+i128 : ([64], [64]) -> Integer
+i128 (h, l) = ti (h # l)
+
+// A 128-bit (high, low) pair as one number.
+pj : ([64], [64]) -> [128]
+pj (h, l) = h # l
+
+// Three limbs (or three 128-bit numbers) at 256 bits, 44 bits apart.
+w3 : {n} (fin n, 256 >= n) => [3][n] -> [256]
+w3 [a, b, c] = zext a + (zext b << 44) + (zext c << 88)
+
+/* -- the stages of a block, as bit-vector identities --------------------------------- */
+
+hBound : [3][64] -> Bit
+hBound [a, b, c] = a < 2 ^^ 44 /\ b < 2 ^^ 45 /\ c < 2 ^^ 42
+
+rBound : [3][64] -> Bit
+rBound [a, b, c] = a < 2 ^^ 44 /\ b < 2 ^^ 44 /\ c < 2 ^^ 42
+
+aBound : [3][64] -> Bit
+aBound [a, b, c] = a < 2 ^^ 45 /\ b < 2 ^^ 46 /\ c < 2 ^^ 43
+
+hibitOK : [64] -> Bit
+hibitOK hb = hb == 0 \/ hb == 1 << 40
+
+// The block and hibit added into h: at 256 bits.
+inLimbsBV : [3][64] -> [16][8] -> [64] -> Bit
+inLimbsBV h blk hb = (hBound h /\ hibitOK hb) ==>
+    (w3 (inLimbs h blk hb) == w3 h + zext (join (reverse blk)) + (zext hb << 88) /\ aBound (inLimbs h blk hb))
+
+// The products: each a sum of three 128-bit products (mod 2^128).
+productsBV : [3][64] -> [3][64] -> Bit
+productsBV [r0, r1, r2] [a0, a1, a2] =
+    pj (d @ 0) == mul128 a0 r0 + mul128 a1 (r2 * 20) + mul128 a2 (r1 * 20)
+    /\ pj (d @ 1) == mul128 a0 r1 + mul128 a1 r0 + mul128 a2 (r2 * 20)
+    /\ pj (d @ 2) == mul128 a0 r2 + mul128 a1 r1 + mul128 a2 r0
+  where d = products [r0, r1, r2] [a0, a1, a2]
+
+/* -- a block, the key, the end ------------------------------------------------------- */
+
+hibitVal : [64] -> Integer
+hibitVal hb = if hb == 0 then 0 else 2 ^^ 128
+
+// A block: the value times r, mod P.
+blockInt : [3][64] -> [3][64] -> [16][8] -> [64] -> Bit
+blockInt r h blk hb = (rBound r /\ hBound h /\ hibitOK hb) ==>
+    ((val3 h' % `P == ((val3 h + le blk + hibitVal hb) * val3 r) % `P) /\ hBound h')
+  where h' = polyBlock r h blk hb
+
+// The key's limbs are clamp(r).
+initInt : [32][8] -> Bit
+initInt key = val3 (initR key) == clamp (take`{16} key) /\ rBound (initR key)
+
+// The end: h reduced mod P, plus s, mod 2^128, little-endian.
+finalBV : [3][64] -> [2][64] -> Bit
+finalBV h s = hBound h ==> polyFinal h s == reverse (split (drop`{128} (red + zext (s @ 1 # s @ 0))))
+  where
+    v = w3 h
+    red = if v >= `P then v - `P else v
+
+finalInt : [3][64] -> [2][64] -> Bit
+finalInt h s = hBound h ==>
+    polyFinal h s == le128 ((val3 h % `P + i128 (s @ 1, s @ 0)) % 2 ^^ 128)
+
+// The polynomial identity: X^3 = 2^132 = 4 P + 20.
+polyId : Integer -> Integer -> Integer -> Integer -> Integer -> Integer -> Bit
+polyId a0 a1 a2 r0 r1 r2 =
+    (a0 + `X * a1 + `X * `X * a2) * (r0 + `X * r1 + `X * `X * r2)
+      == (a0 * r0 + a1 * (20 * r2) + a2 * (20 * r1)) + `X * (a0 * r1 + a1 * r0 + a2 * (20 * r2))
+         + `X * `X * (a0 * r2 + a1 * r1 + a2 * r0) + 4 * `P * (a1 * r2 + a2 * r1 + `X * a2 * r2)
+
+/* -- the carries, a step at a time ------------------------------------------------------ */
+
+// carryAll's steps, named: each a 128-bit number's low limb and what
+// carries out of it (into the next limb), then the fold of c2 back in.
+cs1 : ([64], [64]) -> ([64], [64])
+cs1 (d0h, d0l) = (d0l && M44, (d0l >> 44) || (d0h << 20))
+
+cs2 : ([64], [64]) -> [64] -> ([64], [64])
+cs2 (d1h0, d1l0) c0 = (d1l && M44, (d1l >> 44) || (d1h << 20))
+  where (d1h, d1l) = add128 d1h0 d1l0 0 c0
+
+cs3 : ([64], [64]) -> [64] -> ([64], [64])
+cs3 (d2h0, d2l0) c1 = (d2l && M42, (d2l >> 42) || (d2h << 22))
+  where (d2h, d2l) = add128 d2h0 d2l0 0 c1
+
+cs4 : [64] -> [64] -> [64] -> ([64], [64])
+cs4 h0' c2 h1' = (h0x && M44, h1' + (h0x >> 44))
+  where h0x = h0' + c2 * 5
+
+carrySteps : [3]([64], [64]) -> ([3][64], [64])
+carrySteps [d0, d1, d2] = ([h0'', h1'', h2'], c2)
+  where
+    (h0', c0) = cs1 d0
+    (h1', c1) = cs2 d1 c0
+    (h2', c2) = cs3 d2 c1
+    (h0'', h1'') = cs4 h0' c2 h1'
+
+// Each step at 256 bits.
+cs1BV : ([64], [64]) -> Bit
+cs1BV d = pj d < 2 ^^ 95 ==> ((zext l : [256]) + (zext c << 44) == zext (pj d) /\ l < 2 ^^ 44 /\ c < 2 ^^ 52)
+  where (l, c) = cs1 d
+
+cs2BV : ([64], [64]) -> [64] -> Bit
+cs2BV d c0 = (pj d < 2 ^^ 95 /\ c0 < 2 ^^ 52) ==> ((zext l : [256]) + (zext c << 44) == zext (pj d) + zext c0 /\ l < 2 ^^ 44 /\ c < 2 ^^ 52)
+  where (l, c) = cs2 d c0
+
+cs3BV : ([64], [64]) -> [64] -> Bit
+cs3BV d c1 = (pj d < 2 ^^ 95 /\ c1 < 2 ^^ 52) ==> ((zext l : [256]) + (zext c << 42) == zext (pj d) + zext c1 /\ l < 2 ^^ 42 /\ c < 2 ^^ 54)
+  where (l, c) = cs3 d c1
+
+cs4BV : [64] -> [64] -> [64] -> Bit
+cs4BV h0' c2 h1' = (h0' < 2 ^^ 44 /\ c2 < 2 ^^ 54 /\ h1' < 2 ^^ 44) ==>
+    ((zext a : [256]) + (zext b << 44) == zext h0' + zext c2 * 5 + (zext h1' << 44) /\ a < 2 ^^ 44 /\ b < 2 ^^ 45)
+  where (a, b) = cs4 h0' c2 h1'
+
+// The integer meaning of those 256-bit shapes (proved directly).
+bw1 : {k} (fin k, k <= 64) => [64] -> [64] -> Bit
+bw1 l c = ti ((zext l : [256]) + (zext c << `k)) == ti l + 2 ^^ `k * ti c
+
+bw2 : [128] -> [64] -> Bit
+bw2 x y = ti ((zext x : [256]) + zext y) == ti x + ti y
+
+bw3 : [128] -> Bit
+bw3 x = ti (zext x : [256]) == ti x
+
+bw5 : [64] -> Bit
+bw5 c = ti ((zext c : [256]) * 5) == 5 * ti c
+
+bw20 : [64] -> Bit
+bw20 c = ti ((zext c : [256]) * 20) == 20 * ti c
+
+// le reads the block as its 128 bits.
+leTi : [16][8] -> Bit
+leTi blk = le blk == ti (join (reverse blk))
+
+// hibit's value.
+hibTi : [64] -> Bit
+hibTi hb = hibitOK hb ==> hibitVal hb == 2 ^^ 88 * ti hb
+
+// The carries' integer meaning: the products' value is the limbs' plus
+// P c2.
+carryInt : [3]([64], [64]) -> Bit
+carryInt d = (all (\x -> pj x < 2 ^^ 95) d) ==>
+    (val3 (carryOut d) == i128 (d @ 0) + `X * i128 (d @ 1) + `X * `X * i128 (d @ 2) - `P * ti (carryC2 d) /\ hBound (carryOut d))
+
+// The products' integer values.
+productsInt : [3][64] -> [3][64] -> Bit
+productsInt r a = (rBound r /\ aBound a) ==>
+    (i128 (d @ 0) == a0 * r0 + a1 * (20 * r2) + a2 * (20 * r1)
+     /\ i128 (d @ 1) == a0 * r1 + a1 * r0 + a2 * (20 * r2)
+     /\ i128 (d @ 2) == a0 * r2 + a1 * r1 + a2 * r0
+     /\ all (\x -> pj x < 2 ^^ 95) d)
+  where
+    d = products r a
+    [a0, a1, a2] = map ti a
+    [r0, r1, r2] = map ti r
+
+// The block and hibit added into h, in integers.
+inLimbsInt : [3][64] -> [16][8] -> [64] -> Bit
+inLimbsInt h blk hb = (hBound h /\ hibitOK hb) ==>
+    (val3 (inLimbs h blk hb) == val3 h + le blk + hibitVal hb /\ aBound (inLimbs h blk hb))
+
+// A product of bounded naturals is bounded.
+mulBound : Integer -> Integer -> Integer -> Integer -> Bit
+mulBound a b ba bb = (0 <= a /\ a < ba /\ 0 <= b /\ b < bb) ==> (0 <= a * b /\ a * b < ba * bb)
+
+// More shapes and integer facts the block and the end use.
+s20 : [64] -> Bit
+s20 r = r < 2 ^^ 44 ==> ti (r * 20) == 20 * ti r
+
+s20BV : [64] -> Bit
+s20BV r = r < 2 ^^ 44 ==> (zext (r * 20) : [256]) == (zext r : [256]) * 20
+
+modDrop : Integer -> Integer -> Bit
+modDrop y k = (y - `P * k) % `P == y % `P
+
+modMul : Integer -> Integer -> Integer -> Bit
+modMul x n r = ((x % `P + n) * r) % `P == ((x + n) * r) % `P
+
+// le128 of a 128-bit number's value. (Proofs keep le128 opaque: z3
+// expands an integer-to-bit-vector conversion into 128 divisions.)
+fromTi : [128] -> Bit
+fromTi y = le128 (ti y) == reverse (split y)
+
+redCases : [256] -> Bit
+redCases v = (v >= `P ==> (if v >= `P then v - `P else v) == v - `P) /\ (v < `P ==> (if v >= `P then v - `P else v) == v)
+
+tiP : Bit
+tiP = ti (`P : [256]) == `P
+
+geP : [256] -> Bit
+geP x = (x >= `P) == (ti x >= `P)
+
+// s as an integer.
+sTi : [32][8] -> Bit
+sTi key = le (drop`{16} key) == i128 ((initS key) @ 1, (initS key) @ 0)
+
+val3Zero : Bit
+val3Zero = val3 zero == 0
+
+hBoundZero : Bit
+hBoundZero = hBound zero
+
+// A block's algebra over integers: the block added (A), the products (D),
+// the carries (v), mod P.
+blockAlg : Integer -> Integer -> Integer -> Integer -> Integer -> Integer -> Integer -> Integer -> Integer -> Integer -> Integer -> Integer -> Integer -> Integer -> Bit
+blockAlg vh l hv a0 a1 a2 r0 r1 r2 d0 d1 d2 c2 v =
+    (a0 + `X * a1 + `X * `X * a2 == vh + l + hv
+     /\ d0 == a0 * r0 + a1 * (20 * r2) + a2 * (20 * r1)
+     /\ d1 == a0 * r1 + a1 * r0 + a2 * (20 * r2)
+     /\ d2 == a0 * r2 + a1 * r1 + a2 * r0
+     /\ v == d0 + `X * d1 + `X * `X * d2 - `P * c2)
+    ==> v % `P == ((vh + l + hv) * (r0 + `X * r1 + `X * `X * r2)) % `P
+
+mulCong : Integer -> Integer -> Integer -> Bit
+mulCong x y z = x == y ==> x * z == y * z
+
+// v - P when v >= P, at 256 bits.
+subPBV : [256] -> Bit
+subPBV v = v >= `P ==> (zext (v - `P) + zext (`P : [256]) : [257]) == zext v
+
+subP : [256] -> Bit
+subP v = v >= `P ==> ti (v - `P) == ti v - `P
+
+// The end's arithmetic over integers: v reduced to below P (red), s added,
+// the low 128 bits (y) kept.
+finalAlg : Bit -> Integer -> Integer -> Integer -> Integer -> Integer -> Integer -> Bit
+finalAlg ge v red s t q y =
+    (0 <= v /\ v < 2 ^^ 130 + 2 ^^ 88 /\ ge == (v >= `P) /\ (ge ==> red == v - `P) /\ (~ ge ==> red == v)
+     /\ 0 <= s /\ s < 2 ^^ 128 /\ t == red + s /\ t == q * 2 ^^ 128 + y /\ 0 <= q /\ 0 <= y /\ y < 2 ^^ 128)
+    ==> y == (v % `P + s) % 2 ^^ 128
+
+// A 256-bit number's halves.
+halves : [256] -> Bit
+halves t = ti t == ti (take`{128} t) * 2 ^^ 128 + ti (drop`{128} t)
+
+// One step of the chain: RFC 8439's accumulator (acc) is goose-crypto's
+// (v) mod P before a block, so after it too.
+stepAlg : Integer -> Integer -> Integer -> Integer -> Integer -> Integer -> Integer -> Integer -> Bit
+stepAlg acc v n l hv r r' h' =
+    (acc == v % `P /\ n == l + hv /\ r == r' /\ h' % `P == ((v + l + hv) * r') % `P)
+    ==> ((acc + n) * r) % `P == h' % `P
+
+/* -- the chain, block by block --------------------------------------------------------- */
+
+// goose-crypto's blocks of an m-byte message: the whole ones, then the
+// rest with the 1 byte after it (used only when m is not a multiple of 16).
+blkI : {m} (fin m) => [m][8] -> Integer -> [16][8]
+blkI msg i = (whole # [take`{16} (drop`{16 * (m / 16)} msg # [0x01] # (zero : [16][8]))]) @ i
+  where whole = split (take`{16 * (m / 16)} msg) : [m / 16][16][8]
+
+// Each block's high bit: 2^128 for whole blocks, none for the rest.
+hbI : {m} (fin m) => Integer -> [64]
+hbI i = if i < `(m / 16) then 1 << 40 else 0
+
+// goose-crypto's accumulator before each block (and after the last).
+hsI : {m} (fin m) => [32][8] -> [m][8] -> [m /^ 16 + 1][3][64]
+hsI key msg = scanl (\acc i -> polyBlock (initR key) acc (blkI msg i) (hbI`{m} i)) zero (take`{m /^ 16} [0 ...])
+
+// RFC 8439's.
+accI : {m} (fin m) => [32][8] -> [m][8] -> [m /^ 16 + 1]Integer
+accI key msg = scanl (\a n -> ((a + n) * clamp (take`{16} key)) % `P) 0 (polyBlocks msg)
+
+// RFC 8439's blocks' values are goose-crypto's blocks'.
+blkVals : {m} (fin m) => [m][8] -> Bit
+blkVals msg = and [ (polyBlocks msg) @ i == le (blkI msg i) + hibitVal (hbI`{m} i) | i <- take`{m /^ 16} [0 ...] ]
