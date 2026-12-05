@@ -87,6 +87,7 @@ compiler lives beside this repository in `goose-verif.git` (goose's
 `scripts/bitcode.sh` uses by default, with `--no-inline-fns`.
 
 ```sh
+make list               # the proofs: what each proves, how long it takes, whether it holds now
 make                    # the quick proofs (about 10 min); SAW_HOME=/path/to/saw if saw is not on PATH
 make all                # every proof (about 7 h)
 make poly1305_fips      # one proof, by its name in proofs/

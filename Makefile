@@ -1,5 +1,6 @@
 # Runs the proofs.
 #
+#   make list             the proofs: what each proves, how long it takes, whether it holds
 #   make                  the quick proofs (about 10 min)
 #   make all              every proof (about 7 h; ML-KEM's K-PKE alone is 3 h 30 min)
 #   make poly1305_fips    one proof, by its name in proofs/
@@ -27,7 +28,7 @@ PROOFS := $(QUICK) $(SLOW)
 # goose's -O0 as well as with --no-inline-fns.
 O0_HARNESSES := chacha20h kem0 sha256h
 
-.PHONY: quick all status bitcode clean help $(PROOFS)
+.PHONY: quick all list status bitcode clean help $(PROOFS)
 
 quick: $(QUICK:%=build/proofs/%.ok)
 
@@ -63,6 +64,35 @@ build/deps.mk: scripts/deps.sh $(wildcard proofs/*.saw specs/*.cry)
 
 -include build/deps.mk
 
+# One row per proof: name, group, rough time, whether it holds for the
+# current files, and what it proves ("C": goose-crypto's C, "Cryptol": its
+# Cryptol forms against the standard).
+group = $(if $(filter $(1),$(QUICK)),quick,slow)
+
+list:
+	@held() { if $(MAKE) -s -q build/proofs/$$1.ok 2>/dev/null; then echo proved; \
+	          elif [ -f build/proofs/$$1.ok ]; then echo stale; else echo -; fi; }; \
+	row() { printf '%-17s %-6s %-11s %-7s %s\n' "$$1" "$$2" "$$3" "$$(held $$1)" "$$4"; }; \
+	printf '%-17s %-6s %-11s %-7s %s\n' PROOF GROUP TIME NOW WHAT; \
+	row chacha20         $(call group,chacha20)         "5 s"      "ChaCha20's quarter round, double round, blocks (C) against RFC 8439"; \
+	row chacha20_aead    $(call group,chacha20_aead)    "29 min"   "ChaCha20 encryption, Poly1305, ChaCha20-Poly1305 (C) against their Cryptol forms"; \
+	row poly1305_fips    $(call group,poly1305_fips)    "1 min"    "Poly1305 and ChaCha20-Poly1305 encryption (Cryptol) against RFC 8439"; \
+	row sha256           $(call group,sha256)           "7 s"      "SHA-256's compression (C) against FIPS 180-4"; \
+	row sha256_hash      $(call group,sha256_hash)      "20 s"     "SHA-256 and HMAC-SHA-256 whole (C) against their Cryptol forms"; \
+	row sha256_hash_fips $(call group,sha256_hash_fips) "35 s"     "SHA-256 and HMAC-SHA-256 (Cryptol) against cryptol-specs"; \
+	row keccak           $(call group,keccak)           "1 min"    "Keccak-f[1600] (C) against FIPS 202"; \
+	row sha3             $(call group,sha3)             "10 min"   "ML-KEM's SHA3-256/512 and SHAKE256 (Cryptol) against cryptol-specs"; \
+	row mlkem_hash       $(call group,mlkem_hash)       "14 min"   "ML-KEM's SHA3-256/512 and SHAKE256 (C) against their Cryptol forms"; \
+	row mlkem            $(call group,mlkem)            "4 min"    "ML-KEM's encodings and compression (C) against FIPS 203"; \
+	row mlkem_ntt        $(call group,mlkem_ntt)        "51 min"   "ML-KEM's NTT and inverse NTT (C) against FIPS 203"; \
+	row mlkem_basemul    $(call group,mlkem_basemul)    "11 min"   "ML-KEM's multiplication in the NTT domain (C) against FIPS 203"; \
+	row mlkem_cbd        $(call group,mlkem_cbd)        "4 min"    "ML-KEM's CBD sampling (C) against FIPS 203"; \
+	row mlkem_rej        $(call group,mlkem_rej)        "1 s"      "ML-KEM's SampleNTT, a block at a time (Cryptol) against FIPS 203"; \
+	row mlkem_kpke       $(call group,mlkem_kpke)       "3 h 30 min" "ML-KEM's K-PKE, k = 2, 3, 4 (C) against its Cryptol forms"; \
+	row mlkem_kpke_fips  $(call group,mlkem_kpke_fips)  "31 min"   "ML-KEM's K-PKE (Cryptol) against FIPS 203"; \
+	row mlkem_kem        $(call group,mlkem_kem)        "37 min"   "ML-KEM's key generation, encapsulation, decapsulation (C) against their Cryptol forms"; \
+	row mlkem_kem_fips   $(call group,mlkem_kem_fips)   "10 min"   "ML-KEM (Cryptol) against FIPS 203's internal algorithms and input checks"
+
 status:
 	@for p in $(PROOFS); do \
 	    if $(MAKE) -s -q build/proofs/$$p.ok 2>/dev/null; then s=$$(cat build/proofs/$$p.ok); \
@@ -76,4 +106,4 @@ clean:
 	rm -rf build/proofs build/deps.mk
 
 help:
-	@sed -n '2,15s/^# \{0,1\}//p' Makefile
+	@sed -n '3,16s/^# \{0,1\}//p' Makefile
