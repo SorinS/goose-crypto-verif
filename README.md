@@ -89,13 +89,16 @@ compiler lives beside this repository in `goose-verif.git` (goose's
 ```sh
 make                    # the targets and what they do
 make list               # the proofs: what each proves, how long it takes, whether it holds now
-make quick              # the quick proofs (about 10 min); SAW_HOME=/path/to/saw if saw is not on PATH
+make quick              # the quick proofs (about 10 min)
 make all                # every proof (about 7 h)
 make poly1305_fips      # one proof, by its name in proofs/
 make status             # which proofs hold for the current files
 ```
 
-A proof is rerun only when something it reads has changed (its
+`make` uses the SAW in `SAW_HOME` (by default `../tools/saw-1.6` beside
+this repository, when it is there; else `saw` on PATH), with the solvers
+in its `bin/` ahead of any others on PATH: the proofs were run with
+those. A proof is rerun only when something it reads has changed (its
 script, the scripts it includes, the specs it imports, its bitcode), and
 a bitcode file is rebuilt first when its harness has changed. Each run's
 output is in `build/proofs/NAME.log`. By hand:

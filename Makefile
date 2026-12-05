@@ -14,12 +14,14 @@
 # bitcode (scripts/deps.sh works these out). Each run's output is in
 # build/proofs/NAME.log.
 #
-# SAW_HOME names SAW's directory when saw is not on PATH (its bin/ has the
-# solvers too); GOOSE and LLVM are scripts/bitcode.sh's.
+# SAW_HOME names SAW's directory: its bin/ has saw and the solvers the
+# proofs were run with, ahead of PATH. By default ../tools/saw-1.6 beside
+# this repository when it is there, else saw and the solvers on PATH.
+# GOOSE and LLVM are scripts/bitcode.sh's.
 
-SAW_HOME ?=
+SAW_HOME ?= $(wildcard ../tools/saw-1.6)
 ifneq ($(SAW_HOME),)
-export PATH := $(SAW_HOME)/bin:$(PATH)
+export PATH := $(abspath $(SAW_HOME))/bin:$(PATH)
 endif
 SAW ?= saw
 
@@ -34,7 +36,7 @@ O0_HARNESSES := chacha20h kem0 sha256h
 .PHONY: help quick all list status bitcode clean $(PROOFS)
 
 help:
-	@sed -n '3,19s/^# \{0,1\}//p' Makefile
+	@sed -n '3,21s/^# \{0,1\}//p' Makefile
 
 quick: $(QUICK:%=build/proofs/%.ok)
 
