@@ -1,10 +1,13 @@
 # Runs the proofs.
 #
+#   make                  this list of targets
 #   make list             the proofs: what each proves, how long it takes, whether it holds
-#   make                  the quick proofs (about 10 min)
+#   make quick            the quick proofs (about 10 min)
 #   make all              every proof (about 7 h; ML-KEM's K-PKE alone is 3 h 30 min)
-#   make poly1305_fips    one proof, by its name in proofs/
-#   make status           which proofs hold for the current files
+#   make poly1305_fips    one proof, by its name in proofs/ (make list names them)
+#   make status           which proofs hold, failed or were not run
+#   make bitcode          the bitcode, from harness/ (built as needed by the proofs)
+#   make clean            forget the proofs' results (build/proofs), not the bitcode
 #
 # A proof is rerun only when something it reads has changed: its script, the
 # scripts it includes, the specs it imports (cryptol-specs' too) and its
@@ -28,7 +31,10 @@ PROOFS := $(QUICK) $(SLOW)
 # goose's -O0 as well as with --no-inline-fns.
 O0_HARNESSES := chacha20h kem0 sha256h
 
-.PHONY: quick all list status bitcode clean help $(PROOFS)
+.PHONY: help quick all list status bitcode clean $(PROOFS)
+
+help:
+	@sed -n '3,19s/^# \{0,1\}//p' Makefile
 
 quick: $(QUICK:%=build/proofs/%.ok)
 
@@ -104,6 +110,3 @@ status:
 
 clean:
 	rm -rf build/proofs build/deps.mk
-
-help:
-	@sed -n '3,16s/^# \{0,1\}//p' Makefile

@@ -87,16 +87,17 @@ compiler lives beside this repository in `goose-verif.git` (goose's
 `scripts/bitcode.sh` uses by default, with `--no-inline-fns`.
 
 ```sh
+make                    # the targets and what they do
 make list               # the proofs: what each proves, how long it takes, whether it holds now
-make                    # the quick proofs (about 10 min); SAW_HOME=/path/to/saw if saw is not on PATH
+make quick              # the quick proofs (about 10 min); SAW_HOME=/path/to/saw if saw is not on PATH
 make all                # every proof (about 7 h)
 make poly1305_fips      # one proof, by its name in proofs/
 make status             # which proofs hold for the current files
 ```
 
-`make` reruns a proof only when something it reads has changed (its
+A proof is rerun only when something it reads has changed (its
 script, the scripts it includes, the specs it imports, its bitcode), and
-rebuilds a bitcode file first when its harness has changed. Each run's
+a bitcode file is rebuilt first when its harness has changed. Each run's
 output is in `build/proofs/NAME.log`. By hand:
 
 ```sh
