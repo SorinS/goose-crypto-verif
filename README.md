@@ -20,8 +20,10 @@ admitted fact, the integer value of a 64 x 64 product):
 
 - `harness/`: Goose programs that export the goose-crypto functions under
   proof (`export fn`), importing goose-crypto v0.9.8 as a package.
+- `Makefile`: runs the proofs (see [Tools](#tools)).
 - `scripts/bitcode.sh`: harness → C (goose `--standalone`) → LLVM 20
-  bitcode in `build/`.
+  bitcode in `build/`. `scripts/deps.sh`: the files each proof reads, for
+  the Makefile.
 - `specs/`: every specification and model a proof depends on, kept in
   this repository rather than fetched from elsewhere.
   - `SHA256Compress.cry`: FIPS 180-4's compression. `SHA256Impl.cry`:
@@ -83,6 +85,18 @@ suite with the flag on), not proved to preserve meaning. The patched
 compiler lives beside this repository in `goose-verif.git` (goose's
 `verif` branch, the patch in its `patches/`), as `bin/goose`, which
 `scripts/bitcode.sh` uses by default, with `--no-inline-fns`.
+
+```sh
+make                    # the quick proofs (about 10 min); SAW_HOME=/path/to/saw if saw is not on PATH
+make all                # every proof (about 7 h)
+make poly1305_fips      # one proof, by its name in proofs/
+make status             # which proofs hold for the current files
+```
+
+`make` reruns a proof only when something it reads has changed (its
+script, the scripts it includes, the specs it imports, its bitcode), and
+rebuilds a bitcode file first when its harness has changed. Each run's
+output is in `build/proofs/NAME.log`. By hand:
 
 ```sh
 scripts/bitcode.sh sha256        # or GOOSE=/path/to/goose GOOSE_FLAGS=... scripts/bitcode.sh sha256
