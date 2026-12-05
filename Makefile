@@ -71,15 +71,17 @@ build/deps.mk: scripts/deps.sh $(wildcard proofs/*.saw specs/*.cry)
 -include build/deps.mk
 
 # One row per proof: name, group, rough time, whether it holds for the
-# current files, and what it proves ("C": goose-crypto's C, "Cryptol": its
+# current files (proved: make ran it and nothing it reads has changed since;
+# stale: something has; not run: make has no result for it), and what it
+# proves ("C": goose-crypto's C, "Cryptol": its
 # Cryptol forms against the standard).
 group = $(if $(filter $(1),$(QUICK)),quick,slow)
 
 list:
 	@held() { if $(MAKE) -s -q build/proofs/$$1.ok 2>/dev/null; then echo proved; \
-	          elif [ -f build/proofs/$$1.ok ]; then echo stale; else echo -; fi; }; \
-	row() { printf '%-17s %-6s %-11s %-7s %s\n' "$$1" "$$2" "$$3" "$$(held $$1)" "$$4"; }; \
-	printf '%-17s %-6s %-11s %-7s %s\n' PROOF GROUP TIME NOW WHAT; \
+	          elif [ -f build/proofs/$$1.ok ]; then echo stale; else echo "not run"; fi; }; \
+	row() { printf '%-17s %-6s %-11s %-8s %s\n' "$$1" "$$2" "$$3" "$$(held $$1)" "$$4"; }; \
+	printf '%-17s %-6s %-11s %-8s %s\n' PROOF GROUP TIME NOW WHAT; \
 	row chacha20         $(call group,chacha20)         "5 s"      "ChaCha20's quarter round, double round, blocks (C) against RFC 8439"; \
 	row chacha20_aead    $(call group,chacha20_aead)    "29 min"   "ChaCha20 encryption, Poly1305, ChaCha20-Poly1305 (C) against their Cryptol forms"; \
 	row poly1305_fips    $(call group,poly1305_fips)    "1 min"    "Poly1305 and ChaCha20-Poly1305 encryption (Cryptol) against RFC 8439"; \
