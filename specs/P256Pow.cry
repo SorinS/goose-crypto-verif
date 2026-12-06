@@ -1,0 +1,106 @@
+/*
+ * What fx_pow computes on P-256 (P256Limbs.cry's powWin, which
+ * proofs/p256_field.saw proves its C computes): x^e in Z p, for the two
+ * exponents the engine uses, e = p - 2 (finv's inversion) and (p + 1) / 4
+ * (ec_decode_compressed's square root), and the lemmas
+ * proofs/p256_pow.saw proves it through.
+ *
+ * x^e is stated by e's bits, most significant first (powBits): from 1,
+ * each bit squares, and a 1 bit then multiplies by x. That is the
+ * definition of the power by square-and-multiply, x^(2k) = (x^k)^2 and
+ * x^(2k + 1) = (x^k)^2 x, and it is how the proof reaches x^e without
+ * exponent laws over symbolic exponents, which SAW cannot prove (its ^^
+ * is a primitive that it evaluates only for small concrete exponents).
+ * P256PowCheck.cry tests powBits against Cryptol's ^^ at both exponents.
+ *
+ * The windows: fx_pow takes e four bits at a time, a window w of value d
+ * being four squarings of the accumulator and a multiplication by the
+ * table's x^d (the table built as 1, 1 x, 1 x x, ...). The same four bits
+ * in powBits are four steps of square-and-multiply. On any accumulator a
+ * the two agree (winLaw: a^16 x^d, a polynomial identity in two
+ * variables, one for each d); so the windowed chain and the bit chain
+ * agree window by window, and the limbs follow the windowed chain value
+ * by value (P256Point.cry's field theorems).
+ */
+module P256Pow where
+
+import P256Limbs
+import P256Proof (P, mv, canon, fz, val, r2L, oneL)
+import P256Point (zmul, zsq)
+
+/* -- the power, by e's bits ----------------------------------------------------------- */
+
+// One bit of square-and-multiply.
+binStep : Z P -> Z P -> Bit -> Z P
+binStep x a b = if b then zmul (zsq a) x else zsq a
+
+// x^e, e's bits most significant first.
+powBits : {n} (fin n) => Z P -> [n] -> Z P
+powBits x e = foldl (binStep x) 1 e
+
+// fx_pow's exponent limbs (eight 32-bit, little-endian) as a number.
+expBits : [8][32] -> [256]
+expBits e = join (reverse e)
+
+// The two exponents.
+invE : [8][32]
+invE = reverse (split (`P - 2 : [256]))
+
+sqrtE : [8][32]
+sqrtE = reverse (split ((`P + 1) / 4 : [256]))
+
+/* -- the windows in Z p --------------------------------------------------------------- */
+
+// The table: entry i is x^i, as the C builds it.
+tabZ : Z P -> [16](Z P)
+tabZ x = t
+  where t = [1] # [ zmul u x | u <- take`{15} t ] : [16](Z P)
+
+// A window: four squarings, then the entry.
+winZ : Z P -> Z P -> Z P
+winZ a t = zmul (zsq (zsq (zsq (zsq a)))) t
+
+// The same window's four bits by square-and-multiply.
+bin4 : Z P -> Z P -> [4] -> Z P
+bin4 x a w = foldl (binStep x) a w
+
+// The bit chain a window at a time: entry w after w windows (from the
+// top), as fx_pow's accumulator is.
+binsZ : Z P -> [8][32] -> [65](Z P)
+binsZ x e = b
+  where b = [1] # [ bin4 x a (expWindow e w) | a <- b | w <- reverse [0 .. 63] ] : [65](Z P)
+
+/* -- the lemmas ------------------------------------------------------------------------ */
+
+// The field theorems with the operations named.
+mulZ : Fe -> Fe -> Bit
+mulZ a b = (canon a /\ canon b) ==> (mv (p256Mul a b) == zmul (mv a) (mv b) /\ canon (p256Mul a b))
+
+sqrZ : Fe -> Bit
+sqrZ a = canon a ==> (mv (p256Sqr a) == zsq (mv a) /\ canon (p256Sqr a))
+
+// A window on limbs standing for a and t is winZ a t.
+winLimb : Fe -> Fe -> Z P -> Z P -> Bit
+winLimb a t za zt = (canon a /\ canon t /\ mv a == za /\ mv t == zt) ==> (canon r /\ mv r == winZ za zt)
+  where r = p256Mul (p256Sqr (p256Sqr (p256Sqr (p256Sqr a)))) t
+
+// A window is four steps of square-and-multiply.
+winLaw : [4] -> Z P -> Z P -> Bit
+winLaw d x a = winZ a (tabZ x @ d) == bin4 x a d
+
+// The table's entry i stands for x^i (x canonical, its value fz x).
+tabAt : Fe -> [4] -> Bit
+tabAt x i = canon x ==> (canon (powTab x r2L @ i) /\ mv (powTab x r2L @ i) == tabZ (fz x) @ i)
+
+// The accumulator before window w stands for the bit chain's.
+accAt : [8][32] -> Fe -> [7] -> Bit
+accAt e x w = canon x ==> (canon (powAccs x e r2L @ w) /\ mv (powAccs x e r2L @ w) == binsZ (fz x) e @ w)
+
+// The bit chain a window at a time is powBits.
+binsAll : [8][32] -> Z P -> Bit
+binsAll e x = binsZ x e @ 64 == powBits x (expBits e)
+
+// The theorem: fx_pow on a canonical x, with r2 = R^2 mod p, is x^e in
+// normal form, canonical.
+powValue : [8][32] -> Fe -> Bit
+powValue e x = canon x ==> (canon (powWin x e r2L) /\ fz (powWin x e r2L) == powBits (fz x) (expBits e))

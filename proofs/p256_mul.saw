@@ -1,0 +1,190 @@
+// P-256's scalar multiplications (goose-crypto's bignum/ec.goose, its
+// fixed-width engine at T = u64[4], a = -3, bits = 256), the C against
+// specs/P256Mul.cry's limb forms: each loop written out over its callees
+// by name, the callees as overrides (the point formulas from
+// proofs/p256_point.saw, included, and the helpers proved here).
+//
+//   - fx_mul_jac(k, s, p): k p in constant time, signed 5-bit windows
+//     (ec_booth) over 0 .. 16 p, with fx_jdbl, fx_jadd, fx_jadd_complete,
+//     fx_select, fx_sel, ct_eq_u32, ct_mask, fxs, fx_jinf, fx_to_jac,
+//     fx_from_jac as overrides;
+//   - fx_mul_base_p256(k, n, s): k G in constant time from P256_G_TABLE
+//     (specs/P256Table.cry's constant, written out from the source, which
+//     specs/P256TableCheck.cry checks entry by entry against cryptol-specs'
+//     P-256), s reduced by n once (ct_cond_sub), signed 6-bit windows
+//     (ec_booth6), the table's row scanned in the C (executed), with
+//     fx_jmadd and the same helpers as overrides, for any contents of
+//     the table (its own are P256Table.cry's);
+//   - the variable-time additions of fx_mul2_jac_vartime (fx_jadd_vartime,
+//     fx_jmadd_vartime: complete by branching), fx_neg and comb_digit.
+//
+// And the recodings are exact: Booth's signed digits sum to the scalar
+// (52 windows of 5 bits, 43 of 6), digits within their ranges.
+//
+// Not here: that the limb forms compute s P in the group (the loops'
+// composition over the group law, which needs the group's associativity
+// and order, and p prime); fx_mul2_jac_vartime's own loop and its NAF
+// (ec_wnaf_vartime, a loop whose step depends on the scalar's bits).
+//
+// ASSUMED, as in p256_point.saw: ct_barrier_u32 returns its input.
+//
+// Build: GOOSE_FLAGS="--no-inline-fns -O0" scripts/bitcode.sh p256
+
+include "p256_point.saw";
+import "../specs/P256Mul.cry";
+
+/* -- the helpers -------------------------------------------------------------------- */
+
+// The whole curve with its one (R mod p) named, bits fixed or anything.
+let k_curve bits_opt = do {
+    k <- llvm_alloc_readonly_aligned 1 fcurve_t;
+    p0i <- llvm_fresh_var "p0i" i64;
+    a <- llvm_fresh_var "a" (llvm_array 4 i64);
+    b <- llvm_fresh_var "b" (llvm_array 4 i64);
+    b3 <- llvm_fresh_var "b3" (llvm_array 4 i64);
+    one <- llvm_fresh_var "one" (llvm_array 4 i64);
+    m3 <- llvm_fresh_var "m3" i8;
+    bits <- bits_opt;
+    llvm_points_to k (llvm_packed_struct_value [arr_val {{ pLimbs }}, llvm_term p0i, arr_val a, arr_val b, arr_val b3,
+                                                arr_val one, llvm_term m3, llvm_term {{ 1 : [8] }}, llvm_term bits]);
+    return (k, one);
+};
+let bits_any = llvm_fresh_var "bits" i64;
+let bits_256 = return {{ 256 : [64] }};
+let pt_inout name = do {
+    x <- llvm_fresh_var (str_concat name ".x") (llvm_array 4 i64);
+    y <- llvm_fresh_var (str_concat name ".y") (llvm_array 4 i64);
+    z <- llvm_fresh_var (str_concat name ".z") (llvm_array 4 i64);
+    p <- llvm_alloc_aligned 1 fpoint_t;
+    llvm_points_to p (llvm_struct_value [arr_val x, arr_val y, arr_val z]);
+    return ({{ (x, y, z) }}, p);
+};
+
+// ct_mask, ct_is_zero_u32, ct_eq_u32 (over ct_barrier_u32).
+let u32_fn1_spec f = do { x <- llvm_fresh_var "x" i32; llvm_execute_func [llvm_term x]; llvm_return (llvm_term {{ f x }}); };
+let u32_fn2_spec f = do { a <- llvm_fresh_var "a" i32; b <- llvm_fresh_var "b" i32; llvm_execute_func [llvm_term a, llvm_term b]; llvm_return (llvm_term {{ f a b }}); };
+mask <- cstep "ct_mask" (llvm_verify m "bignum_ct_mask_g6" [barrier] true (u32_fn1_spec {{ maskL }}) (w4_unint_z3 []));
+iszero <- cstep "ct_is_zero_u32" (llvm_verify m "bignum_ct_is_zero_u32_g6" [barrier] true (u32_fn1_spec {{ ctIsZero }}) (w4_unint_z3 []));
+cteq <- cstep "ct_eq_u32" (llvm_verify m "bignum_ct_eq_u32_g6" [iszero] true (u32_fn2_spec {{ ctEq }}) (w4_unint_z3 ["ctIsZero"]));
+
+// fx_sel(dst, src, mask) at u64[4], fx_select(dst, src, mask), fx_is_zero
+// at u64[4].
+let fsel_spec = do {
+    (d, dp) <- arr_inout 4 "d"; (s, sp) <- arr_in 4 "s"; k <- llvm_fresh_var "mask" i32;
+    llvm_execute_func [dp, sp, llvm_term k];
+    llvm_points_to dp (arr_val {{ selL d s k }});
+};
+let fselect_spec = do {
+    (d, dp) <- pt_inout "d"; (s, sp) <- pt_in "s"; k <- llvm_fresh_var "mask" i32;
+    llvm_execute_func [dp, sp, llvm_term k];
+    llvm_points_to dp (pt_val {{ selectL d s k }});
+};
+let fis_zero_spec = do {
+    (a, ap) <- arr_in 4 "a";
+    llvm_execute_func [ap];
+    llvm_return (llvm_term {{ isZeroL a }});
+};
+fsel <- cstep "fx_sel" (llvm_verify m "bignum_fx_sel_g6_228" [] true fsel_spec (w4_unint_z3 []));
+fselect <- cstep "fx_select" (llvm_verify m "bignum_fx_select_g6_227" [fsel] true fselect_spec (w4_unint_z3 ["selL"]));
+fiszero <- cstep "fx_is_zero" (llvm_verify m "bignum_fx_is_zero_g6_224" [barrier] true fis_zero_spec (w4_unint_z3 []));
+
+// fx_jinf(k): (one : one : 0).
+let jinf_spec = do {
+    out <- llvm_alloc_aligned 1 fpoint_t; (k, one) <- k_curve bits_any;
+    llvm_execute_func [out, k];
+    llvm_points_to out (pt_val {{ jinfL one }});
+};
+jinf <- cstep "fx_jinf" (llvm_verify m "bignum_fx_jinf_g6" [] true jinf_spec (w4_unint_z3 []));
+
+// ec_booth(s, w), ec_booth6(s, w) for eight limbs and the windows the
+// loops pass: the sign returned, the digit through the second result.
+let booth_spec f wmax = do {
+    (s, sp) <- u32s_in "s";
+    w <- llvm_fresh_var "w" i64;
+    llvm_precond {{ w <= wmax }};
+    r1 <- llvm_alloc_aligned 1 i32;
+    llvm_execute_func [sp, llvm_term {{ 8 : [64] }}, llvm_term w, r1];
+    llvm_points_to r1 (llvm_term {{ (f s w).1 }});
+    llvm_return (llvm_term {{ (f s w).0 }});
+};
+booth <- cstep "ec_booth" (llvm_verify m "bignum_ec_booth_g6" [] true (booth_spec {{ boothL }} {{ 51 : [64] }}) (w4_unint_z3 []));
+booth6 <- cstep "ec_booth6" (llvm_verify m "bignum_ec_booth6_g6" [] true (booth_spec {{ booth6L }} {{ 42 : [64] }}) (w4_unint_z3 []));
+
+// ct_cond_sub(r, 0, m) on eight limbs: r - m when r >= m.
+let cond_sub_n_spec = do {
+    r <- llvm_fresh_var "r" (llvm_array 8 i32);
+    rp <- llvm_alloc_aligned 1 (llvm_array 8 i32);
+    llvm_points_to rp (llvm_term r);
+    (n, np) <- u32s_in "n";
+    llvm_execute_func [rp, llvm_term {{ 8 : [64] }}, llvm_term {{ 0 : [32] }}, np, llvm_term {{ 8 : [64] }}];
+    llvm_points_to rp (llvm_term {{ condSubN r n }});
+};
+csubn <- cstep "ct_cond_sub" (llvm_verify m "bignum_ct_cond_sub_g6_42" [barrier] true cond_sub_n_spec (w4_unint_bitwuzla []));
+
+/* -- fx_mul_jac --------------------------------------------------------------------- */
+
+let mul_jac_spec = do {
+    out <- llvm_alloc_aligned 1 fpoint_t;
+    (k, one) <- k_curve bits_256;
+    (s, sp) <- u32s_in "s";
+    (p, pp) <- pt_in "p";
+    llvm_execute_func [out, k, sp, llvm_term {{ 8 : [64] }}, pp];
+    llvm_points_to out (pt_val {{ mulJacL one s p }});
+};
+let mul_unint = ["jdblL", "jaddL", "jaddCompleteL", "jmaddL", "toJacL", "fromJacL", "selL", "fSub", "boothL", "booth6L", "condSubN", "ctEq", "ctIsZero", "maskL"];
+muljac <- cstep "fx_mul_jac" (llvm_verify m "bignum_fx_mul_jac_g6" [tojac, jinf, jdbl, jadd, jcomp, booth, cteq, mask, fselect, fsel, fxs, fromjac] true mul_jac_spec (w4_unint_z3 mul_unint));
+
+/* -- fx_mul_base_p256 --------------------------------------------------------------- */
+
+// The table is a global the program fills at start from the source's
+// constant (P256Table.cry's, written out by scripts/p256_table.py, which
+// P256TableCheck.cry checks). The proof is for any contents tbl: SAW
+// stores a fresh 11008-word array at once, where storing the constant
+// does not finish; the table's own values are then P256Table.cry's.
+let mul_base_spec = do {
+    llvm_alloc_global "gs_globals_main";
+    tbl <- llvm_fresh_var "tbl" (llvm_array 11008 i64);
+    llvm_points_to (llvm_field (llvm_global "gs_globals_main") "bignum_P256_G_TABLE_g6") (llvm_struct_value [llvm_term tbl]);
+    out <- llvm_alloc_aligned 1 fpoint_t;
+    (k, one) <- k_curve bits_256;
+    (n, np) <- u32s_in "n";
+    (s, sp) <- u32s_in "s";
+    gsp <- llvm_fresh_var "gs_sp" i64;
+    llvm_execute_func [out, k, np, llvm_term {{ 8 : [64] }}, sp, llvm_term {{ 8 : [64] }}, llvm_term gsp];
+    llvm_points_to out (pt_val {{ mulBaseL tbl one n s }});
+};
+mulbase <- cstep "fx_mul_base_p256" (llvm_verify m "bignum_fx_mul_base_p256_g6" [csubn, jinf, booth6, cteq, mask, iszero, fsel, fselect, fxs, jmadd, fromjac] true mul_base_spec (w4_unint_z3 mul_unint));
+
+/* -- fx_mul2_jac_vartime's additions -------------------------------------------------- */
+
+let pt2_one_spec f = do {
+    out <- llvm_alloc_aligned 1 fpoint_t;
+    (k, one) <- k_curve bits_any;
+    (p, pp) <- pt_in "p";
+    (q, qp) <- pt_in "q";
+    llvm_execute_func [out, k, pp, qp];
+    llvm_points_to out (pt_val {{ f one p q }});
+};
+let v_unint = ["fMul", "fSqr", "fAdd", "fSub", "isZeroL", "jdblL", "jaddHrL", "jmaddHrL"];
+jaddv <- cstep "fx_jadd_vartime" (llvm_verify m "bignum_fx_jadd_vartime_g6_319" (concat [fiszero, jdbl, jinf, jhr] fops) true (pt2_one_spec {{ jaddVL }}) (w4_unint_z3 v_unint));
+jmaddv <- cstep "fx_jmadd_vartime" (llvm_verify m "bignum_fx_jmadd_vartime_g6" (concat [fiszero, jdbl, jinf, jmhr] fops) true (pt2_one_spec {{ jmaddVL }}) (w4_unint_z3 v_unint));
+fneg <- cstep "fx_neg" (llvm_verify m "bignum_fx_neg_g6" [fxs] true (pt1_spec {{ negL }}) (w4_unint_z3 ["fSub"]));
+// comb_digit(s, j, 64) for the columns 0 .. 63: four bits, below 16.
+let comb_spec = do {
+    (s, sp) <- u32s_in "s";
+    j <- llvm_fresh_var "j" i64;
+    llvm_precond {{ j < 64 }};
+    llvm_execute_func [sp, llvm_term {{ 8 : [64] }}, llvm_term j, llvm_term {{ 64 : [64] }}];
+    llvm_return (llvm_term {{ combL s j }});
+    llvm_postcond {{ combL s j < 16 }};
+};
+comb <- cstep "comb_digit" (llvm_verify m "bignum_comb_digit_g6" [] true comb_spec (w4_unint_z3 []));
+
+/* -- the recodings ------------------------------------------------------------------ */
+
+booth_range <- step "ec_booth's digits: sign 0 or 1, digit at most 16" (w4_unint_bitwuzla []) {{ \s w -> w <= 51 ==> boothRange s w }};
+booth6_range <- step "ec_booth6's digits: sign 0 or 1, digit at most 32" (w4_unint_bitwuzla []) {{ \s w -> w <= 42 ==> booth6Range s w }};
+booth_sum <- step "ec_booth's 52 digits sum to s" (w4_unint_bitwuzla []) {{ \s -> boothSum s }};
+booth6_sum <- step "ec_booth6's 43 digits sum to s" (w4_unint_bitwuzla []) {{ \s -> booth6Sum s }};
+
+print "Proved: the C of fx_mul_jac and fx_mul_base_p256 (with P256_G_TABLE's contents) computes P256Mul.cry's limb forms over the proved point formulas (fx_mul_base_p256 for any table contents), fx_jadd_vartime, fx_jmadd_vartime, fx_neg and comb_digit theirs, and Booth's recodings (5- and 6-bit) are exact; given mulInt and ct_barrier_u32";

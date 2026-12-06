@@ -1,0 +1,38 @@
+/*
+ * goose-crypto's P256_G_TABLE (P256Table.cry, written out from the source
+ * by scripts/p256_table.py) checked entry by entry: entry 32 i + j is
+ * (j + 1) 2^(6 i) G, the multiple of the base point that fx_mul_base_p256
+ * takes it for, by cryptol-specs' P-256 (Common::EC::PrimeField's scmul),
+ * out of Montgomery form (x R^-1). A check by evaluation of the concrete
+ * table, all 1376 entries, not a SAW proof. Run:
+ *
+ *   cd specs && cryptol -b P256TableCheck.icry
+ */
+module P256TableCheck where
+
+import P256Table
+import P256Proof (RINV)
+import Common::EC::PrimeField::Instantiations::P256 as EC
+
+type Q = EC::q
+
+// Four limbs, least significant first, out of Montgomery form.
+limbsZ : [4][64] -> Z Q
+limbsZ f = fromInteger (toInteger (join (reverse f))) * fromInteger RINV
+
+// Entry 32 i + j of the table.
+entry : Integer -> Integer -> EC::Point
+entry i j = EC::Affine (limbsZ (take`{4} w)) (limbsZ (drop`{4} w))
+  where w = p256GTable @@ [8 * (32 * i + j) + k | k <- [0 .. 7]] : [8][64]
+
+// Its multiple of G, and a row's 32 entries. The multiple is taken mod n,
+// G's order, first: scmul reads its scalar into a fixed width, and the top
+// row's multiples, up to 2^257, are past it.
+entryOK : Integer -> Integer -> Bit
+entryOK i j = EC::affineEq (entry i j) (EC::scmul (((j + 1) * 2 ^^ (6 * i)) % `EC::n) EC::G)
+
+rowOK : Integer -> Bit
+rowOK i = and [ entryOK i j | j <- [0 .. 31] ]
+
+tableOK : Bit
+tableOK = and [ rowOK i | i <- [0 .. 42] ]

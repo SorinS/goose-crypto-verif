@@ -1,0 +1,41 @@
+// The scalars of P-256's constant-time scalar multiplications
+// (specs/P256Mul.cry), at the level of integers (270-bit words, past
+// every partial sum): the multiple of the point each loop's accumulator
+// is meant to stand for, window by window, and that the additions'
+// exception p = +-q does not arise for those multiples except where the
+// code handles it. That the accumulator does stand for its multiple,
+// each window adding as the group law, is not proved here (it needs the
+// facts named below).
+//
+//   - fx_mul_jac: the multiple before window w's doublings is A = s >>
+//     5(w + 1) plus the bit below (jacAcc; the windows' A_w = 32 A_(w+1)
+//     + digit_w by the telescoping of Booth's digits: jacStep, and A_0 =
+//     s: jacEnds), and the addition at window w > 0 would meet p = +-q
+//     only for 32 A = +-digit_w mod n, which with 0 <=
+//     32 A <= 2^251 and |digit| <= 16 leaves only 32 A = digit = 0, both
+//     at infinity (fx_jadd's selections, proved in p256_point.saw).
+//     Window 0 is fx_jadd_complete's, which doubles for p = q. This holds
+//     for any 256-bit s, not only s < n.
+//   - fx_mul_base_p256: the multiple before window w is B =
+//     (s mod 2^6w) - 2^6w bit(6w - 1) (baseAcc: baseStep, baseEnds), and
+//     B = +-digit_w 64^w mod n only for B = digit_w = 0, for the reduced
+//     scalar s < n (ct_cond_sub's result, s mod n: condSubBelow).
+//
+// These are facts about the scalars. That the accumulator stands for its
+// multiple, and that p = +-q in the group means A = +-d mod n, need p
+// prime, the group law's associativity and P's order being n (P-256's
+// group has prime order n), facts no proof here establishes; with them,
+// these say that the loops' additions never add a point to itself
+// through fx_jadd or fx_jmadd.
+
+import "../specs/P256Mul.cry";
+let step name tac goal = do { print (str_concat "-- " name); time (prove_print tac goal); };
+let bw = w4_unint_bitwuzla [];
+step "fx_mul_jac: a window's multiple" bw {{ \s w -> jacStep s w }};
+step "fx_mul_jac: the first and the last" bw {{ \s -> jacEnds s }};
+step "fx_mul_jac: no p = +-q at windows 51 .. 1" bw {{ \s w -> jacNoPQ s w }};
+step "fx_mul_base_p256: a window's multiple" bw {{ \s w -> baseStep s w }};
+step "fx_mul_base_p256: the first and the last" bw {{ \s -> baseEnds s }};
+step "fx_mul_base_p256: ct_cond_sub by n leaves s mod n, below n" bw {{ \s -> condSubBelow s }};
+step "fx_mul_base_p256: no p = +-q at windows 0 .. 42, for s < n" bw {{ \s w -> baseNoPQ s w }};
+print "Proved: the multiples fx_mul_jac's and fx_mul_base_p256's accumulators are meant to stand for (jacAcc, baseAcc) follow the windows from 0 to s, and their additions' two multiples are equal or opposite mod n only when both are 0";

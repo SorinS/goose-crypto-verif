@@ -196,11 +196,24 @@ expWindow e w = drop`{28} ((e @ (w >> 3)) >> (4 * zext (w && 7) : [32]))
 // The C skips the leading zero windows; this form is for exponents whose
 // top window is nonzero (p - 2 and (p + 1) / 4 are), where there are none.
 powWin : Fe -> [8][32] -> Fe -> Fe
-powWin x e r2 = p256Mul (accs ! 0) one
+powWin x e r2 = p256Mul (powAccs x e r2 @ 64) powOne
+
+powOne : Fe
+powOne = [1, 0, 0, 0]
+
+// The table: entry i is (x R)^i R, entry 0 the one (1 in Montgomery form).
+powTab : Fe -> Fe -> [16]Fe
+powTab x r2 = tab
   where
-    one = [1, 0, 0, 0]
     xm = p256Mul x r2
-    rm = p256Mul one r2
+    rm = p256Mul powOne r2
     tab = [rm] # [ p256Mul t xm | t <- take`{15} tab ] : [16]Fe
-    accs = [rm] # [ p256Mul (p256Sqr (p256Sqr (p256Sqr (p256Sqr a)))) (tab @ expWindow e w)
-                  | a <- accs | w <- reverse [0 .. 63] ] : [65]Fe
+
+// The accumulator before each window and after the last: four squarings
+// and a multiplication by the window's entry a window.
+powAccs : Fe -> [8][32] -> Fe -> [65]Fe
+powAccs x e r2 = accs
+  where
+    tab = powTab x r2
+    accs = [tab @ 0] # [ p256Mul (p256Sqr (p256Sqr (p256Sqr (p256Sqr a)))) (tab @ expWindow e w)
+                       | a <- accs | w <- reverse [0 .. 63] ] : [65]Fe

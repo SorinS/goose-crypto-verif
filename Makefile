@@ -2,8 +2,8 @@
 #
 #   make                  this list of targets
 #   make list             the proofs: what each proves, how long it takes, whether it holds
-#   make quick            the quick proofs (about 27 min)
-#   make all              every proof (about 7 h 30 min; ML-KEM's K-PKE alone is 3 h 30 min)
+#   make quick            the quick proofs (about 38 min)
+#   make all              every proof (about 7 h 45 min; ML-KEM's K-PKE alone is 3 h 30 min)
 #   make poly1305_fips    one proof, by its name in proofs/ (make list names them)
 #   make status           which proofs hold, failed or were not run
 #   make bitcode          the bitcode, from harness/ (built as needed by the proofs)
@@ -25,7 +25,7 @@ export PATH := $(abspath $(SAW_HOME))/bin:$(PATH)
 endif
 SAW ?= saw
 
-QUICK := chacha20 sha256 sha256_hash sha256_hash_fips sha512 sha512_hash sha512_hash_fips sha1 sha1_hash sha1_hash_fips poly1305_fips keccak mlkem mlkem_cbd mlkem_rej x25519_field p256_field p256_point
+QUICK := chacha20 sha256 sha256_hash sha256_hash_fips sha512 sha512_hash sha512_hash_fips sha1 sha1_hash sha1_hash_fips poly1305_fips keccak mlkem mlkem_cbd mlkem_rej x25519_field p256_field p256_point p256_pow p256_scalar p256_mul
 SLOW := sha512_hash_lengths chacha20_aead sha3 mlkem_hash mlkem_ntt mlkem_basemul mlkem_kpke mlkem_kpke_fips mlkem_kem mlkem_kem_fips
 PROOFS := $(QUICK) $(SLOW)
 
@@ -111,7 +111,10 @@ list:
 	row mlkem_kem_fips   $(call group,mlkem_kem_fips)   "10 min"   "ML-KEM (Cryptol) against FIPS 203's internal algorithms and input checks"; \
 	row x25519_field     $(call group,x25519_field)     "4 min"    "X25519's field arithmetic mod 2^255 - 19 and inversion chain (C) against Z p, given mulInt"; \
 	row p256_field       $(call group,p256_field)       "2 min"    "P-256's field arithmetic (Montgomery, mod p), conversions and exponentiation (C) against Z p, given mulInt"; \
-	row p256_point       $(call group,p256_point)       "5 min"    "P-256's Jacobian point formulas (C) against the group law in Z p, given mulInt and ct_barrier_u32"
+	row p256_point       $(call group,p256_point)       "5 min"    "P-256's Jacobian point formulas (C) against the group law in Z p, given mulInt and ct_barrier_u32"; \
+	row p256_pow         $(call group,p256_pow)         "3 min"    "P-256's fx_pow (C) is x^(p - 2) and x^((p + 1) / 4) in Z p, given mulInt"; \
+	row p256_scalar      $(call group,p256_scalar)      "10 s"     "P-256's scalar loops (Cryptol): the accumulators' multiples, Booth's recoding, no p = q but where handled"; \
+	row p256_mul         $(call group,p256_mul)         "6 min"    "P-256's constant-time scalar multiplications (C) against their limb forms; the recodings exact"
 
 status:
 	@for p in $(PROOFS); do \
