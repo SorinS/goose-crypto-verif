@@ -1,7 +1,7 @@
 // goose-crypto's Montgomery arithmetic (bignum/mont.goose), exported for
 // SAW: the 64-bit-limb multiplication and squaring at the widths its
-// callers use (4 and 6 limbs for P-256's and P-384's generic field paths,
-// 8 to 64 for RSA's and finite-field DH's moduli and primes), the
+// callers use (4, 6 and 9 limbs for P-256's, P-384's and P-521's generic
+// field paths, 8 to 64 for RSA's and finite-field DH's moduli and primes), the
 // conditional subtraction under them, -1/m mod 2^64, and the
 // exponentiations on 32-bit limbs that pick the 64-bit kernels. Built at
 // goose's -O0 (GOOSE_FLAGS="--no-inline-fns -O0") so that every function
@@ -55,4 +55,13 @@ export "verif_mont_modexp" fn modexp(r: u32[:], x: const u32[:], e: const u32[:]
 export "verif_mont_modexp_public" fn modexp_public(r: u32[:], x: const u32[:], e: const u32[:], m: const u32[:],
                                                    m0i: u32, r2: const u32[:]) {
     bignum::mont_modexp_public(r, x, e, m, m0i, r2);
+}
+
+// 9 limbs: P-521's generic field arithmetic (fx_mont, fx_sqr for u64[9]).
+export "verif_mont_mul64_9" fn mul9(r: u64[9]&, a: const u64[9]&, b: const u64[9]&, m: const u64[9]&, m0i: u64) {
+    bignum::mont_mul64(r, a, b, m, m0i);
+}
+export "verif_mont_sqr64_9" fn sqr9(r: u64[9]&, a: const u64[9]&, m: const u64[9]&, m0i: u64) {
+    let w: u64[18] = [0; 18];
+    bignum::mont_sqr64(r, a, m, m0i, w);
 }

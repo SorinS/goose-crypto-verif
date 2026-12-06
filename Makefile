@@ -103,7 +103,7 @@ list:
 	row mlkem_kem        $(call group,mlkem_kem)        "37 min"   "ML-KEM's key generation, encapsulation, decapsulation (C) against their Cryptol forms"; \
 	row mlkem_kem_fips   $(call group,mlkem_kem_fips)   "10 min"   "ML-KEM (Cryptol) against FIPS 203's internal algorithms and input checks"; \
 	row x25519_field     $(call group,x25519_field)     "4 min"    "X25519's field arithmetic mod 2^255 - 19 and inversion chain (C) against Z p, given mulInt"; \
-	row mont             $(call group,mont)             "1 min"    "Montgomery multiplication on 4 and 6 64-bit limbs, squaring on 6 (C) against a b / R mod m, given mulInt"; \
+	row mont             $(call group,mont)             "2 min"    "Montgomery multiplication on 4, 6 and 9 64-bit limbs, squaring on 6 and 9 (C) against a b / R mod m, given mulInt"; \
 	row mont_rsa         $(call group,mont_rsa)         "30 min"   "Montgomery multiplication and squaring on 8, 16 and 32 64-bit limbs (C) against a b / R mod m, given mulInt"; \
 	row mont_exp         $(call group,mont_exp)         "10 min"   "Modular exponentiation, 512-bit modulus, 32- and 512-bit exponents (C) against x^e mod m"; \
 	row mont_exp_rsa     $(call group,mont_exp_rsa)     "1 h"      "Modular exponentiation at RSA-2048's widths (1024/1024, 2048/2048 bits) (C) against x^e mod m"
