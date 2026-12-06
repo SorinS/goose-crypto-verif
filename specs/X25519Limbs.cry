@@ -197,3 +197,28 @@ toBytesTail h = join [ reverse (split w) : [8][8] | w <- [w0, w1, w2, w3] ]
 
 feToBytes : Fe -> [32][8]
 feToBytes f = toBytesTail (carryLimbs f)
+
+// fe_sqn(f, n): f squared n times.
+feSqn : {n} (fin n) => Fe -> Fe
+feSqn f = foldl (\y _ -> feSq y) f (zero : [n]())
+
+// fe_invert: z^(p - 2) by the ref10 addition chain. invTrace is its
+// values in order (each one's exponent after it), for the proofs.
+invTrace : Fe -> [11]Fe
+invTrace z = [z2, z9, z11, z5, z10, z20, z40, z50, z100, z200, z250]
+  where
+    z2 = feSq z                                        // 2
+    z9 = feMul z (feSqn`{2} z2)                        // 9
+    z11 = feMul z2 z9                                  // 11
+    z5 = feMul z9 (feSq z11)                           // 2^5 - 1
+    z10 = feMul (feSqn`{5} z5) z5                      // 2^10 - 1
+    z20 = feMul (feSqn`{10} z10) z10                   // 2^20 - 1
+    z40 = feMul (feSqn`{20} z20) z20                   // 2^40 - 1
+    z50 = feMul (feSqn`{10} z40) z10                   // 2^50 - 1
+    z100 = feMul (feSqn`{50} z50) z50                  // 2^100 - 1
+    z200 = feMul (feSqn`{100} z100) z100               // 2^200 - 1
+    z250 = feMul (feSqn`{50} z200) z50                 // 2^250 - 1
+
+feInvert : Fe -> Fe
+feInvert z = feMul (feSqn`{5} (t @ 10)) (t @ 2)        // 2^255 - 21 = p - 2
+  where t = invTrace z

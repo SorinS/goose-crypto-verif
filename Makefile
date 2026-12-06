@@ -102,7 +102,7 @@ list:
 	row mlkem_kpke_fips  $(call group,mlkem_kpke_fips)  "31 min"   "ML-KEM's K-PKE (Cryptol) against FIPS 203"; \
 	row mlkem_kem        $(call group,mlkem_kem)        "37 min"   "ML-KEM's key generation, encapsulation, decapsulation (C) against their Cryptol forms"; \
 	row mlkem_kem_fips   $(call group,mlkem_kem_fips)   "10 min"   "ML-KEM (Cryptol) against FIPS 203's internal algorithms and input checks"; \
-	row x25519_field     $(call group,x25519_field)     "4 min"    "X25519's field arithmetic mod 2^255 - 19 (C) against Z p, given mulInt"
+	row x25519_field     $(call group,x25519_field)     "4 min"    "X25519's field arithmetic mod 2^255 - 19 and inversion chain (C) against Z p, given mulInt"
 
 status:
 	@for p in $(PROOFS); do \

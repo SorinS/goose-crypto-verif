@@ -149,6 +149,17 @@ fcarry <- cstep "fe_carry" (llvm_verify m "bignum_fe_carry_g6_7" [cl] true carry
 fcswap <- cstep "fe_cswap" (llvm_verify m "bignum_fe_cswap_g6_21" [] true cswap_spec c_tac);
 ffrom <- cstep "fe_from_bytes" (llvm_verify m "bignum_fe_from_bytes_g6" [] true from_bytes_spec c_tac);
 fto <- cstep "fe_to_bytes" (llvm_verify m "bignum_fe_to_bytes_g6" [fcarry] true to_bytes_spec c_tac);
+// fe_sqn(f, n), at the n fe_invert passes, with fe_sq's proof for its
+// calls; then fe_invert with those, fe_sq's and fe_mul's.
+let sqn_spec n = do {
+    (f, fp) <- fe_in "f";
+    out <- llvm_alloc_aligned 1 fe_t;
+    llvm_execute_func [out, fp, llvm_term {{ `n : [64] }}];
+    llvm_points_to out (fe_val {{ feSqn`{n} f }});
+};
+fsqns <- for [2, 5, 10, 20, 50, 100] (\n ->
+    cstep (str_concat "fe_sqn, n = " (show n)) (llvm_verify m "bignum_fe_sqn_g6" [fsq] true (sqn_spec n) (w4_unint_z3 ["feSq"])));
+finv <- cstep "fe_invert" (llvm_verify m "bignum_fe_invert_g6" (concat [fsq, fmul] fsqns) true (fe1_spec {{ feInvert }}) (w4_unint_z3 ["feSq", "feMul", "feSqn"]));
 
 /* -- part 2: the limb forms mod p ------------------------------------------------------- */
 
@@ -648,4 +659,79 @@ a24_zp <- step "fe_mul_a24 in Z p" (do { f <- goal_intro "f";
     goal_insert_and_specialize z_eq [{{ val5 (feMulA24 f) }}, {{ 121665 * val5 f }}]; zp_tac; }) {{ \f -> a24Zp f }};
 to_zp <- step "fe_to_bytes in Z p" (do { f <- goal_intro "f";
     goal_insert_and_specialize to_int [f]; goal_insert_and_specialize z_from [{{ val5 f }}]; zp_tac; }) {{ \f -> toBytesZp f }};
-print "Proved: the C of fe_add, fe_sub, fe_sub_lazy, fe_carry, fe_mul, fe_sq, fe_mul_a24, fe_cswap, fe_from_bytes and fe_to_bytes computes X25519Limbs.cry's forms, which are the field operations mod 2^255 - 19 (X25519Proof.cry), given mulInt";
+/* -- fe_sqn and fe_invert: the chain in Z p ------------------------------------------------ */
+
+red_b54 <- step "a reduced value is below 2^54" (w4_unint_z3 []) {{ \f -> reducedB54 f }};
+sq_zm <- step "fe_sq with zmul" (do { f <- goal_intro "f"; goal_insert_and_specialize sq_zp [f]; unfolding ["sqZm", "sqZp", "zsq", "zmul"]; w4_unint_z3 ["fz", "feSq", "reduced", "b54"]; }) {{ \f -> sqZm f }};
+mul_zm <- step "fe_mul with zmul" (do { f <- goal_intro "f"; g <- goal_intro "g"; goal_insert_and_specialize mul_zp [f, g]; unfolding ["mulZm", "mulZp", "zmul"]; w4_unint_z3 ["fz", "feMul", "reduced", "b54"]; }) {{ \f g -> mulZm f g }};
+// n squarings, from runs of fewer: a run of a + b is a run of b after a
+// run of a (in limbs and in Z p), with squaring, sqnZ, fz kept
+// uninterpreted. (Chained a squaring at a time, the solver's time grows
+// with the number of values in Z p: 10 s for 10, 7 min for 20.)
+sqn1 <- step "fe_sqn in Z p, n = 1" (do {
+    f <- goal_intro "f";
+    goal_insert_and_specialize sq_zm [f];
+    unfolding ["sqnZp", "feSqn", "sqnZ", "sqZm"];
+    w4_unint_z3 ["feSq", "fz", "zsq", "reduced", "b54"];
+  }) {{ \f -> sqnZp`{1} f }};
+let sqn_comp a b sa sb = do {
+    fs_eq <- step "  a run of squarings split" (w4_unint_z3 ["feSq"]) {{ \f -> feSqn`{a + b} f == feSqn`{b} (feSqn`{a} f) }};
+    zs_eq <- step "  a run of squarings in Z p split" (w4_unint_z3 ["zsq"]) {{ \x -> sqnZ`{a + b} x == sqnZ`{b} (sqnZ`{a} x) }};
+    step (str_concat "fe_sqn in Z p, n = " (show (eval_int {{ `(a + b) : [8] }}))) (do {
+        f <- goal_intro "f";
+        goal_insert_and_specialize sa [f];
+        goal_insert_and_specialize sb [{{ feSqn`{a} f }}];
+        goal_insert_and_specialize red_b54 [{{ feSqn`{a} f }}];
+        goal_insert_and_specialize fs_eq [f];
+        goal_insert_and_specialize zs_eq [{{ fz f }}];
+        unfolding ["sqnZp", "reducedB54"];
+        w4_unint_z3 ["feSqn", "sqnZ", "fz", "reduced", "b54"];
+      }) {{ \f -> sqnZp`{a + b} f }};
+};
+sqn2 <- sqn_comp 1 1 sqn1 sqn1;
+sqn4 <- sqn_comp 2 2 sqn2 sqn2;
+sqn5 <- sqn_comp 4 1 sqn4 sqn1;
+sqn10 <- sqn_comp 5 5 sqn5 sqn5;
+sqn20 <- sqn_comp 10 10 sqn10 sqn10;
+sqn40 <- sqn_comp 20 20 sqn20 sqn20;
+sqn50 <- sqn_comp 40 10 sqn40 sqn10;
+sqn100 <- sqn_comp 50 50 sqn50 sqn50;
+
+// The chain a value at a time: each from the values it is made of (their
+// invAt), the step's theorems at them, and the bounds carried.
+let inv_tac = do { unfolding ["invAt", "invTrace", "invTraceZ", "sqZm", "mulZm", "sqnZp", "reducedB54"];
+                   beta_reduce_goal;
+                   w4_unint_z3 ["feSq", "feMul", "feSqn", "fz", "zmul", "zsq", "sqnZ", "reduced", "b54"]; };
+let tr z i = {{ invTrace z @ (`i : [8]) }};
+let b x = goal_insert_and_specialize red_b54 [x];
+let sq x = do { goal_insert_and_specialize sq_zm [x]; b x; };
+let sqn th x = do { goal_insert_and_specialize th [x]; b x; };
+let mul x y = do { goal_insert_and_specialize mul_zm [x, y]; b x; b y; };
+let inv_step i deps body = step (str_concat "fe_invert's chain, value " (show i)) (do {
+    z <- goal_intro "z";
+    for deps (\d -> goal_insert_and_specialize d [z]);
+    body z;
+    inv_tac;
+  }) {{ \z -> invAt z (`i : [8]) }};
+i0 <- inv_step 0 [] (\z -> sq z);
+i1 <- inv_step 1 [i0] (\z -> do { sqn sqn2 (tr z 0); mul z {{ feSqn`{2} (invTrace z @ 0) }}; });
+i2 <- inv_step 2 [i0, i1] (\z -> mul (tr z 0) (tr z 1));
+i3 <- inv_step 3 [i1, i2] (\z -> do { sq (tr z 2); mul (tr z 1) {{ feSq (invTrace z @ 2) }}; });
+i4 <- inv_step 4 [i3] (\z -> do { sqn sqn5 (tr z 3); mul {{ feSqn`{5} (invTrace z @ 3) }} (tr z 3); });
+i5 <- inv_step 5 [i4] (\z -> do { sqn sqn10 (tr z 4); mul {{ feSqn`{10} (invTrace z @ 4) }} (tr z 4); });
+i6 <- inv_step 6 [i5] (\z -> do { sqn sqn20 (tr z 5); mul {{ feSqn`{20} (invTrace z @ 5) }} (tr z 5); });
+i7 <- inv_step 7 [i6, i4] (\z -> do { sqn sqn10 (tr z 6); mul {{ feSqn`{10} (invTrace z @ 6) }} (tr z 4); });
+i8 <- inv_step 8 [i7] (\z -> do { sqn sqn50 (tr z 7); mul {{ feSqn`{50} (invTrace z @ 7) }} (tr z 7); });
+i9 <- inv_step 9 [i8] (\z -> do { sqn sqn100 (tr z 8); mul {{ feSqn`{100} (invTrace z @ 8) }} (tr z 8); });
+i10 <- inv_step 10 [i9, i7] (\z -> do { sqn sqn50 (tr z 9); mul {{ feSqn`{50} (invTrace z @ 9) }} (tr z 7); });
+inv_zp <- step "fe_invert in Z p: its addition chain" (do {
+    z <- goal_intro "z";
+    goal_insert_and_specialize i10 [z];
+    goal_insert_and_specialize i2 [z];
+    sqn sqn5 (tr z 10);
+    mul {{ feSqn`{5} (invTrace z @ 10) }} (tr z 2);
+    unfolding ["invertZp", "feInvert", "invChainZ"];
+    inv_tac;
+  }) {{ \z -> invertZp z }};
+
+print "Proved: the C of fe_add, fe_sub, fe_sub_lazy, fe_carry, fe_mul, fe_sq, fe_mul_a24, fe_cswap, fe_from_bytes, fe_to_bytes, fe_sqn and fe_invert computes X25519Limbs.cry's forms, which are the field operations mod 2^255 - 19, fe_invert's chain of them (X25519Proof.cry), given mulInt";

@@ -379,3 +379,64 @@ zMul a b = (fromInteger (a * b) : Z P) == fromInteger a * fromInteger b
 
 zFrom : Integer -> Bit
 zFrom a = fromZ (fromInteger a : Z P) == a % `P
+
+/* -- the inversion's chain ------------------------------------------------------------------ */
+
+// Multiplication and squaring in Z p, named so that the chain's proof
+// can keep them uninterpreted (the chain is then a matter of equal
+// arguments, not of arithmetic mod p).
+zmul : Z P -> Z P -> Z P
+zmul x y = x * y
+
+zsq : Z P -> Z P
+zsq x = zmul x x
+
+// x squared n times, in Z p.
+sqnZ : {n} (fin n) => Z P -> Z P
+sqnZ x = foldl (\y _ -> zsq y) x (zero : [n]())
+
+// fe_invert's addition chain in Z p: squarings and products, as the C
+// does them (invTraceZ is invTrace's values). That it is x^^(p - 2)
+// (RFC 7748's inversion) is a statement about exponents (x^a x^b =
+// x^(a + b), (x^a)^(2^n) = x^(a 2^n)) that the solvers do not prove; it is
+// not proved here yet.
+invTraceZ : Z P -> [11](Z P)
+invTraceZ z = [z2, z9, z11, z5, z10, z20, z40, z50, z100, z200, z250]
+  where
+    z2 = zsq z
+    z9 = zmul z (sqnZ`{2} z2)
+    z11 = zmul z2 z9
+    z5 = zmul z9 (zsq z11)
+    z10 = zmul (sqnZ`{5} z5) z5
+    z20 = zmul (sqnZ`{10} z10) z10
+    z40 = zmul (sqnZ`{20} z20) z20
+    z50 = zmul (sqnZ`{10} z40) z10
+    z100 = zmul (sqnZ`{50} z50) z50
+    z200 = zmul (sqnZ`{100} z100) z100
+    z250 = zmul (sqnZ`{50} z200) z50
+
+invChainZ : Z P -> Z P
+invChainZ z = zmul (sqnZ`{5} (t @ 10)) (t @ 2)
+  where t = invTraceZ z
+
+// The chain's i-th value, in Z p, and its bound.
+invAt : Fe -> [8] -> Bit
+invAt z i = b54 z ==> (fz (invTrace z @ i) == invTraceZ (fz z) @ i /\ reduced (invTrace z @ i))
+
+// fe_sq and fe_mul in Z p with zsq and zmul.
+sqZm : Fe -> Bit
+sqZm f = b54 f ==> (fz (feSq f) == zsq (fz f) /\ reduced (feSq f))
+
+mulZm : Fe -> Fe -> Bit
+mulZm f g = (b54 f /\ b54 g) ==> (fz (feMul f g) == zmul (fz f) (fz g) /\ reduced (feMul f g))
+
+// A reduced value may go into a multiplication.
+reducedB54 : Fe -> Bit
+reducedB54 f = reduced f ==> b54 f
+
+// fe_sqn and fe_invert in Z p, for limbs below 2^54.
+sqnZp : {n} (fin n, n >= 1) => Fe -> Bit
+sqnZp f = b54 f ==> (fz (feSqn`{n} f) == sqnZ`{n} (fz f) /\ reduced (feSqn`{n} f))
+
+invertZp : Fe -> Bit
+invertZp z = b54 z ==> (fz (feInvert z) == invChainZ (fz z) /\ reduced (feInvert z))

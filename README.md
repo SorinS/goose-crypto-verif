@@ -47,10 +47,11 @@ fact, the integer value of a 64 x 64 product):
     in limbs. `Poly1305Proof.cry`: the lemmas that take the limb form to
     RFC 8439's Poly1305.
   - `X25519Limbs.cry`: X25519's field arithmetic as goose-crypto computes
-    it, in five 64-bit limbs of nominally 51 bits: each operation the C's
-    steps. `X25519Proof.cry`: what they compute mod p = 2^255 - 19 (in
-    integers and in Z p, with the limb bounds each accepts and returns),
-    and the lemmas the proof goes through.
+    it, in five 64-bit limbs of nominally 51 bits, and its inversion's
+    addition chain: each operation the C's steps. `X25519Proof.cry`: what
+    they compute mod p = 2^255 - 19 (in integers and in Z p, with the limb
+    bounds each accepts and returns), the chain in Z p, and the lemmas the
+    proof goes through.
   - `MLKEMPoly.cry`: FIPS 203's encodings and compression, and bit-vector
     forms of them, each proved equal to its FIPS function.
   - `MLKEMNTT.cry`: FIPS 203's NTT, NTT^-1 and MultiplyNTTs, and the i16,
@@ -148,7 +149,7 @@ an override:
 | ML-KEM K-PKE (Cryptol level) | `MLKEMKPKE.cry`'s `kpkeKeyGenWithBV` (with `mlkem_matrix`'s matrix), `kpkeEncryptBV` and `kpkeDecryptBV`, for k = 2, 3, 4 | FIPS 203's K-PKE.KeyGen, K-PKE.Encrypt and K-PKE.Decrypt (`MLKEMFIPS.cry`): rewriting FIPS 203's side into goose-crypto's one step at a time (sampling, CBD, NTT, base multiplication and the R^2 fqmul, NTT^-1's linearity, NTT^-1, the encodings, compression of sums), citing the NTT, base multiplication and CBD theorems from their files (`proofs/mlkem_kpke_fips.saw`) | 31 min |
 | ML-KEM (Cryptol level) | `MLKEMKEM.cry`'s `keysFromSeedBV`, `encapsBV`, `decapsBV` (goose-crypto's `mlkem_keys_from_seed`, `mlkem_encaps_with`, `mlkem_decaps_dk`), for k = 2, 3, 4 | FIPS 203's ML-KEM.KeyGen_internal, Encaps_internal and Decaps_internal (`MLKEMFIPS.cry`): G, H and J as the lane sponges through `proofs/sha3.saw`'s lemmas, then the K-PKE theorems above; and `ekOK`, `dkOK` are FIPS 203's input checks (`proofs/mlkem_kem_fips.saw`) | 10 min |
 | ML-KEM (C) | `mlkem_keys_from_seed_into`, `mlkem_encaps_with_into`, `mlkem_decaps_dk_into`, for k = 2, 3, 4, with `mlkem_ek_ok` proved and the K-PKE, matrix, decode12 and hash overrides cited from their files | `MLKEMKEM.cry`'s forms on the inputs they accept; false and nothing written for the others (`proofs/mlkem_kem.saw`) | 37 min |
-| X25519 field arithmetic | `fe_add`, `fe_sub`, `fe_sub_lazy`, `fe_carry` (`fe_carry_limbs`), `fe_mul`, `fe_sq`, `fe_mul_a24` (with `fe_mac`, `fe_reduce_wide`, `cpu::mul_wide`, `cpu::add_carry`), `fe_cswap`, `fe_from_bytes`, `fe_to_bytes` | `X25519Limbs.cry`'s limb forms, each proved to be its operation mod p = 2^255 - 19 in Z p (`X25519Proof.cry`): `fe_mul`, `fe_sq` and `fe_mul_a24` for limbs below 2^54, `fe_sub` for a minuend below 2^63 and a subtrahend up to 2^55 - 304, `fe_add` (exact) below 2^63, `fe_carry` for any limbs, each returning limbs below 2^51 + 2^18 (two such added are below 2^54 again); `fe_to_bytes` the canonical encoding, the value mod p, for any limbs; `fe_from_bytes` the 32 bytes' value with the top bit dropped; `fe_cswap` a swap for bit 1 and none for 0. A 64 x 64 product's integer value ADMITTED (Poly1305's `mulInt`) (`proofs/x25519_field.saw`) | 3 min 30 s |
+| X25519 field arithmetic | `fe_add`, `fe_sub`, `fe_sub_lazy`, `fe_carry` (`fe_carry_limbs`), `fe_mul`, `fe_sq`, `fe_mul_a24` (with `fe_mac`, `fe_reduce_wide`, `cpu::mul_wide`, `cpu::add_carry`), `fe_cswap`, `fe_from_bytes`, `fe_to_bytes`, `fe_sqn`, `fe_invert` | `X25519Limbs.cry`'s limb forms, each proved to be its operation mod p = 2^255 - 19 in Z p (`X25519Proof.cry`): `fe_mul`, `fe_sq` and `fe_mul_a24` for limbs below 2^54, `fe_sub` for a minuend below 2^63 and a subtrahend up to 2^55 - 304, `fe_add` (exact) below 2^63, `fe_carry` for any limbs, each returning limbs below 2^51 + 2^18 (two such added are below 2^54 again); `fe_to_bytes` the canonical encoding, the value mod p, for any limbs; `fe_from_bytes` the 32 bytes' value with the top bit dropped; `fe_cswap` a swap for bit 1 and none for 0. And `fe_sqn` (at the n `fe_invert` passes) and `fe_invert`: for limbs below 2^54, `fe_invert`'s ref10 addition chain of squarings and products in Z p (`invChainZ`), each value reduced; that the chain is z^(p - 2) is not proved yet. A 64 x 64 product's integer value ADMITTED (Poly1305's `mulInt`) (`proofs/x25519_field.saw`) | 3 min 40 s |
 
 Each proof also shows that the function cannot reach the runtime's
 failures (bounds, asserts) on the inputs it covers.
@@ -178,7 +179,11 @@ What is checked rather than proved:
   minuend below 2^63 and subtrahend up to 2^55 - 304); that goose-crypto's
   ladder stays within them is shown by the output bounds (every carried
   result below 2^51 + 2^18, two of them added below 2^54) but the ladder
-  itself, `fe_invert` and `x25519` are not proved yet.
+  itself and `x25519` are not proved yet. `fe_invert` is proved to compute
+  its addition chain in Z p (`X25519Proof.cry`'s `invChainZ`, squarings
+  and products as the C does them); that the chain is z^(p - 2), RFC
+  7748's inversion, is a fact about exponents the solvers do not prove,
+  and is not proved yet.
 - ChaCha20-Poly1305 decryption is proved down to `Poly1305Limbs.cry`'s
   `aeadDecryptImpl` (the plaintext when the tag is `polyImpl`'s, zeros when
   not), which is not compared with an RFC 8439 decryption:
@@ -285,7 +290,8 @@ pieces of ChaCha20 and SHA-256, and X25519's field arithmetic. In particular:
 - **Every other algorithm:** SHA-1, SHA-384/512,
   BLAKE2, HMAC, CMAC, Poly1305; AES, GCM, Camellia, AES Key Wrap and the
   legacy ciphers; HKDF, PBKDF2, scrypt, Argon2, bcrypt; X25519 (its field
-  arithmetic is proved, not the inversion, the ladder or the function),
+  arithmetic is proved, and the inversion as its addition chain, not as
+  z^(p - 2); not the ladder or the function),
   Ed25519, X448, Ed448, the NIST and brainpool curves (ECDH, ECDSA), RSA, DSA,
   ML-DSA, SLH-DSA, HPKE, NaCl; the bignum arithmetic under RSA and the
   curves (Montgomery multiplication, exponentiation, inversion).

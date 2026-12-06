@@ -34,7 +34,7 @@ optimizer and goose's C generation.
 | ML-KEM K-PKE (Cryptol level) | `mlkem_kpke_fips` | FIPS 203 | cites the NTT, basemul and CBD proofs (admitted here, proved there) | running |
 | ML-KEM KeyGen, Encaps, Decaps (C) | `mlkem_kem` | their Cryptol forms | cites the K-PKE, matrix, decode12 and hash proofs | running |
 | ML-KEM (Cryptol level) | `mlkem_kem_fips` | FIPS 203's internal algorithms and input checks | cites the K-PKE proof | running |
-| X25519 field arithmetic mod 2²⁵⁵−19 (`fe_add`, `fe_sub`, `fe_sub_lazy`, `fe_carry`, `fe_mul`, `fe_sq`, `fe_mul_a24`, `fe_cswap`, `fe_from_bytes`, `fe_to_bytes`) | `x25519_field` | Z p (`X25519Proof.cry`); `fe_to_bytes` the canonical encoding | limb bounds per operation (`fe_mul`, `fe_sq`, `fe_mul_a24` below 2⁵⁴; `fe_sub` minuend below 2⁶³, subtrahend up to 2⁵⁵−304; outputs below 2⁵¹+2¹⁸); **admits** `mulInt`: a 64×64-bit product's integer value (Poly1305's) | 2026-12-06, macOS arm64, 3 min 28 s |
+| X25519 field arithmetic mod 2²⁵⁵−19 (`fe_add`, `fe_sub`, `fe_sub_lazy`, `fe_carry`, `fe_mul`, `fe_sq`, `fe_mul_a24`, `fe_cswap`, `fe_from_bytes`, `fe_to_bytes`), and `fe_sqn`, `fe_invert` as their addition chain | `x25519_field` | Z p (`X25519Proof.cry`); `fe_to_bytes` the canonical encoding; `fe_invert` the ref10 chain in Z p (`invChainZ`), not yet shown to be z^(p−2) | limb bounds per operation (`fe_mul`, `fe_sq`, `fe_mul_a24`, `fe_invert` below 2⁵⁴; `fe_sub` minuend below 2⁶³, subtrahend up to 2⁵⁵−304; outputs below 2⁵¹+2¹⁸); **admits** `mulInt`: a 64×64-bit product's integer value (Poly1305's) | 2026-12-06, macOS arm64, 3 min 40 s |
 
 "Running": started 2026-12-06 13:00 UTC on Linux x86-64 (SAW 1.6 with
 its solvers, in an Ubuntu 24.04 container), the first run of these proofs
@@ -58,7 +58,7 @@ the Linux box as they are written):
 
 | Primitive | goose-crypto | Notes |
 |---|---|---|
-| X25519 | `x25519` | the field arithmetic is proved (above); `fe_sqn`/`fe_invert`, the ladder step and `x25519` against RFC 7748 (cryptol-specs' `Common::EC::Curve25519`) next |
+| X25519 | `x25519` | the field arithmetic and the inversion's chain are proved (above); next the chain as z^(p−2) (exponent laws), the ladder step, and `x25519` against RFC 7748 (cryptol-specs' `Common::EC::Curve25519`) |
 | Ed25519 | `ed25519` | shares X25519's field |
 | P-256, P-384 (ECDH, ECDSA) | `ec`, `p256_table`, `mont` | Montgomery field arithmetic first |
 | RSA | `rsa`, `mont` | Montgomery multiplication and exponentiation |
