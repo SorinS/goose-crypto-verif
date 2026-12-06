@@ -164,3 +164,43 @@ fxSub a b p = [ s | (s, _) <- drop`{1} st2 ]
     st = [(0, 0)] # [ sbb x y c | x <- a | y <- b | (_, c) <- st ]
     mask = 0 - (st ! 0).1
     st2 = [(0, 0)] # [ adc x (y && mask) c | (x, _) <- drop`{1} st | y <- p | (_, c) <- st2 ]
+
+/* -- bytes and limbs ---------------------------------------------------------------- */
+
+// limbs_from_be(dst, s): 32 big-endian bytes into eight 32-bit limbs,
+// little-endian; be_from_limbs(out, src): back.
+fromBe : [32][8] -> [8][32]
+fromBe s = reverse (split (join s))
+
+toBe : [8][32] -> [32][8]
+toBe x = split (join (reverse x))
+
+// load64(dst, src): pairs of 32-bit limbs into 64-bit ones;
+// store64(dst, src): back.
+load64 : [8][32] -> Fe
+load64 x = [ x @ (2 * i + 1) # x @ (2 * i) | i <- [0 .. 3 : [3]] ]
+
+store64 : Fe -> [8][32]
+store64 f = join [ [drop`{32} w, take`{32} w] | w <- f ]
+
+/* -- the exponentiation ------------------------------------------------------------- */
+
+// exp_window(e, w): e's 4-bit window w.
+expWindow : [8][32] -> [6] -> [4]
+expWindow e w = drop`{28} ((e @ (w >> 3)) >> (4 * zext (w && 7) : [32]))
+
+// fx_pow(x, e, p, m0i, r2, true): x^e in normal form, by 4-bit windows
+// from the top: x and 1 into Montgomery form (by r2 = R^2 mod p), the
+// table of (x R)^i R for i < 16, then for each window four squarings
+// and a multiplication by the window's entry, and out of Montgomery form.
+// The C skips the leading zero windows; this form is for exponents whose
+// top window is nonzero (p - 2 and (p + 1) / 4 are), where there are none.
+powWin : Fe -> [8][32] -> Fe -> Fe
+powWin x e r2 = p256Mul (accs ! 0) one
+  where
+    one = [1, 0, 0, 0]
+    xm = p256Mul x r2
+    rm = p256Mul one r2
+    tab = [rm] # [ p256Mul t xm | t <- take`{15} tab ] : [16]Fe
+    accs = [rm] # [ p256Mul (p256Sqr (p256Sqr (p256Sqr (p256Sqr a)))) (tab @ expWindow e w)
+                  | a <- accs | w <- reverse [0 .. 63] ] : [65]Fe

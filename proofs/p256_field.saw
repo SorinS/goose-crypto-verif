@@ -119,11 +119,97 @@ let c_tac fs = w4_unint_z3 (concat ["mulWide", "adc", "sbb"] fs);
 mw <- cstep "cpu::mul_wide" (llvm_verify m "cpu_mul_wide_g3" [] true mul_wide_spec (w4_unint_z3 []));
 ac <- cstep "cpu::add_carry" (llvm_verify m "cpu_add_carry_g3" [] true (carry_spec {{ adc }}) (w4_unint_z3 []));
 sb <- cstep "cpu::sub_borrow" (llvm_verify m "cpu_sub_borrow_g3" [] true (carry_spec {{ sbb }}) (w4_unint_z3 []));
-step <- cstep "p256_step" (llvm_verify m "bignum_p256_step_g6" [mw, ac] true step_spec (c_tac []));
+pstep <- cstep "p256_step" (llvm_verify m "bignum_p256_step_g6" [mw, ac] true step_spec (c_tac []));
 csub <- cstep "cond_sub64" (llvm_verify m "bignum_cond_sub64_g6_92" [sb] true cond_sub_spec (c_tac []));
-out <- cstep "p256_out" (llvm_verify m "bignum_p256_out_g6_91" [csub] true out_spec (c_tac ["condSub"]));
-red <- cstep "p256_reduce" (llvm_verify m "bignum_p256_reduce_g6_89" [step, ac, out] true reduce_spec (c_tac ["p256Step", "p256Out"]));
+pout <- cstep "p256_out" (llvm_verify m "bignum_p256_out_g6_91" [csub] true out_spec (c_tac ["condSub"]));
+red <- cstep "p256_reduce" (llvm_verify m "bignum_p256_reduce_g6_89" [pstep, ac, pout] true reduce_spec (c_tac ["p256Step", "p256Out"]));
 pmul <- cstep "p256_mul" (llvm_verify m "bignum_p256_mul_g6_88" [mw, ac, red] true mul_spec (c_tac ["p256Reduce"]));
 psqr <- cstep "p256_sqr" (llvm_verify m "bignum_p256_sqr_g6_137" [mw, ac, red] true sqr_spec (c_tac ["p256Reduce"]));
 fadd <- cstep "fx_add_mod" (llvm_verify m "bignum_fx_add_mod_g6" [ac, csub] true (addsub_spec {{ fxAdd }}) (c_tac ["condSub"]));
 fsub <- cstep "fx_sub_mod" (llvm_verify m "bignum_fx_sub_mod_g6" [ac, sb] true (addsub_spec {{ fxSub }}) (c_tac []));
+
+// The conversions, at P-256's widths: limbs_from_be(dst, s) and
+// be_from_limbs(out, src) with 8 limbs and 32 bytes, load64(dst, src)
+// and store64(dst, src) at u64[4].
+let u32s_in name = do {
+    x <- llvm_fresh_var name (llvm_array 8 i32);
+    p <- llvm_alloc_readonly_aligned 1 (llvm_array 8 i32);
+    llvm_points_to p (llvm_term x);
+    return (x, p);
+};
+let from_be_spec = do {
+    dst <- llvm_alloc_aligned 1 (llvm_array 8 i32);
+    s <- llvm_fresh_var "s" (llvm_array 32 i8);
+    sp <- llvm_alloc_readonly_aligned 1 (llvm_array 32 i8);
+    llvm_points_to sp (llvm_term s);
+    llvm_execute_func [dst, llvm_term {{ 8 : [64] }}, sp, llvm_term {{ 32 : [64] }}];
+    llvm_points_to dst (llvm_term {{ fromBe s }});
+};
+let to_be_spec = do {
+    out <- llvm_alloc_aligned 1 (llvm_array 32 i8);
+    (x, xp) <- u32s_in "x";
+    llvm_execute_func [out, llvm_term {{ 32 : [64] }}, xp, llvm_term {{ 8 : [64] }}];
+    llvm_points_to out (llvm_term {{ toBe x }});
+};
+let load_spec = do {
+    r <- arr_out 4;
+    (x, xp) <- u32s_in "x";
+    llvm_execute_func [r, xp, llvm_term {{ 8 : [64] }}];
+    llvm_points_to r (arr_val {{ load64 x }});
+};
+let store_spec = do {
+    out <- llvm_alloc_aligned 1 (llvm_array 8 i32);
+    (a, ap) <- arr_in 4 "a";
+    llvm_execute_func [out, llvm_term {{ 8 : [64] }}, ap];
+    llvm_points_to out (llvm_term {{ store64 a }});
+};
+fbe <- cstep "limbs_from_be" (llvm_verify m "bignum_limbs_from_be_g6" [] true from_be_spec (w4_unint_z3 []));
+tbe <- cstep "be_from_limbs" (llvm_verify m "bignum_be_from_limbs_g6" [] true to_be_spec (w4_unint_z3 []));
+ld <- cstep "load64" (llvm_verify m "bignum_load64_g6_148" [] true load_spec (w4_unint_z3 []));
+st <- cstep "store64" (llvm_verify m "bignum_store64_g6_150" [] true store_spec (w4_unint_z3 []));
+
+// fx_mont(r, a, b, m, m0i, special) and fx_sqr(r, a, m, m0i, special) at
+// u64[4] with special set, as P-256's curve has it: p256_mul and
+// p256_sqr (m0i unused).
+let p_in = do {
+    p <- llvm_alloc_readonly_aligned 1 (arr_t 4);
+    llvm_points_to p (arr_val {{ pLimbs }});
+    return p;
+};
+let fx_mont_spec = do {
+    r <- arr_out 4;
+    (a, ap) <- arr_in 4 "a";
+    (b, bp) <- arr_in 4 "b";
+    pp <- p_in;
+    m0i <- llvm_fresh_var "m0i" i64;
+    llvm_execute_func [r, ap, bp, pp, llvm_term m0i, llvm_term {{ 1 : [8] }}];
+    llvm_points_to r (arr_val {{ p256Mul a b }});
+};
+let fx_sqr_spec = do {
+    r <- arr_out 4;
+    (a, ap) <- arr_in 4 "a";
+    pp <- p_in;
+    m0i <- llvm_fresh_var "m0i" i64;
+    llvm_execute_func [r, ap, pp, llvm_term m0i, llvm_term {{ 1 : [8] }}];
+    llvm_points_to r (arr_val {{ p256Sqr a }});
+};
+fxmont <- cstep "fx_mont at u64[4], special" (llvm_verify m "bignum_fx_mont_g6_87" [pmul] true fx_mont_spec (c_tac ["p256Mul"]));
+fxsqr <- cstep "fx_sqr at u64[4], special" (llvm_verify m "bignum_fx_sqr_g6" [psqr] true fx_sqr_spec (c_tac ["p256Sqr"]));
+
+// fx_pow(x, e, p, m0i, r2, true) at e = p - 2 (finv) and (p + 1) / 4
+// (ec_decode_compressed's square root), for any x and r2.
+let pow_spec e = do {
+    out <- arr_out 4;
+    (x, xp) <- arr_in 4 "x";
+    ep <- llvm_alloc_readonly_aligned 1 (llvm_array 8 i32);
+    llvm_points_to ep (llvm_term e);
+    pp <- p_in;
+    m0i <- llvm_fresh_var "m0i" i64;
+    (r2, r2p) <- arr_in 4 "r2";
+    llvm_execute_func [out, xp, ep, llvm_term {{ 8 : [64] }}, pp, llvm_term m0i, r2p, llvm_term {{ 1 : [8] }}];
+    llvm_points_to out (arr_val {{ powWin x e r2 }});
+};
+let pm2 = {{ reverse (split (join (reverse pLimbs) - 2)) : [8][32] }};
+let sqrt_e = {{ reverse (split ((join (reverse pLimbs) + 1) >> 2)) : [8][32] }};
+fpow_inv <- cstep "fx_pow, e = p - 2" (llvm_verify m "bignum_fx_pow_g6" [fxmont, fxsqr] true (pow_spec pm2) (c_tac ["p256Mul", "p256Sqr"]));
+fpow_sqrt <- cstep "fx_pow, e = (p + 1) / 4" (llvm_verify m "bignum_fx_pow_g6" [fxmont, fxsqr] true (pow_spec sqrt_e) (c_tac ["p256Mul", "p256Sqr"]));
