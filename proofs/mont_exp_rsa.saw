@@ -26,9 +26,8 @@ let runs_to n w k = do {
     if eval_bool {{ `k == (256 : Integer) }} then return r256 else run_comp n 256 256 r256 r256;
 };
 
+// The theorems first, the C last (its symbolic execution takes longest).
 let exp_width n l mul_name sqr_name exp_name = do {
-    ovs <- cite_mont n mul_name sqr_name;
-    c <- modexp64 n l exp_name ovs;
     (sq, mu) <- cite_mod n;
     sb <- select_bv n;
     ts <- tab_sel n;
@@ -43,7 +42,10 @@ let exp_width n l mul_name sqr_name exp_name = do {
     lw <- loop_windows n l;
     ew <- exp_windows_bv l;
     pw <- pow_windows l;
-    mod_exp_i n l mu ld st tb r vr vo lw ew pw;
+    me <- mod_exp_i n l mu ld st tb r vr vo lw ew pw;
+    ovs <- cite_mont n mul_name sqr_name;
+    c <- modexp64 n l exp_name ovs;
+    return (me, c);
 };
 
 e16 <- exp_width 16 32 "bignum_mont_mul64_g6_16" "bignum_mont_sqr64_g6_55" "bignum_mont_modexp64_g6_50";
