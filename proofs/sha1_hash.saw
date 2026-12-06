@@ -1,0 +1,185 @@
+// SHA-1 and HMAC-SHA-1 whole, in C: goose-crypto's sha1 (sha1_init,
+// sha1_update, sha1_final), two updates in a row, and hmac(160, key, msg),
+// at the lengths below, compute specs/SHA1Hash.cry's sha1I and hmac1I,
+// which proofs/sha1_hash_fips.saw proves to be cryptol-specs' SHA-1 and
+// HMAC-SHA-1 at the same lengths.
+//
+// Under them, sha1_blocks is proved as in proofs/sha1.saw: its CPU
+// queries are ASSUMED to answer as on a CPU with neither SHA-1
+// instructions nor AVX2. The hardware paths are tested, not proved.
+//
+// Build: GOOSE_FLAGS="--no-inline-fns -O0" scripts/bitcode.sh sha1h
+
+enable_experimental;
+import "../specs/SHA1Compress.cry";
+import "../specs/SHA1Impl.cry";
+import "../specs/SHA1Hash.cry";
+
+m <- llvm_load_module "../build/sha1h.bc";
+let i8 = llvm_int 8;
+let i32 = llvm_int 32;
+let i64 = llvm_int 64;
+let step name thing = do { print (str_concat "-- " name); time thing; };
+let array_in name n ty = do {
+    x <- llvm_fresh_var name (llvm_array n ty);
+    p <- llvm_alloc_readonly_aligned 1 (llvm_array n ty);
+    llvm_points_to p (llvm_term x);
+    return (x, p);
+};
+
+/* -- the compression (as in proofs/sha1.saw) ------------------------------------ */
+
+// A u32 passed by reference: a fresh value behind its own pointer (goose's
+// C gives locals 1-byte alignment, so that is all a pointer may assume).
+let word name = do {
+    x <- llvm_fresh_var name i32;
+    p <- llvm_alloc_aligned 1 i32;
+    llvm_points_to p (llvm_term x);
+    return (x, p);
+};
+
+// sha1_ch(a, &b, c, d, &e, kw), and sha1_par, sha1_maj: e gets the round's
+// new word, b becomes rotl(b, 30).
+let round_spec f = do {
+    a <- llvm_fresh_var "a" i32;
+    (b, bp) <- word "b";
+    c <- llvm_fresh_var "c" i32;
+    d <- llvm_fresh_var "d" i32;
+    (e, ep) <- word "e";
+    kw <- llvm_fresh_var "kw" i32;
+    llvm_execute_func [llvm_term a, bp, llvm_term c, llvm_term d, ep, llvm_term kw];
+    llvm_points_to ep (llvm_term {{ f a b c d e kw }});
+    llvm_points_to bp (llvm_term {{ rot30 b }});
+};
+
+// sha1_sched(&w0, w2, w8, w13): w0 becomes the next schedule word.
+let sched_spec = do {
+    (w0, w0p) <- word "w0";
+    w2 <- llvm_fresh_var "w2" i32;
+    w8 <- llvm_fresh_var "w8" i32;
+    w13 <- llvm_fresh_var "w13" i32;
+    llvm_execute_func [w0p, llvm_term w2, llvm_term w8, llvm_term w13];
+    llvm_points_to w0p (llvm_term {{ schedImpl w0 w2 w8 w13 }});
+};
+
+// ASSUMED: the CPU queries (C shims under them).
+let no_sha_spec = do {
+    llvm_execute_func [];
+    llvm_return (llvm_term {{ 0 : [8] }});
+};
+let no_avx2_spec n = do {
+    st <- llvm_fresh_var "st" (llvm_array 5 i32);
+    st_p <- llvm_alloc_aligned 1 (llvm_array 5 i32);
+    llvm_points_to st_p (llvm_term st);
+    let len = eval_int {{ `n * 64 : [64] }};
+    data <- llvm_fresh_var "data" (llvm_array len i8);
+    data_p <- llvm_alloc_readonly_aligned 1 (llvm_array len i8);
+    llvm_points_to data_p (llvm_term data);
+    llvm_execute_func [st_p, data_p, llvm_term {{ `n * 64 : [64] }}];
+    llvm_points_to st_p (llvm_term st);
+    llvm_return (llvm_term {{ 0 : [64] }});
+};
+
+// sha1_blocks(st, data): n blocks of data into the state at st. It reads
+// goose's software-only switch (either value), which it keeps.
+let blocks_spec n = do {
+    llvm_alloc_global "gs_globals_main";
+    soft <- llvm_fresh_var "soft" i8;
+    let sw = llvm_field (llvm_global "gs_globals_main") "bignum_sha1_soft_only_g6";
+    llvm_points_to sw (llvm_term soft);
+    st <- llvm_fresh_var "st" (llvm_array 5 i32);
+    st_p <- llvm_alloc_aligned 1 (llvm_array 5 i32);
+    llvm_points_to st_p (llvm_term st);
+    let len = eval_int {{ `n * 64 : [64] }};
+    data <- llvm_fresh_var "data" (llvm_array len i8);
+    data_p <- llvm_alloc_readonly_aligned 1 (llvm_array len i8);
+    llvm_points_to data_p (llvm_term data);
+    llvm_execute_func [st_p, data_p, llvm_term {{ `n * 64 : [64] }}];
+    llvm_points_to st_p (llvm_term {{ compressBlocksImpl`{n} st (split data) }});
+    llvm_points_to sw (llvm_term soft);
+};
+
+/* -- the hasher and HMAC ---------------------------------------------------------- */
+
+// goose's software-only switch for SHA-1 (either value), which every spec
+// keeps.
+let sw = llvm_field (llvm_global "gs_globals_main") "bignum_sha1_soft_only_g6";
+let globals_pre = do {
+    llvm_alloc_global "gs_globals_main";
+    soft <- llvm_fresh_var "soft" i8;
+    llvm_points_to sw (llvm_term soft);
+    return soft;
+};
+let globals_post soft = llvm_points_to sw (llvm_term soft);
+
+// sha1(data) for an n-byte message, into out.
+let hash_spec n = do {
+    soft <- globals_pre;
+    (data, pd) <- array_in "data" n i8;
+    out <- llvm_alloc_aligned 1 (llvm_array 20 i8);
+    llvm_execute_func [pd, llvm_term {{ `n : [64] }}, out];
+    llvm_points_to out (llvm_term {{ sha1I`{n} data }});
+    globals_post soft;
+};
+// Two updates, of a then b.
+let hash2_spec na nb = do {
+    soft <- globals_pre;
+    (a, pa) <- array_in "a" na i8;
+    (b, pb) <- array_in "b" nb i8;
+    out <- llvm_alloc_aligned 1 (llvm_array 20 i8);
+    llvm_execute_func [pa, llvm_term {{ `na : [64] }}, pb, llvm_term {{ `nb : [64] }}, out];
+    llvm_points_to out (llvm_term {{ sha1I (a # b) }});
+    globals_post soft;
+};
+
+// hmac(160, key, msg): its results come back through goose's data stacks
+// (gs_stks), from 0 up; each top is restored.
+let stacks n size = do {
+    llvm_alloc_global "gs_stks";
+    stks <- llvm_alloc (llvm_array n (llvm_alias "struct.gs_stack"));
+    llvm_points_to (llvm_global "gs_stks") stks;
+    bufs <- for (eval_list {{ [0 .. n - 1] : [n][8] }}) (\i -> do {
+        buf <- llvm_alloc (llvm_array size i8);
+        llvm_points_to (llvm_elem (llvm_elem stks (eval_int i)) 0) (llvm_elem buf 0);
+        return buf;
+    });
+    return (stks, bufs);
+};
+let stacks_post n stks bufs = do {
+    llvm_points_to (llvm_global "gs_stks") stks;
+    for (eval_list {{ [0 .. n - 1] : [n][8] }}) (\i ->
+        llvm_points_to (llvm_elem (llvm_elem stks (eval_int i)) 0) (llvm_elem (nth bufs (eval_int i)) 0));
+    return ();
+};
+let hmac_spec k n long = do {
+    soft <- globals_pre;
+    (stks, bufs) <- stacks 4 4096;
+    (key, pk) <- array_in "key" k i8;
+    (msg, pm) <- array_in "msg" n i8;
+    out <- llvm_alloc_aligned 1 (llvm_array 20 i8);
+    llvm_execute_func [pk, llvm_term {{ `k : [64] }}, pm, llvm_term {{ `n : [64] }}, out, llvm_term {{ 0 : [64] }}];
+    llvm_points_to out (llvm_term (if long then {{ hmac1LongI key msg }} else {{ hmac1I key msg }}));
+    stacks_post 4 stks bufs;
+    globals_post soft;
+};
+
+let parts = ["chE", "parE", "majE", "rot30", "schedImpl"];
+let un = ["compressImpl"];
+ch    <- llvm_verify m "bignum_sha1_ch_g6" [] true (round_spec {{ chE }}) (w4_unint_z3 []);
+par   <- llvm_verify m "bignum_sha1_par_g6" [] true (round_spec {{ parE }}) (w4_unint_z3 []);
+maj   <- llvm_verify m "bignum_sha1_maj_g6" [] true (round_spec {{ majE }}) (w4_unint_z3 []);
+sched <- llvm_verify m "bignum_sha1_sched_g6" [] true sched_spec (w4_unint_z3 []);
+no_sha <- llvm_unsafe_assume_spec m "cpu_hardware_sha1_g3" no_sha_spec;
+no_avx2 <- for [1, 2, 3] (\n -> llvm_unsafe_assume_spec m "cpu_sha1_blocks_avx2_g3_8" (no_avx2_spec n));
+blocks_ovs <- step "sha1_blocks" (for [1, 2, 3] (\n ->
+    llvm_verify m "bignum_sha1_blocks_g6_1" (concat [ch, par, maj, sched, no_sha] no_avx2) true (blocks_spec n) (w4_unint_z3 parts)));
+// The empty message is a constant: SAW evaluates its compression, so the
+// goal does too.
+step "sha1, bytes: 0" (llvm_verify m "sha1_g" blocks_ovs true (hash_spec 0) (w4_unint_z3 []));
+for [1, 20, 55, 56, 63, 64, 65, 119, 120, 128, 191] (\n ->
+    step (str_concat "sha1, bytes: " (show n)) (llvm_verify m "sha1_g" blocks_ovs true (hash_spec n) (w4_unint_z3 un)));
+for [(3, 70), (40, 40), (64, 32), (64, 64), (10, 118)] (\(na, nb) ->
+    step (str_concat "two updates, bytes: " (show (eval_int {{ `na + `nb : [16] }}))) (llvm_verify m "sha1_2_g" blocks_ovs true (hash2_spec na nb) (w4_unint_z3 un)));
+for [(20, 0, false), (20, 50, false), (64, 100, false), (16, 64, false), (100, 20, true)] (\(k, n, long) ->
+    step (str_concat "hmac_sha1, key and message bytes: " (show (eval_int {{ `k * 1000 + `n : [32] }}))) (llvm_verify m "hmac_sha1_g" blocks_ovs true (hmac_spec k n long) (w4_unint_z3 un)));
+print "Proved: sha1 and hmac(160, ...) compute sha1I and hmac1I at the lengths above";

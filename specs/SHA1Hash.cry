@@ -1,0 +1,65 @@
+/*
+ * SHA-1 of a whole message (FIPS 180-4 §5.1.1 padding, §6.1.2 over each
+ * block) and HMAC-SHA-1 (RFC 2104) on it: the forms goose-crypto's
+ * streaming hasher and hmac(160, ...) are proved to compute
+ * (proofs/sha1_hash.saw), on SHA1Impl.cry's compression, each proved equal
+ * to cryptol-specs' SHA1 hashBytes and HMAC_SHA1 hmac at the lengths proved
+ * (proofs/sha1_hash_fips.saw).
+ */
+module SHA1Hash where
+
+import SHA1Compress
+import SHA1Impl (compressBlocksImpl)
+import Primitive::Keyless::Hash::SHA1::Specification as Spec
+import Primitive::Symmetric::MAC::HMAC::Instantiations::HMAC_SHA1 as HMAC
+
+// The message, 0x80, zeros and the bit length (big-endian), in blocks.
+padMsg : {l} (fin l, 61 >= width l) => [l][8] -> [(l + 9) /^ 64]Block
+padMsg m = split (m # [0x80] # (zero : [64 * ((l + 9) /^ 64) - l - 9][8]) # (split (8 * (`l : [64])) : [8][8]))
+
+/* -- As the C proofs conclude: on SHA1Impl.cry's compression ------------------- */
+
+// The digest: the state after every block, big-endian.
+sha1I : {l} (fin l, 61 >= width l) => [l][8] -> [20][8]
+sha1I m = split (join (compressBlocksImpl H0 (padMsg m)))
+
+// HMAC-SHA-1 for a key of at most 64 bytes (a longer key is hashed
+// first): H((K ^ opad) || H((K ^ ipad) || m)), K zero-padded to 64 bytes.
+hmac1I : {k, n} (fin k, 64 >= k, fin n, 60 >= width n) => [k][8] -> [n][8] -> [20][8]
+hmac1I key msg = sha1I ((kp ^ (repeat 0x5c : [64][8])) # sha1I ((kp ^ (repeat 0x36 : [64][8])) # msg))
+  where kp = key # (zero : [64 - k][8])
+
+hmac1LongI : {k, n} (fin k, k > 64, 61 >= width k, fin n, 60 >= width n) => [k][8] -> [n][8] -> [20][8]
+hmac1LongI key msg = hmac1I (sha1I key) msg
+
+/* -- Statements about cryptol-specs, kept here (one import of each) ------------ */
+
+// cryptol-specs' SHA-1, named here so that proofs can name it.
+specSha1 : {l} (fin l, 61 >= width l) => [l][8] -> [20][8]
+specSha1 m = Spec::hashBytes m
+
+// The theorem proofs/sha1_hash_fips.saw proves, at its lengths: SHA-1 as
+// goose-crypto computes it is cryptol-specs'.
+sha1IsSpec : {l} (fin l, 61 >= width l) => [l][8] -> Bit
+sha1IsSpec m = sha1I m == specSha1 m
+
+// cryptol-specs' HMAC-SHA-1, named here, and the same written over
+// specSha1 (its H: compared by evaluation).
+specHmac1 : {k, n} (fin k, 64 >= k, fin n, 60 >= width n) => [k][8] -> [n][8] -> [20][8]
+specHmac1 key msg = HMAC::hmac key msg
+
+specHmac1Long : {k, n} (fin k, k > 64, 61 >= width k, fin n, 60 >= width n) => [k][8] -> [n][8] -> [20][8]
+specHmac1Long key msg = HMAC::hmac key msg
+
+hmac1ByHash : {k, n} (fin k, 64 >= k, fin n, 60 >= width n) => [k][8] -> [n][8] -> [20][8]
+hmac1ByHash key msg = specSha1 ((kp ^ (repeat 0x5c : [64][8])) # specSha1 ((kp ^ (repeat 0x36 : [64][8])) # msg))
+  where kp = key # (zero : [64 - k][8])
+
+hmac1ByHashLong : {k, n} (fin k, k > 64, 61 >= width k, fin n, 60 >= width n) => [k][8] -> [n][8] -> [20][8]
+hmac1ByHashLong key msg = hmac1ByHash (specSha1 key) msg
+
+hmac1IsSpec : {k, n} (fin k, 64 >= k, fin n, 60 >= width n) => [k][8] -> [n][8] -> Bit
+hmac1IsSpec key msg = hmac1I key msg == specHmac1 key msg
+
+hmac1LongIsSpec : {k, n} (fin k, k > 64, 61 >= width k, fin n, 60 >= width n) => [k][8] -> [n][8] -> Bit
+hmac1LongIsSpec key msg = hmac1LongI key msg == specHmac1Long key msg

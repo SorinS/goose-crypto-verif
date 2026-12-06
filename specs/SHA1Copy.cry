@@ -1,0 +1,107 @@
+/*
+ * cryptol-specs' SHA-1 (Primitive/Keyless/Hash/SHA1/Specification.cry),
+ * copied: its compression is private there, so it is copied here, its
+ * definitions as they are (the documentation comments left out), all of
+ * them public, and proofs/sha1_hash_fips.saw proves this copy's hashBytes
+ * equal to cryptol-specs' (the same code, by evaluation) and its rounds and
+ * schedule equal to SHA1Compress.cry's.
+ * Copyright (c) Galois Inc., BSD 3-Clause (see cryptol-specs' LICENSE).
+ */
+module SHA1Copy where
+
+type constraint ValidMessageLength l = (l < 2 ^^ 64)
+
+type w = 32
+
+type m = 512
+
+type BlockSize = m
+
+type DigestSize = 160
+
+hash: {l} (ValidMessageLength l) => [l] -> [DigestSize]
+hash M = sha1 M
+
+hashBytes: {l} (ValidMessageLength (8 * l)) => [l][8] -> [DigestSize / 8][8]
+hashBytes M = groupBy`{8} (hash (join M))
+
+ROTL: {n} (n < w) => [w] -> [w]
+ROTL x = x <<< `n
+
+Ch: [w] -> [w] -> [w] -> [w]
+Ch x y z = (x && y) ^ (~x && z)
+
+Parity: [w] -> [w] -> [w] -> [w]
+Parity x y z = x ^ y ^ z
+
+Maj: [w] -> [w] -> [w] -> [w]
+Maj x y z = (x && y) ^ (x && z) ^ (y && z)
+
+f: {t} (t <= 79) => [w] -> [w] -> [w] -> [w]
+f x y z | t <= 19 => Ch x y z
+        | t <= 39 => Parity x y z
+        | t <= 59 => Maj x y z
+        | t <= 79 => Parity x y z
+
+K: {t} (t <= 79) => [w]
+K | t <= 19 => 0x5a827999
+  | t <= 39 => 0x6ed9eba1
+  | t <= 59 => 0x8f1bbcdc
+  | t <= 79 => 0xca62c1d6
+
+type LengthBits = 2 * w
+
+type NumBlocks L = (L + 1 + LengthBits) /^ BlockSize
+
+pad : {L} (ValidMessageLength L) => [L] -> [NumBlocks L * BlockSize]
+pad M = M # 0b1 # zero # (`L : [LengthBits])
+
+parse : {N} () => [N * BlockSize] -> [N][BlockSize]
+parse M = split M
+
+type LetterVars = ([w], [w], [w], [w], [w])
+
+H0: LetterVars
+H0 = (  0x67452301
+      , 0xefcdab89
+      , 0x98badcfe
+      , 0x10325476
+      , 0xc3d2e1f0
+      )
+
+sha1: {l} (ValidMessageLength l) => [l] -> [DigestSize]
+sha1 M = h0 # h1 # h2 # h3 # h4
+  where
+    // Step 1: The message is padded and parsed.
+    M_t = parse (pad M)
+    // Step 2: Each block is processed in order.
+    // The final message digest is the output.
+    (h0, h1, h2, h3, h4) = foldl sha1Block H0 M_t
+
+messageSchedule: [BlockSize] -> [80][w]
+messageSchedule M_t = W
+  where
+    W = (groupBy `{w} M_t) # [
+        ROTL `{1} (W@(t-3) ^ W@(t-8) ^ W@(t-14) ^ W@(t-16))
+        | t <- [16..79]
+        ]
+
+mixOne: {t} (t <= 79) => LetterVars -> [w] -> LetterVars
+mixOne (a, b, c, d, e) W_t = (a', b', c', d', e')
+  where
+    T = ROTL `{5} a + f `{t} b c d + e + K `{t} + W_t
+    e' = d
+    d' = c
+    c' = ROTL `{30} b
+    b' = a
+    a' = T
+
+mix: {t} (t <= 79) => LetterVars -> [80][w] -> LetterVars
+mix h W | t < 79 => mix `{t + 1} (mixOne `{t} h (W@`t)) W
+        | t == 79 => mixOne `{t} h (W@`t)
+
+sha1Block: LetterVars -> [BlockSize] -> LetterVars
+sha1Block (h0, h1, h2, h3, h4) M_t = (a + h0, b + h1, c + h2, d + h3, e + h4)
+  where
+    W = messageSchedule M_t
+    (a, b, c, d, e) = mix `{0} (h0, h1, h2, h3, h4) W
