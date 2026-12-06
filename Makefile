@@ -3,7 +3,7 @@
 #   make                  this list of targets
 #   make list             the proofs: what each proves, how long it takes, whether it holds
 #   make quick            the quick proofs (about 22 min)
-#   make all              every proof (about 7 h; ML-KEM's K-PKE alone is 3 h 30 min)
+#   make all              every proof (about 7 h 30 min; ML-KEM's K-PKE alone is 3 h 30 min)
 #   make poly1305_fips    one proof, by its name in proofs/ (make list names them)
 #   make status           which proofs hold, failed or were not run
 #   make bitcode          the bitcode, from harness/ (built as needed by the proofs)
@@ -93,7 +93,7 @@ list:
 	row sha512           $(call group,sha512)           "30 s"     "SHA-512's compression (C) against FIPS 180-4 (SHA-384 and SHA-512/t's too)"; \
 	row sha512_hash      $(call group,sha512_hash)      "2 min"    "SHA-512, -384, -512/224, -512/256, HMAC-SHA-512/384 whole (C) against their Cryptol forms"; \
 	row sha512_hash_fips $(call group,sha512_hash_fips) "4 min"    "SHA-512, -384, -512/224, -512/256, HMAC-SHA-512/384 (Cryptol) against cryptol-specs"; \
-	row sha512_hash_lengths $(call group,sha512_hash_lengths) "~1 h" "SHA-512 (Cryptol) against cryptol-specs at every length up to 511 bytes"; \
+	row sha512_hash_lengths $(call group,sha512_hash_lengths) "29 min" "SHA-512 (Cryptol) against cryptol-specs at every length up to 511 bytes"; \
 	row sha1             $(call group,sha1)             "4 s"      "SHA-1's compression (C) against FIPS 180-4"; \
 	row sha1_hash        $(call group,sha1_hash)        "11 s"     "SHA-1 and HMAC-SHA-1 whole (C) against their Cryptol forms"; \
 	row sha1_hash_fips   $(call group,sha1_hash_fips)   "30 s"     "SHA-1 and HMAC-SHA-1 (Cryptol) against cryptol-specs"; \
