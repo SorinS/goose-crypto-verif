@@ -1,0 +1,94 @@
+/*
+ * RFC 7748's X25519 as cryptol-specs' Common::EC::Curve25519 writes it,
+ * with its ladder's step named (stepRfc) so that a proof can take the
+ * ladder a run of steps at a time, and with the scalar's bits a parameter
+ * (ladderRfc), so that it states both cryptol-specs' X25519 and RFC
+ * 7748's.
+ *
+ * They differ. RFC 7748 §5 decodes the clamped scalar as an integer, in
+ * [2^254, 2^255 - 8], and the ladder takes its bits. cryptol-specs'
+ * decodeScalar25519 returns it in Z p, reduced mod p = 2^255 - 19, so for
+ * the two clamped scalars above p, 2^255 - 16 and 2^255 - 8 (32 of the
+ * 2^256 byte strings: each with the low three bits of byte 0 and the top
+ * bit of byte 31 free), cryptol-specs' X25519 multiplies by 3 and 11
+ * instead. For instance, for the scalar of 32 bytes 0xff and u = 9,
+ * RFC 7748 gives 847c0d2c...aa5a22 (Python's reference code, and
+ * goose-crypto), cryptol-specs a2235435...4c066f. x25519Rfc is RFC 7748's;
+ * proofs/x25519.saw proves goose-crypto computes it for every input, and
+ * that it is cryptol-specs' X25519 for every scalar whose clamped value is
+ * below p.
+ */
+module X25519Rfc where
+
+import Common::EC::Curve25519 (decodeUCoordinate, encodeUCoordinate, decodeScalar25519, cswap')
+import Common::utils (ZtoBV)
+
+type p = 2 ^^ 255 - 19
+
+// The ladder's state: x_1, x_2, z_2, x_3, z_3, swap.
+type St = (Z p, Z p, Z p, Z p, Z p, [255])
+
+// cryptol-specs' loop body, word for word, with the scalar's bits k a
+// parameter, in two parts: the bit k_t it takes from k (stepRfc), and
+// what it does with it (stepB: the swaps, then the arithmetic, arithRfc).
+// proofs/x25519.saw checks that ladderRfc, so cut up, is cryptol-specs'
+// X25519 term for term (by conversion, nothing evaluated).
+stepRfc : [255] -> St -> Integer -> St
+stepRfc k s t = stepB ((k >> t) && 1) s
+
+stepB : [255] -> St -> St
+stepB k_t (x1, x2, z2, x3, z3, swap) = (x1', x2', z2', x3', z3', swap')
+    where
+        swapt = swap ^ k_t
+        (x2s, x3s) = cswap' swapt (x2, x3)
+        (z2s, z3s) = cswap' swapt (z2, z3)
+        swap' = zext [k_t ! 0]
+        (x1', x2', z2', x3', z3') = arithRfc (x1, x2s, z2s, x3s, z3s)
+
+arithRfc : (Z p, Z p, Z p, Z p, Z p) -> (Z p, Z p, Z p, Z p, Z p)
+arithRfc (x1, x2s, z2s, x3s, z3s) = (x1', x2', z2', x3', z3')
+    where
+        a24 = 121665
+        A = x2s + z2s
+        AA = A^^2
+        B = x2s - z2s
+        BB = B^^2
+        E = AA - BB
+        C = x3s + z3s
+        D = x3s - z3s
+        DA = D * A
+        CB = C * B
+        x1' = x1
+        x3' = (DA + CB) ^^ 2
+        z3' = x1 * (DA - CB) ^^ 2
+        x2' = AA * BB
+        z2' = E * (AA + a24 * E)
+
+// The 255 steps, then the final swaps, the inversion and the encoding,
+// as cryptol-specs' X25519 does them for the scalar's bits k and the
+// u-coordinate u.
+ladderRfc : [255] -> Z p -> [32][8]
+ladderRfc k u = encodeUCoordinate `{255, 32} rzp
+    where
+        (x1l, x2l, z2l, x3l, z3l, swapl) = foldl (stepRfc k) (u, 1 : Z p, 0 : Z p, u, 1 : Z p, 0 : [255]) (reverse [0 .. 255 - 1])
+        (x2ls, x3ls) = cswap' swapl (x2l, x3l)
+        (z2ls, z3ls) = cswap' swapl (z2l, z3l)
+        rzp = x2ls * (z2ls ^^ `(p - 2))
+
+// The clamped scalar's bits, as RFC 7748's decodeScalar25519 makes them:
+// an integer below 2^255, not reduced mod p.
+clampBits : [32][8] -> [255]
+clampBits k0 = drop`{1} (join (reverse k3))
+    where
+        k1 = update k0 0 ((k0@0) && 248)
+        k2 = update k1 31 ((k1@31) && 127)
+        k3 = update k2 31 ((k2@31) || 64)
+
+// RFC 7748's X25519.
+x25519Rfc : [32][8] -> [32][8] -> [32][8]
+x25519Rfc kb ub = ladderRfc (clampBits kb) (decodeUCoordinate `{255} ub)
+
+// cryptol-specs' X25519 in the same terms: the scalar's bits are those of
+// decodeScalar25519's value in Z p.
+x25519Spec : [32][8] -> [32][8] -> [32][8]
+x25519Spec kb ub = ladderRfc (ZtoBV (decodeScalar25519 kb)) (decodeUCoordinate `{255} ub)
