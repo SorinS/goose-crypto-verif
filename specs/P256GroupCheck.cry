@@ -1,0 +1,38 @@
+/*
+ * P256Group.cry's affine law, checked against cryptol-specs' P-256
+ * (Common::EC::PrimeField::Instantiations::P256, its PFEC add and double)
+ * on multiples of the base point. A test, not a proof: SAW does not
+ * evaluate recip in Z p, which both sides divide with. Run:
+ *
+ *   cd specs && cryptol -b P256GroupCheck.icry
+ */
+module P256GroupCheck where
+
+import P256Group
+import Common::EC::PrimeField::Instantiations::P256 as EC
+
+type Q = EC::q
+
+pair : EC::Point -> (Z Q, Z Q)
+pair p = case p of
+    EC::Affine x y -> (x, y)
+    EC::Infinity -> (0, 0)
+
+mult : Integer -> EC::Point
+mult k = EC::scmul (1 + k % (`EC::n - 1)) EC::G
+
+// The base point is on P256Group.cry's curve.
+gOnCurve : Bit
+gOnCurve = onCurve (pair EC::G)
+
+// The double of k G, and the sum of k1 G and k2 G (distinct x), are
+// cryptol-specs'.
+dblAgrees : Integer -> Bit
+dblAgrees k = pair (EC::double p) == dblAff (pair p) /\ onCurve (pair p)
+  where p = mult k
+
+addAgrees : Integer -> Integer -> Bit
+addAgrees k1 k2 = (pair p1).0 == (pair p2).0 \/ pair (EC::add p1 p2) == addAff (pair p1) (pair p2)
+  where
+    p1 = mult k1
+    p2 = mult k2

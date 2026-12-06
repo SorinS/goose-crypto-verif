@@ -1,0 +1,5 @@
+:l P256GroupCheck.cry
+:set tests=10
+:prove gOnCurve
+:check dblAgrees
+:check addAgrees

@@ -9,7 +9,10 @@ Copyright Galois Inc., BSD 3-Clause (LICENSE, beside this file).
   `1.6 (68eed5f release-1.6)`), in the release archive's `deps/cryptol-specs`.
 - The set is the closure found by loading every spec in `specs/` and the
   three ML-KEM instantiations with only this directory and `specs/` on
-  CRYPTOLPATH; the test vectors are left out.
+  CRYPTOLPATH; the test vectors are left out. The prime-field elliptic
+  curves (`Common/EC/PrimeField/PFEC.cry`, its P-256 instantiation, and
+  `Common/utils.cry`, which it imports) are here for
+  `specs/P256GroupCheck.cry`, which tests P-256's group law against them.
 - To update: copy the same paths from a newer cryptol-specs, rerun the
   proofs, and refresh the hashes below (`shasum -a 256`).
 
@@ -39,4 +42,7 @@ ed72c961416cc0a01ac23c55b1b040c07bc54aec9a391771a95e331ebad2c8aa  Primitive/Symm
 36d2a29a942e57c4379e400caf7f6456baa7cfd3765634859faba5537d9b44b8  Primitive/Keyless/Hash/SHA3/SHA3.cry
 bbf326408bb909c15d52d1a245663101f2c0d84252b9b54acc5e2b0afc4c4093  Primitive/Keyless/Hash/SHA3/Specification.cry
 c5994bcf01c4de9e1dc1d852c200cd0fc34e86c9f84ce50d8380f6b7b36b9721  Primitive/Symmetric/Cipher/Stream/chacha20.cry
+70f2bc1a0c673923745670f213651f95aeda4c84c09ea169f48d472e62b69ad0  Common/EC/PrimeField/Instantiations/P256.cry
+488355254941d1453a27e44d62ca5e2b7ad792a1762cb5c0c6a174078a5fab74  Common/EC/PrimeField/PFEC.cry
+f0cce5030aab00944a67dfde02e187bae692ee091bd334c7378813acba36d7b2  Common/utils.cry
 ```

@@ -13,8 +13,9 @@ seed, encapsulation and decapsulation, in C, equal to FIPS 203's internal
 algorithms, given its matrix sampling and three runtime primitives SAW
 cannot execute), and SHA-256, SHA-512, SHA-384, SHA-512/224, SHA-512/256,
 SHA-1 and their HMACs, ChaCha20 encryption, Poly1305 and ChaCha20-Poly1305
-encryption at the lengths proved, and X25519's field
-arithmetic mod 2^255 - 19 (Poly1305 and X25519's field given one admitted
+encryption at the lengths proved, X25519's field arithmetic mod
+2^255 - 19, and P-256's field arithmetic and point formulas, the latter
+against its group law (Poly1305 and the two fields given one admitted
 fact, the integer value of a 64 x 64 product):
 [Status](#status) lists what is proved and what is assumed.
 
@@ -60,6 +61,23 @@ fact, the integer value of a 64 x 64 product):
     they compute mod p = 2^255 - 19 (in integers and in Z p, with the limb
     bounds each accepts and returns), the chain in Z p, and the lemmas the
     proof goes through.
+  - `P256Limbs.cry`: P-256's field arithmetic as goose-crypto computes it
+    in four 64-bit limbs in Montgomery form (R = 2^256): the product's
+    rows, the square's cross products, doubling and squares, the four
+    reduction steps, the conditional subtraction, addition and
+    subtraction mod p, the conversions between bytes and limbs, and
+    fx_pow's windowed exponentiation: each operation the C's steps.
+    `P256Proof.cry`: what they compute (in integers, in Z p, and in
+    Montgomery form, for canonical inputs below p) and the lemmas the
+    proof goes through.
+  - `P256Point.cry`: P-256's Jacobian point formulas (a = -3) as
+    goose-crypto computes them over the field operations, with the
+    selections around the point at infinity, and the same formulas in Z
+    p; `P256Trace.cry` the formulas' values in order, which the proof
+    goes through a value at a time (written out, with
+    `proofs/p256_trace.saw`, by `scripts/p256_trace.py`). `P256Group.cry`: P-256's group law, with and without the
+    division, and the theorems that the formulas compute it.
+    `P256GroupCheck.cry` tests the law against cryptol-specs' P-256.
   - `MLKEMPoly.cry`: FIPS 203's encodings and compression, and bit-vector
     forms of them, each proved equal to its FIPS function.
   - `MLKEMNTT.cry`: FIPS 203's NTT, NTT^-1 and MultiplyNTTs, and the i16,
@@ -104,7 +122,7 @@ compiler lives beside this repository in `goose-verif.git` (goose's
 ```sh
 make                    # the targets and what they do
 make list               # the proofs: what each proves, how long it takes, whether it holds now
-make quick              # the quick proofs (about 22 min)
+make quick              # the quick proofs (about 27 min)
 make all                # every proof (about 7 h 30 min)
 make poly1305_fips      # one proof, by its name in proofs/
 make status             # which proofs hold for the current files
@@ -165,6 +183,8 @@ an override:
 | ML-KEM (Cryptol level) | `MLKEMKEM.cry`'s `keysFromSeedBV`, `encapsBV`, `decapsBV` (goose-crypto's `mlkem_keys_from_seed`, `mlkem_encaps_with`, `mlkem_decaps_dk`), for k = 2, 3, 4 | FIPS 203's ML-KEM.KeyGen_internal, Encaps_internal and Decaps_internal (`MLKEMFIPS.cry`): G, H and J as the lane sponges through `proofs/sha3.saw`'s lemmas, then the K-PKE theorems above; and `ekOK`, `dkOK` are FIPS 203's input checks (`proofs/mlkem_kem_fips.saw`) | 10 min |
 | ML-KEM (C) | `mlkem_keys_from_seed_into`, `mlkem_encaps_with_into`, `mlkem_decaps_dk_into`, for k = 2, 3, 4, with `mlkem_ek_ok` proved and the K-PKE, matrix, decode12 and hash overrides cited from their files | `MLKEMKEM.cry`'s forms on the inputs they accept; false and nothing written for the others (`proofs/mlkem_kem.saw`) | 37 min |
 | X25519 field arithmetic | `fe_add`, `fe_sub`, `fe_sub_lazy`, `fe_carry` (`fe_carry_limbs`), `fe_mul`, `fe_sq`, `fe_mul_a24` (with `fe_mac`, `fe_reduce_wide`, `cpu::mul_wide`, `cpu::add_carry`), `fe_cswap`, `fe_from_bytes`, `fe_to_bytes`, `fe_sqn`, `fe_invert` | `X25519Limbs.cry`'s limb forms, each proved to be its operation mod p = 2^255 - 19 in Z p (`X25519Proof.cry`): `fe_mul`, `fe_sq` and `fe_mul_a24` for limbs below 2^54, `fe_sub` for a minuend below 2^63 and a subtrahend up to 2^55 - 304, `fe_add` (exact) below 2^63, `fe_carry` for any limbs, each returning limbs below 2^51 + 2^18 (two such added are below 2^54 again); `fe_to_bytes` the canonical encoding, the value mod p, for any limbs; `fe_from_bytes` the 32 bytes' value with the top bit dropped; `fe_cswap` a swap for bit 1 and none for 0. And `fe_sqn` (at the n `fe_invert` passes) and `fe_invert`: for limbs below 2^54, `fe_invert`'s ref10 addition chain of squarings and products in Z p (`invChainZ`), each value reduced; that the chain is z^(p - 2) is not proved yet. A 64 x 64 product's integer value ADMITTED (Poly1305's `mulInt`) (`proofs/x25519_field.saw`) | 3 min 40 s |
+| P-256 field arithmetic | `p256_mul`, `p256_sqr` (with `p256_reduce`, `p256_step`, `p256_out`, `cond_sub64`, `cpu::mul_wide`, `cpu::add_carry`, `cpu::sub_borrow`), `fx_add_mod` and `fx_sub_mod` at u64[4] (the engine's `fxa`, `fxs`; negation is `fx_sub_mod` from 0), `fx_mont` and `fx_sqr` at u64[4] with P-256's flag set, `limbs_from_be`, `be_from_limbs` (32 bytes, 8 limbs), `load64`, `store64`, and `fx_pow` at e = p − 2 (`finv`) and (p + 1)/4 (point decompression's square root) | `P256Limbs.cry`'s limb forms, each proved to be its operation in Z p (`P256Proof.cry`), p = 2^256 − 2^224 + 2^192 + 2^96 − 1: for canonical inputs (below p), canonical outputs, and `p256_mul` a b R^-1 (p256_reduce: t R^-1 for t < p R), `p256_sqr` a^2 R^-1, so that on the elements limbs stand for in Montgomery form (mv f = f R^-1) they are the product and square; `fx_add_mod` and `fx_sub_mod` the sum and difference mod p (in either form), negation; from_mont and to_mont (`p256_mul` by 1 and by R^2 mod p) out of and into Montgomery form; the byte conversions the 32 bytes' big-endian value and back. `fx_pow` computes its windowed form over `p256_mul` and `p256_sqr`; its value in Z p (x^e) is not proved yet. A 64 x 64 product's integer value ADMITTED (Poly1305's `mulInt`) (`proofs/p256_field.saw`) | 1 min 45 s |
+| P-256 point formulas | `fx_jdbl`, `fx_jadd` (with `fx_jadd_hr`), `fx_jadd_complete`, `fx_jmadd` (with `fx_jmadd_hr`), `fx_to_jac`, `fx_from_jac` at u64[4], over `fxm`, `fxq`, `fxa`, `fxs` (proved here over the field's proofs, `fxa` also with both operands the same), with `fx_is_zero`, `fx_select` and `ct_mask` executed | `P256Point.cry`'s limb forms; on canonical limbs, the formulas in Z p on the elements the limbs stand for (`jdblZ`, `jaddZ`, `jmaddZ`, `toJacZ`, `fromJacZ`), `fx_jadd` and `fx_jmadd` returning the other point when one is at infinity; in limbs, `fx_jadd_complete` is `fx_jdbl` when H = r1 = 0 with neither point at infinity and `fx_jadd` otherwise; and those formulas against P-256's group law (`P256Group.cry`, a = −3), division-free: for points (x z², y z³, z), the result's X3·d² = nx·Z3² and Y3·d³ = ny·Z3³, where the law's x3 = nx/d², y3 = ny/d³ (d = 2y for a doubling, x2 − x1 for a sum), and Z3 = d z⁴ for a doubling, 2(z1 z2)³(x2 − x1) for a sum (0 when x1 = x2), 2 z1³(x2 − x1) for a mixed sum. The affine law is tested equal to cryptol-specs' P-256 on random multiples of G. ASSUMES `ct_barrier_u32` returns its input; `mulInt` as above (`proofs/p256_point.saw`, which includes `p256_field.saw`) | 4 min 26 s |
 
 Each proof also shows that the function cannot reach the runtime's
 failures (bounds, asserts) on the inputs it covers.
@@ -199,6 +219,30 @@ What is checked rather than proved:
   and products as the C does them); that the chain is z^(p - 2), RFC
   7748's inversion, is a fact about exponents the solvers do not prove,
   and is not proved yet.
+- The P-256 field proof admits the same fact, `mulInt`, for the 16
+  products of a multiplication's rows, the 10 of a squaring and the one of
+  each reduction step (a product by the constant 2^64 - 2^32 + 1), and
+  nothing else. Which code runs: goose-crypto's curves go through
+  `bignum/ec.goose`'s fixed-width engine, at u64[4] for the 256-bit ones;
+  `fx_mont` and `fx_sqr` there take `p256_mul` and `p256_sqr` when the
+  curve's special flag is set (`ec_special`: P-256's p), and `mont_mul64`
+  otherwise (brainpoolP256r1, secp256k1); arithmetic mod n (ECDSA) is
+  `mont.goose`'s on every curve and is not covered. On this path the only
+  C-shim functions are `src/cpu.h`'s `gslc_mul_wide`, `gslc_add_carry`
+  and `gslc_sub_borrow`, which the proof executes as clang compiles them.
+  `fx_pow` is proved to compute its windows over the proved
+  multiplication; that this is x^(p - 2), the inverse, is not proved yet.
+- P-256's point formulas are proved for points not at infinity in the
+  division-free form above: where d and Z3 are nonzero it says X3/Z3^2 =
+  x3 and Y3/Z3^3 = y3, the law's. An addition with x1 = x2 gives Z3 = 0,
+  infinity, which is right for p = -q and wrong for p = q: goose-crypto's
+  comments argue its scalar multiplications never add p to itself
+  through `fx_jadd` and `fx_jmadd` (`fx_mul_jac`'s last addition is
+  `fx_jadd_complete`), which is not proved here. `ct_barrier_u32`, an
+  empty inline asm under the constant-time masks of the selections, is
+  ASSUMED to return its input. The scalar multiplications, the table of
+  multiples of G, the variable-time additions of verification, ECDH and
+  ECDSA are not proved yet.
 - ChaCha20-Poly1305 decryption is proved down to `Poly1305Limbs.cry`'s
   `aeadDecryptImpl` (the plaintext when the tag is `polyImpl`'s, zeros when
   not), which is not compared with an RFC 8439 decryption:
