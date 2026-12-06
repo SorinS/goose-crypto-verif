@@ -1,0 +1,131 @@
+/*
+ * SHA-512, SHA-384, SHA-512/224 and SHA-512/256 of a whole message (FIPS
+ * 180-4 §5.1.2 padding, §6.4.2 over each block, §6.5 to §6.7 for the
+ * shorter digests), and HMAC-SHA-512 and HMAC-SHA-384 (RFC 2104) on them:
+ * the forms goose-crypto's streaming hasher and hmac are proved to compute
+ * (proofs/sha512_hash.saw), on SHA512Impl.cry's compression, each proved
+ * equal to cryptol-specs' SHA512, SHA384, SHA512_224, SHA512_256 hashBytes
+ * and HMAC_SHA512, HMAC_SHA384 hmac at the lengths proved
+ * (proofs/sha512_hash_fips.saw).
+ */
+module SHA512Hash where
+
+import SHA512Compress
+import SHA512Impl (compressBlocksImpl)
+import Primitive::Keyless::Hash::SHA2::Instantiations::SHA512 as S512
+import Primitive::Keyless::Hash::SHA2::Instantiations::SHA384 as S384
+import Primitive::Keyless::Hash::SHA2::Instantiations::SHA512_224 as S512_224
+import Primitive::Keyless::Hash::SHA2::Instantiations::SHA512_256 as S512_256
+import Primitive::Symmetric::MAC::HMAC::Instantiations::HMAC_SHA512 as HMAC512
+import Primitive::Symmetric::MAC::HMAC::Instantiations::HMAC_SHA384 as HMAC384
+
+// The message, 0x80, zeros and the bit length (big-endian, in 128 bits:
+// sha512_pad stores the 64-bit count in the last 8 bytes, the 8 before
+// them zero), in blocks.
+padMsg : {l} (fin l, 61 >= width l) => [l][8] -> [(l + 17) /^ 128]Block
+padMsg m = split (m # [0x80] # (zero : [128 * ((l + 17) /^ 128) - l - 17][8]) # (split (8 * (`l : [128])) : [16][8]))
+
+/* -- As the C proofs conclude: on SHA512Impl.cry's compression ----------------- */
+
+// The state after every block from the initial value H, big-endian: the 64
+// bytes sha512_final writes before it keeps the first outlen.
+hashFullI : {l} (fin l, 61 >= width l) => State -> [l][8] -> [64][8]
+hashFullI H m = split (join (compressBlocksImpl H (padMsg m)))
+
+hash512I : {l} (fin l, 61 >= width l) => [l][8] -> [64][8]
+hash512I m = hashFullI H0_512 m
+
+hash384I : {l} (fin l, 61 >= width l) => [l][8] -> [48][8]
+hash384I m = take (hashFullI H0_384 m)
+
+hash512_256I : {l} (fin l, 61 >= width l) => [l][8] -> [32][8]
+hash512_256I m = take (hashFullI H0_512_256 m)
+
+hash512_224I : {l} (fin l, 61 >= width l) => [l][8] -> [28][8]
+hash512_224I m = take (hashFullI H0_512_224 m)
+
+// HMAC for a key of at most 128 bytes (a longer key is hashed first):
+// H((K ^ opad) || H((K ^ ipad) || m)), K zero-padded to 128 bytes.
+hmac512I : {k, n} (fin k, 128 >= k, fin n, 60 >= width n) => [k][8] -> [n][8] -> [64][8]
+hmac512I key msg = hash512I ((kp ^ (repeat 0x5c : [128][8])) # hash512I ((kp ^ (repeat 0x36 : [128][8])) # msg))
+  where kp = key # (zero : [128 - k][8])
+
+hmac512LongI : {k, n} (fin k, k > 128, 61 >= width k, fin n, 60 >= width n) => [k][8] -> [n][8] -> [64][8]
+hmac512LongI key msg = hmac512I (hash512I key) msg
+
+hmac384I : {k, n} (fin k, 128 >= k, fin n, 60 >= width n) => [k][8] -> [n][8] -> [48][8]
+hmac384I key msg = hash384I ((kp ^ (repeat 0x5c : [128][8])) # hash384I ((kp ^ (repeat 0x36 : [128][8])) # msg))
+  where kp = key # (zero : [128 - k][8])
+
+hmac384LongI : {k, n} (fin k, k > 128, 61 >= width k, fin n, 60 >= width n) => [k][8] -> [n][8] -> [48][8]
+hmac384LongI key msg = hmac384I (hash384I key) msg
+
+/* -- Statements about cryptol-specs, kept here (one import of each) ------------ */
+
+// cryptol-specs' hashes, named here so that proofs can name them.
+specHash512 : {l} (fin l, 61 >= width l) => [l][8] -> [64][8]
+specHash512 m = S512::hashBytes m
+
+specHash384 : {l} (fin l, 61 >= width l) => [l][8] -> [48][8]
+specHash384 m = S384::hashBytes m
+
+specHash512_256 : {l} (fin l, 61 >= width l) => [l][8] -> [32][8]
+specHash512_256 m = S512_256::hashBytes m
+
+specHash512_224 : {l} (fin l, 61 >= width l) => [l][8] -> [28][8]
+specHash512_224 m = S512_224::hashBytes m
+
+// The theorems proofs/sha512_hash_fips.saw proves, at its lengths: the
+// hashes as goose-crypto computes them are cryptol-specs'.
+hash512IsSpec : {l} (fin l, 61 >= width l) => [l][8] -> Bit
+hash512IsSpec m = hash512I m == specHash512 m
+
+hash384IsSpec : {l} (fin l, 61 >= width l) => [l][8] -> Bit
+hash384IsSpec m = hash384I m == specHash384 m
+
+hash512_256IsSpec : {l} (fin l, 61 >= width l) => [l][8] -> Bit
+hash512_256IsSpec m = hash512_256I m == specHash512_256 m
+
+hash512_224IsSpec : {l} (fin l, 61 >= width l) => [l][8] -> Bit
+hash512_224IsSpec m = hash512_224I m == specHash512_224 m
+
+// cryptol-specs' HMAC-SHA-512 and HMAC-SHA-384, named here, and the same
+// written over specHash512 and specHash384 (their H: compared by
+// evaluation).
+specHmac512 : {k, n} (fin k, 128 >= k, fin n, 60 >= width n) => [k][8] -> [n][8] -> [64][8]
+specHmac512 key msg = HMAC512::hmac key msg
+
+specHmac512Long : {k, n} (fin k, k > 128, 61 >= width k, fin n, 60 >= width n) => [k][8] -> [n][8] -> [64][8]
+specHmac512Long key msg = HMAC512::hmac key msg
+
+specHmac384 : {k, n} (fin k, 128 >= k, fin n, 60 >= width n) => [k][8] -> [n][8] -> [48][8]
+specHmac384 key msg = HMAC384::hmac key msg
+
+specHmac384Long : {k, n} (fin k, k > 128, 61 >= width k, fin n, 60 >= width n) => [k][8] -> [n][8] -> [48][8]
+specHmac384Long key msg = HMAC384::hmac key msg
+
+hmac512ByHash : {k, n} (fin k, 128 >= k, fin n, 60 >= width n) => [k][8] -> [n][8] -> [64][8]
+hmac512ByHash key msg = specHash512 ((kp ^ (repeat 0x5c : [128][8])) # specHash512 ((kp ^ (repeat 0x36 : [128][8])) # msg))
+  where kp = key # (zero : [128 - k][8])
+
+hmac512ByHashLong : {k, n} (fin k, k > 128, 61 >= width k, fin n, 60 >= width n) => [k][8] -> [n][8] -> [64][8]
+hmac512ByHashLong key msg = hmac512ByHash (specHash512 key) msg
+
+hmac384ByHash : {k, n} (fin k, 128 >= k, fin n, 60 >= width n) => [k][8] -> [n][8] -> [48][8]
+hmac384ByHash key msg = specHash384 ((kp ^ (repeat 0x5c : [128][8])) # specHash384 ((kp ^ (repeat 0x36 : [128][8])) # msg))
+  where kp = key # (zero : [128 - k][8])
+
+hmac384ByHashLong : {k, n} (fin k, k > 128, 61 >= width k, fin n, 60 >= width n) => [k][8] -> [n][8] -> [48][8]
+hmac384ByHashLong key msg = hmac384ByHash (specHash384 key) msg
+
+hmac512IsSpec : {k, n} (fin k, 128 >= k, fin n, 60 >= width n) => [k][8] -> [n][8] -> Bit
+hmac512IsSpec key msg = hmac512I key msg == specHmac512 key msg
+
+hmac512LongIsSpec : {k, n} (fin k, k > 128, 61 >= width k, fin n, 60 >= width n) => [k][8] -> [n][8] -> Bit
+hmac512LongIsSpec key msg = hmac512LongI key msg == specHmac512Long key msg
+
+hmac384IsSpec : {k, n} (fin k, 128 >= k, fin n, 60 >= width n) => [k][8] -> [n][8] -> Bit
+hmac384IsSpec key msg = hmac384I key msg == specHmac384 key msg
+
+hmac384LongIsSpec : {k, n} (fin k, k > 128, 61 >= width k, fin n, 60 >= width n) => [k][8] -> [n][8] -> Bit
+hmac384LongIsSpec key msg = hmac384LongI key msg == specHmac384Long key msg
