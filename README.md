@@ -275,8 +275,14 @@ What is checked rather than proved:
   for points with x1 = x2), the group law's associativity (that the
   multiple of P a window adds and the accumulator's add up, [a]P + [b]P
   = [a + b]P), and the group's order n (cofactor 1). `fx_mul2_jac_vartime`'s
-  own loop and its NAF (`ec_wnaf_vartime`) are not proved (below), nor
-  ECDH and ECDSA.
+  own loop and its NAF (`ec_wnaf_vartime`) are not proved, nor ECDH and
+  ECDSA. Tried: `ec_wnaf_vartime` against its Cryptol form (`wnafL`,
+  tested exact with digits 0 or odd in [-15, 15]) simulates, but its
+  goal (a loop whose step, 1 or 5, depends on the scalar's bits, writing
+  at positions that do) did not finish in 15 min, with or without SMT
+  array memory; `fx_mul2_jac_vartime`'s loop (257 positions, each
+  branching on the accumulator, the comb's column and the NAF digit),
+  with the NAF taken as given, did not finish simulating in 50 min.
 - ChaCha20-Poly1305 decryption is proved down to `Poly1305Limbs.cry`'s
   `aeadDecryptImpl` (the plaintext when the tag is `polyImpl`'s, zeros when
   not), which is not compared with an RFC 8439 decryption:
