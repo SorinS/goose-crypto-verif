@@ -36,9 +36,9 @@ optimizer and goose's C generation.
 | ML-KEM (Cryptol level) | `mlkem_kem_fips` | FIPS 203's internal algorithms and input checks | cites the K-PKE and SHA-3 proofs (25 citations) | 2026-12-06, Linux x86-64, 15 min |
 | X25519 field arithmetic mod 2²⁵⁵−19 (`fe_add`, `fe_sub`, `fe_sub_lazy`, `fe_carry`, `fe_mul`, `fe_sq`, `fe_mul_a24`, `fe_cswap`, `fe_from_bytes`, `fe_to_bytes`), and `fe_sqn`, `fe_invert` as their addition chain | `x25519_field` | Z p (`X25519Proof.cry`); `fe_to_bytes` the canonical encoding; `fe_invert` the ref10 chain in Z p (`invChainZ`), not yet shown to be z^(p−2) | limb bounds per operation (`fe_mul`, `fe_sq`, `fe_mul_a24`, `fe_invert` below 2⁵⁴; `fe_sub` minuend below 2⁶³, subtrahend up to 2⁵⁵−304; outputs below 2⁵¹+2¹⁸); **admits** `mulInt`: a 64×64-bit product's integer value (Poly1305's) | 2026-12-06, macOS arm64, 3 min 40 s |
 | Montgomery multiplication on 64-bit limbs (`mont_mul64`, `cond_sub64`) at 4, 6, 9 limbs, squaring (`mont_sqr64`) at 6, 9 | `mont` | `montMulMod`: r < m and r·R ≡ a·b (mod m), R = 2^(64n); `montSqrMod`: r·R ≡ a² (`MontProof.cry`) | m0i·m₀ = −1 mod 2⁶⁴; a or b < m (square: a < m); **admits** `mulInt` | 2026-12-06, macOS arm64, 1 min 58 s |
-| The same at 8, 16, 32 limbs (RSA's and finite-field DH's moduli and primes, 512 to 2048 bits) | `mont_rsa` | as above | as above | running (Linux x86-64) |
-| Modular exponentiation (`mont_modexp64`) at 8 limbs, exponents of 1 and 16 32-bit limbs | `mont_exp` | x^e mod m (`MontExpProof.cry`'s `powMod`, checked against cryptol-specs' RSAEP/RSADP) | odd m > 1, x < m, r2 = R² mod m; `ct_barrier_u32` the identity (assumed, as for ML-KEM); cites `mont_rsa` (`montMulMod`, `montSqrMod`, the C of `mont_mul64`, `mont_sqr64`), so rests on `mulInt` | running (macOS arm64) |
-| The same at 16 limbs (1024-bit prime, 1024-bit exponent) and 32 limbs (2048-bit modulus; 256- and 2048-bit exponents) | `mont_exp_rsa` | as above | as above | running (Linux x86-64) |
+| The same at 8, 16, 32 limbs (RSA's and finite-field DH's moduli and primes, 512 to 2048 bits) | `mont_rsa` | as above | as above | 2026-12-06, Linux x86-64, 8 min 50 s |
+| Modular exponentiation (`mont_modexp64`) at 8 limbs, exponents of 1 and 16 32-bit limbs; the public-exponent one (`mont_modexp_public64`) at 8 limbs, e = 65537 | `mont_exp` | x^e mod m (`MontExpProof.cry`'s `powMod`, checked against cryptol-specs' RSAEP/RSADP) | odd m > 1, x < m, r2 = R² mod m; `ct_barrier_u32` the identity (assumed, as for ML-KEM); cites `mont_rsa` (`montMulMod`, `montSqrMod`, the C of `mont_mul64`, `mont_sqr64`), so rests on `mulInt` | running (macOS arm64) |
+| The same at 16 limbs (1024-bit prime, 1024-bit exponent) and 32 limbs (2048-bit modulus; 256- and 2048-bit exponents), and `mont_modexp_public64` at 32 limbs, e = 65537 (RSA-2048's public operation) | `mont_exp_rsa` | as above | as above | running (Linux x86-64) |
 
 "Linux x86-64": SAW 1.6 with its solvers, in an Ubuntu 24.04 container on
 the Linux test machine, four proofs at a time (so times there are under
@@ -69,9 +69,9 @@ return its input, as the ML-KEM top level does.)
   `mont_modexp` runs for moduli of 16 to 128 32-bit limbs, at the widths in
   the table; not yet `mont_modexp` itself (a dispatcher on goose's data
   stack), the 32-bit-limb fallback for other widths (`mont_mul`), `mont_r2`
-  (its r2 is a precondition here), `mont_reduce`, or the public-exponent
-  `mont_modexp_public64` (its form, `MontExp.cry`'s `modExpPub64`, is
-  written, not proved).
+  (its r2 is a precondition here), `mont_reduce`; and
+  `mont_modexp_public64` only for e = 65537 (it branches on e's bits,
+  which a proof fixes).
 - **SHA-256 over four blocks at once** (`sha256_blocks4`), **ChaCha20's
   SIMD kernels** and the other **C-shim kernels** (AES, GCM, CLMUL, the
   SHA instructions): not proved; the scalar paths they replace are.
@@ -86,7 +86,7 @@ the Linux box as they are written):
 | X25519 | `x25519` | the field arithmetic and the inversion's chain are proved (above); next the chain as z^(p−2) (exponent laws), the ladder step, and `x25519` against RFC 7748 (cryptol-specs' `Common::EC::Curve25519`) |
 | Ed25519 | `ed25519` | shares X25519's field |
 | P-256, P-384 (ECDH, ECDSA) | `ec`, `p256_table`, `mont` | the generic Montgomery field paths (`fx_mont`, `fx_sqr` at 4 and 6 limbs) are proved (`mont`); P-256's own `p256_mul` next |
-| RSA | `rsa`, `mont` | Montgomery multiplication and exponentiation are proved (above), RSAEP/RSADP specified (`RSAPrim.cry`); next `mont_modexp_public64`, `mont_r2`, `mont_reduce`, the CRT and the check; blinding draws random numbers in a loop SAW does not follow |
+| RSA | `rsa`, `mont` | Montgomery multiplication and exponentiation are proved (above), RSAEP/RSADP specified (`RSAPrim.cry`); `mont_modexp_public64` (RSAEP's kernel) is proved for e = 65537; next `mont_modexp`'s dispatch, `mont_r2`, `mont_reduce`, the CRT and the check; blinding draws random numbers in a loop SAW does not follow |
 | Finite-field DH | `ffdh` | `mont_modexp64` at group 14's width is proved (above); next the dispatcher `mont_modexp`, `mont_r2` and `ffdh_modexp`'s byte conversions |
 | P-521, secp256k1, X448, Ed448 | `ec`, `x448`, `ed448` | after P-256 and Curve25519 |
 | AES, AES-GCM, CTR, CBC | `aes`, `gcm`, `modes` | cryptol-specs has AES; GCM to write |
