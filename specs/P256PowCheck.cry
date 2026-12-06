@@ -1,0 +1,33 @@
+/*
+ * P256Pow.cry's powBits, x^e by e's bits, checked against Cryptol's own
+ * power (^^) at the two exponents fx_pow is used with on P-256, and at
+ * random exponents. A test, not a proof: SAW evaluates ^^ only for small
+ * exponents. Run:
+ *
+ *   cd specs && cryptol -b P256PowCheck.icry
+ */
+module P256PowCheck where
+
+import P256Proof (P)
+import P256Pow
+
+// At p - 2 and (p + 1) / 4, for random x.
+invAgrees : Z P -> Bit
+invAgrees x = powBits x (expBits invE) == x ^^ (`P - 2 : Integer)
+
+sqrtAgrees : Z P -> Bit
+sqrtAgrees x = powBits x (expBits sqrtE) == x ^^ ((`P + 1) / 4 : Integer)
+
+// At any 256-bit exponent.
+anyAgrees : Z P -> [256] -> Bit
+anyAgrees x e = powBits x e == x ^^ toInteger e
+
+// And what the two are for: x^(p - 2) x = 1 for x != 0 (Fermat), and
+// x^((p + 1) / 4) squared is x when x is a square.
+invInverts : Z P -> Bit
+invInverts x = x == 0 \/ powBits x (expBits invE) * x == 1
+
+sqrtRoots : Z P -> Bit
+sqrtRoots y = (r * r == x) where
+    x = y * y
+    r = powBits x (expBits sqrtE)

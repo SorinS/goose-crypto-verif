@@ -1,0 +1,7 @@
+:l P256PowCheck.cry
+:set tests=20
+:check invAgrees
+:check sqrtAgrees
+:check anyAgrees
+:check invInverts
+:check sqrtRoots
