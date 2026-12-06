@@ -26,7 +26,7 @@ optimizer and goose's C generation.
 | SHA-512, SHA-384, SHA-512/224, SHA-512/256, HMAC-SHA-512, HMAC-SHA-384 (C) | `sha512_hash` | their Cryptol forms | CPU without SHA-512 instructions or AVX2 (as SHA-256's) | 2026-12-06, macOS arm64, 1 min 54 s |
 | SHA-512 family, HMAC-SHA-512/384 (Cryptol level) | `sha512_hash_fips` | cryptol-specs | | 2026-12-06, macOS arm64, 4 min 2 s |
 | SHA-512 at every length 0 to 511 bytes (Cryptol level; for Ed25519 to cite) | `sha512_hash_lengths` | cryptol-specs | | running (2026-12-06, Linux x86-64) |
-| SHA-1 compression | `sha1` | FIPS 180-4 | CPU without SHA-1 instructions or AVX2 | 2026-12-06, macOS arm64, 4 s |
+| SHA-1 compression | `sha1` | FIPS 180-4 | CPU without SHA-1 instructions or AVX2; proved on goose's -O0 bitcode (`sha1h.bc`), trusting goose's inliner | 2026-12-06, macOS arm64, 4 s |
 | SHA-1, HMAC-SHA-1 (C) | `sha1_hash` | their Cryptol forms | as above | 2026-12-06, macOS arm64, 11 s |
 | SHA-1, HMAC-SHA-1 (Cryptol level) | `sha1_hash_fips` | cryptol-specs | | 2026-12-06, macOS arm64, 27 s |
 | Keccak-f[1600] | `keccak` | FIPS 202 | | 2026-12-05, macOS arm64, 52 s |
