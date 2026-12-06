@@ -561,9 +561,15 @@ let sqr_cross n = do {
 };
 
 let sq_id n = step (str_concat "the square as cross products and squares, terms: " (show n)) (do {
-    unfolding ["sqId", "sumW", "pr"]; w4_unint_z3 [];
+    unfolding ["sqId", "crossS", "diagS", "sumW", "pr"]; w4_unint_z3 [];
   }) {{ \(xs : [n]Integer) -> sqId xs }};
-let sqr_wide n cross dbl diag sqid vsum_n vr vr2 = step (str_concat "the square, limbs: " (show n)) (do {
+let cross_eq n = step (str_concat "the rows' cross products, limbs: " (show n)) (do {
+    unfolding ["crossEq", "crossTerm", "crossS"]; w4_unint_z3 ["ti", "pr"];
+  }) {{ \(a : [n][64]) -> crossEq a }};
+let diag_eq n = step (str_concat "the squares' sum, limbs: " (show n)) (do {
+    unfolding ["diagEq", "diagTerm", "diagS"]; w4_unint_z3 ["ti", "pr"];
+  }) {{ \(a : [n][64]) -> diagEq a }};
+let sqr_wide n cross dbl diag sqid vsum_n vr vr2 ceq deq = step (str_concat "the square, limbs: " (show n)) (do {
     a <- goal_intro "a";
     let c = {{ sqrCross a }};
     let d = {{ sqrDouble (sqrCross a) }};
@@ -578,9 +584,11 @@ let sqr_wide n cross dbl diag sqid vsum_n vr vr2 = step (str_concat "the square,
     goal_insert_and_specialize vr2 [d];
     goal_insert_and_specialize r64 [{{ (sqrCross a ! 0) >> 63 }}];
     goal_insert_and_specialize r64 [{{ (diagStates a (sqrDouble (sqrCross a)) ! 0).1 }}];
-    unfolding ["sqrWideI", "sqrWide", "crossI", "sqrDoubleI", "sqrDiagI", "sqId", "vsum", "sqLt", "valRange", "rangeB", "crossTerm", "diagTerm", "sumW"];
+    goal_insert_and_specialize ceq [a];
+    goal_insert_and_specialize deq [a];
+    unfolding ["sqrWideI", "sqrWide", "crossI", "sqrDoubleI", "sqrDiagI", "sqId", "vsum", "sqLt", "valRange", "rangeB", "crossEq", "diagEq"];
     beta_reduce_goal;
-    w4_unint_z3 ["ti", "valN", "sqrCross", "sqrDouble", "sqrDiag", "diagStates", "pr"];
+    w4_unint_z3 ["ti", "valN", "sqrCross", "sqrDouble", "sqrDiag", "diagStates", "pr", "crossTerm", "diagTerm", "crossS", "diagS", "sumW"];
   }) {{ \(a : [n][64]) -> sqrWideI a }};
 
 let sqr_red_row n i dl = step (str_concat (str_concat "a reduction row of the square, limbs: " (show n)) (str_concat ", row " (show i))) (do {
@@ -662,7 +670,9 @@ let sqr_proofs n = do {
     dbl <- sqr_double n2;
     diag <- sqr_diag n;
     sqid <- sq_id n;
-    wide <- sqr_wide n cross dbl diag sqid vs vr vr2;
+    ceq <- cross_eq n;
+    deq <- diag_eq n;
+    wide <- sqr_wide n cross dbl diag sqid vs vr vr2 ceq deq;
     rows <- for (idx n) (\i -> sqr_red_row n (eval_int i) dl);
     lz <- low_zero n;
     red <- sqr_red n rows lz dr;

@@ -291,10 +291,20 @@ sqrDiagI a t = valN (sqrDiag a t) + 2 ^^ (128 * `n) * ti ((diagStates a t ! 0).1
 
 // The square as twice the cross products and the squares (over integers).
 sqId : {n} (fin n, n >= 1) => [n]Integer -> Bit
-sqId xs = pr (sumW xs) (sumW xs) == 2 * cross + diag
-  where
-    cross = sum [ if j > i then pr (xs @ i) (xs @ j) * 2 ^^ (64 * (i + j)) else 0 | i <- [0 .. n - 1] : [n]Integer, j <- [0 .. n - 1] : [n]Integer ]
-    diag = sum [ pr (xs @ i) (xs @ i) * 2 ^^ (128 * i) | i <- [0 .. n - 1] : [n]Integer ]
+sqId xs = pr (sumW xs) (sumW xs) == 2 * crossS xs + diagS xs
+
+crossS : {n} (fin n, n >= 1) => [n]Integer -> Integer
+crossS xs = sum [ if j > i then pr (xs @ i) (xs @ j) * 2 ^^ (64 * (i + j)) else 0 | i <- [0 .. n - 1] : [n]Integer, j <- [0 .. n - 1] : [n]Integer ]
+
+diagS : {n} (fin n, n >= 1) => [n]Integer -> Integer
+diagS xs = sum [ pr (xs @ i) (xs @ i) * 2 ^^ (128 * i) | i <- [0 .. n - 1] : [n]Integer ]
+
+// The rows' cross products are crossS, the squares diagS, of the limbs' values.
+crossEq : {n} (fin n, n >= 1, 64 >= width n) => [n][64] -> Bit
+crossEq a = foldr (\i acc -> crossTerm a i + acc) 0 (take`{n - 1} ([0 ...] : [inf][64])) == crossS (map ti a)
+
+diagEq : {n} (fin n, n >= 1, 64 >= width n) => [n][64] -> Bit
+diagEq a = diagTerm a == diagS (map ti a)
 
 // The square of n limbs, 2n limbs: a^2 exactly.
 sqrWideI : {n} (fin n, n >= 1, 64 >= width n) => [n][64] -> Bit

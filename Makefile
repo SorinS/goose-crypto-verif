@@ -26,7 +26,7 @@ endif
 SAW ?= saw
 
 QUICK := chacha20 sha256 sha256_hash sha256_hash_fips poly1305_fips keccak mlkem mlkem_cbd mlkem_rej x25519_field mont
-SLOW := chacha20_aead sha3 mlkem_hash mlkem_ntt mlkem_basemul mlkem_kpke mlkem_kpke_fips mlkem_kem mlkem_kem_fips mont_rsa
+SLOW := chacha20_aead sha3 mlkem_hash mlkem_ntt mlkem_basemul mlkem_kpke mlkem_kpke_fips mlkem_kem mlkem_kem_fips mont_rsa mont_exp mont_exp_rsa
 PROOFS := $(QUICK) $(SLOW)
 
 # The harnesses whose proofs need every function kept a function: built at
@@ -104,7 +104,9 @@ list:
 	row mlkem_kem_fips   $(call group,mlkem_kem_fips)   "10 min"   "ML-KEM (Cryptol) against FIPS 203's internal algorithms and input checks"; \
 	row x25519_field     $(call group,x25519_field)     "4 min"    "X25519's field arithmetic mod 2^255 - 19 and inversion chain (C) against Z p, given mulInt"; \
 	row mont             $(call group,mont)             "1 min"    "Montgomery multiplication on 4 and 6 64-bit limbs, squaring on 6 (C) against a b / R mod m, given mulInt"; \
-	row mont_rsa         $(call group,mont_rsa)         "30 min"   "Montgomery multiplication and squaring on 8, 16 and 32 64-bit limbs (C) against a b / R mod m, given mulInt"
+	row mont_rsa         $(call group,mont_rsa)         "30 min"   "Montgomery multiplication and squaring on 8, 16 and 32 64-bit limbs (C) against a b / R mod m, given mulInt"; \
+	row mont_exp         $(call group,mont_exp)         "10 min"   "Modular exponentiation, 512-bit modulus, 32- and 512-bit exponents (C) against x^e mod m"; \
+	row mont_exp_rsa     $(call group,mont_exp_rsa)     "1 h"      "Modular exponentiation at RSA-2048's widths (1024/1024, 2048/2048 bits) (C) against x^e mod m"
 
 status:
 	@for p in $(PROOFS); do \

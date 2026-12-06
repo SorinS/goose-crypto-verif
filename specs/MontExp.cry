@@ -1,0 +1,121 @@
+/*
+ * Modular exponentiation as goose-crypto computes it (bignum/mont.goose's
+ * mont_modexp64, which mont_modexp runs for moduli of 2N 32-bit limbs, N
+ * in 8, 16, 24, 32, 48, 64): the 32-bit limbs of x, m and R^2 mod m
+ * paired into 64-bit ones, -1/m mod 2^64 by Newton's iteration, a table
+ * of x^k R mod m for k < 16, then for each 4-bit window of e from the top
+ * four Montgomery squarings and a Montgomery multiplication by the table
+ * entry the window selects (every entry read, masked), and last a
+ * multiplication by 1 out of Montgomery form. Each function here is the
+ * C's steps over MontLimbs.cry's montMul64 and montSqr64, so that
+ * proofs/mont_exp.saw only matches them; MontExpProof.cry states what
+ * they compute.
+ */
+module MontExp where
+
+import MontLimbs
+
+/* -- limbs ---------------------------------------------------------------------------- */
+
+// load64: pairs of 32-bit limbs as 64-bit ones, lo | hi << 32.
+load64 : {N} (fin N) => [2 * N][32] -> [N][64]
+load64 xs = [ (zext (p @ 0) : [64]) || ((zext (p @ 1) : [64]) << 32) | p <- split`{N, 2} xs ]
+
+// store64: back, each limb's low half then its high half.
+store64 : {N} (fin N) => [N][64] -> [2 * N][32]
+store64 xs = join [ [drop`{32} x, drop`{32} (x >> 32)] | x <- xs ]
+
+// mont_m0i64: -1/q mod 2^64, q from m's low two limbs, by five steps of
+// Newton's iteration x = x (2 - q x).
+m0i64 : [32] -> [32] -> [64]
+m0i64 lo hi = 0 - (iterate (\x -> mulq x (2 - mulq q x)) q @ (5 : [3]))
+  where q = (zext lo : [64]) || ((zext hi : [64]) << 32)
+
+// A 64-bit product, named so that proofs can keep it opaque.
+mulq : [64] -> [64] -> [64]
+mulq x y = x * y
+
+/* -- windows --------------------------------------------------------------------------- */
+
+// exp_window(e, w): bits 4w .. 4w + 3 of e.
+expWindow : {L} (fin L, L >= 1) => [L][32] -> [64] -> [32]
+expWindow e w = (e @ (w / 8) >> (4 * drop`{32} (w % 8))) && 15
+
+// ct_eq_u32 (ct_is_zero_u32 of a ^ b), with ct_barrier_u32 its input.
+ctIsZero : [32] -> [32]
+ctIsZero x = ((x || (0 - x)) >> 31) ^ 1
+
+ctEq : [32] -> [32] -> [32]
+ctEq a b = ctIsZero (a ^ b)
+
+// The table entry for win, every entry read: OR of each masked by
+// whether its index is win.
+select : {N} (fin N) => [16][N][64] -> [32] -> [N][64]
+select tab win = foldl selRow zero ([0 .. 15] : [16][32])
+  where
+    selRow acc k = [ s || (t && mask) | s <- acc | t <- tab @ k ]
+      where mask = 0 - (zext (ctEq win k) : [64])
+
+// One window: four squarings, then the product with the table's entry
+// for the window's value v.
+windowV : {N} (fin N, N >= 1, 64 >= width N) => [16][N][64] -> [N][64] -> [64] -> [N][64] -> [32] -> [N][64]
+windowV tab m m0i acc v = montMul64 a4 (select tab v) m m0i
+  where
+    a1 = montSqr64 acc m m0i
+    a2 = montSqr64 a1 m m0i
+    a3 = montSqr64 a2 m m0i
+    a4 = montSqr64 a3 m m0i
+
+// The window at bit position 4w of e.
+window : {N, L} (fin N, N >= 1, 64 >= width N, fin L, L >= 1) =>
+         [16][N][64] -> [N][64] -> [64] -> [L][32] -> [N][64] -> [64] -> [N][64]
+window tab m m0i e acc w = windowV tab m m0i acc (expWindow e w)
+
+/* -- mont_modexp64 ---------------------------------------------------------------------- */
+
+// The table: R, x R, then each the one before times x R (Montgomery).
+expTable : {N} (fin N, N >= 1) => [N][64] -> [N][64] -> [N][64] -> [64] -> [16][N][64]
+expTable xx rr mm m0i = tab
+  where
+    one = [1] # zero
+    t1 = montMul64 xx rr mm m0i
+    tab = [montMul64 rr one mm m0i, t1] # [ montMul64 p t1 mm m0i | p <- take`{14} (drop`{1} tab) ]
+
+// The windows from the top, 8 L - 1 down to 0.
+windows : {L} (fin L, L >= 1) => [8 * L][64]
+windows = reverse (take`{8 * L} [0 ...])
+
+// mont_modexp64(r, x, e, m, r2, z, wide), z and wide zero: r = x^e mod m.
+modExp64 : {N, L} (fin N, N >= 1, 64 >= width N, fin L, L >= 1) =>
+           [2 * N][32] -> [L][32] -> [2 * N][32] -> [2 * N][32] -> [2 * N][32]
+modExp64 x e m r2 = store64 (montMul64 acc ([1] # zero) mm m0i)
+  where
+    mm = load64`{N} m
+    xx = load64`{N} x
+    rr = load64`{N} r2
+    m0i = m0i64 (m @ 0) (m @ 1)
+    tab = expTable xx rr mm m0i
+    acc = foldl (window tab mm m0i e) (tab @ 0) (windows`{L})
+
+/* -- mont_modexp_public64 ------------------------------------------------------------------ */
+
+// A bit of a public exponent, from the top: nothing before its top set
+// bit; then a Montgomery squaring (by mont_mul64) and, for a 1 bit, a
+// product with x R. The flag says whether the top set bit has been met.
+pubStep : {N} (fin N, N >= 1) => [N][64] -> [N][64] -> [64] -> ([N][64], Bit) -> Bit -> ([N][64], Bit)
+pubStep xm m m0i (acc, started) b =
+    if started \/ b then (if b then montMul64 sq xm m m0i else sq, True) else (acc, False)
+  where sq = montMul64 acc acc m m0i
+
+// mont_modexp_public64(r, x, e, m, r2, z), z zero: r = x^e mod m.
+modExpPub64 : {N, L} (fin N, N >= 1, fin L, L >= 1) => [2 * N][32] -> [L][32] -> [2 * N][32] -> [2 * N][32] -> [2 * N][32]
+modExpPub64 x e m r2 = store64 (montMul64 acc one mm m0i)
+  where
+    mm = load64`{N} m
+    xx = load64`{N} x
+    rr = load64`{N} r2
+    m0i = m0i64 (m @ 0) (m @ 1)
+    one = [1] # zero
+    xm = montMul64 xx rr mm m0i
+    acc0 = montMul64 rr one mm m0i
+    acc = (foldl (pubStep xm mm m0i) (acc0, False) (join (reverse e))).0
