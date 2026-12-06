@@ -25,13 +25,13 @@ export PATH := $(abspath $(SAW_HOME))/bin:$(PATH)
 endif
 SAW ?= saw
 
-QUICK := chacha20 sha256 sha256_hash sha256_hash_fips poly1305_fips keccak mlkem mlkem_cbd mlkem_rej
+QUICK := chacha20 sha256 sha256_hash sha256_hash_fips poly1305_fips keccak mlkem mlkem_cbd mlkem_rej x25519_field
 SLOW := chacha20_aead sha3 mlkem_hash mlkem_ntt mlkem_basemul mlkem_kpke mlkem_kpke_fips mlkem_kem mlkem_kem_fips
 PROOFS := $(QUICK) $(SLOW)
 
 # The harnesses whose proofs need every function kept a function: built at
 # goose's -O0 as well as with --no-inline-fns.
-O0_HARNESSES := chacha20h kem0 sha256h
+O0_HARNESSES := chacha20h kem0 sha256h x25519
 
 .PHONY: help quick all list status bitcode clean $(PROOFS)
 
@@ -101,7 +101,8 @@ list:
 	row mlkem_kpke       $(call group,mlkem_kpke)       "3 h 30 min" "ML-KEM's K-PKE, k = 2, 3, 4 (C) against its Cryptol forms"; \
 	row mlkem_kpke_fips  $(call group,mlkem_kpke_fips)  "31 min"   "ML-KEM's K-PKE (Cryptol) against FIPS 203"; \
 	row mlkem_kem        $(call group,mlkem_kem)        "37 min"   "ML-KEM's key generation, encapsulation, decapsulation (C) against their Cryptol forms"; \
-	row mlkem_kem_fips   $(call group,mlkem_kem_fips)   "10 min"   "ML-KEM (Cryptol) against FIPS 203's internal algorithms and input checks"
+	row mlkem_kem_fips   $(call group,mlkem_kem_fips)   "10 min"   "ML-KEM (Cryptol) against FIPS 203's internal algorithms and input checks"; \
+	row x25519_field     $(call group,x25519_field)     "4 min"    "X25519's field arithmetic mod 2^255 - 19 (C) against Z p, given mulInt"
 
 status:
 	@for p in $(PROOFS); do \

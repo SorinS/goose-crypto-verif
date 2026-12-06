@@ -1,0 +1,381 @@
+/*
+ * What X25519Limbs.cry's field operations compute, and the lemmas
+ * proofs/x25519_field.saw proves them through.
+ *
+ * A field element's value is its limbs' sum, val5 f = sum f[i] 2^(51 i),
+ * an integer (the limbs may exceed 51 bits), and fz f is that value in
+ * Z p, p = 2^255 - 19. Each operation is stated for inputs within limb
+ * bounds, with bounds on its output that let the next one take it:
+ * "reduced" (every limb below 2^51 + 2^18) is what fe_mul, fe_sq,
+ * fe_mul_a24, fe_sub and fe_carry return, and fe_mul, fe_sq and
+ * fe_mul_a24 accept limbs below 2^54 (b54).
+ *
+ * As in Poly1305Proof.cry: each stage is a bit-vector identity at a width
+ * nothing overflows (384 bits), whose integer meaning comes from a few
+ * shapes the solvers relate (Poly1305Proof's zextB, catB, rangeB, addZ,
+ * shlB, and the derived addG), with toInteger kept opaque (Poly1305Proof's
+ * ti); the integer meaning of a 64 x 64 product is Poly1305Proof's mulInt,
+ * ADMITTED there and here; the arithmetic mod p is proved over plain
+ * integers and instantiated.
+ */
+module X25519Proof where
+
+import Poly1305Limbs (mul128, mulWide, addCarry)
+import Poly1305Proof (ti, pj, i128, zextB, catB, rangeB, addZ, addG, shlB, mulInt, mulBound)
+import X25519Limbs
+
+type P = 2 ^^ 255 - 19
+type X = 2 ^^ 51
+type W = 384
+
+/* -- values ------------------------------------------------------------------------- */
+
+val5 : Fe -> Integer
+val5 f = ti (f @ 0) + `X * ti (f @ 1) + `X ^^ 2 * ti (f @ 2) + `X ^^ 3 * ti (f @ 3) + `X ^^ 4 * ti (f @ 4)
+
+// The value in Z p.
+fz : Fe -> Z P
+fz f = fromInteger (val5 f)
+
+// The value of five 128-bit columns, 51 bits apart.
+cols5 : [5]([64], [64]) -> Integer
+cols5 c = i128 (c @ 0) + `X * i128 (c @ 1) + `X ^^ 2 * i128 (c @ 2) + `X ^^ 3 * i128 (c @ 3) + `X ^^ 4 * i128 (c @ 4)
+
+// 32 bytes, little-endian (RFC 7748's decodeLittleEndian of 32 bytes).
+le32 : [32][8] -> Integer
+le32 s = ti (join (reverse s))
+
+// The same at 384 bits.
+w5 : Fe -> [W]
+w5 f = zext (f @ 0) + (zext (f @ 1) << 51) + (zext (f @ 2) << 102) + (zext (f @ 3) << 153) + (zext (f @ 4) << 204)
+
+wc5 : [5]([64], [64]) -> [W]
+wc5 c = zext (pj (c @ 0)) + (zext (pj (c @ 1)) << 51) + (zext (pj (c @ 2)) << 102) + (zext (pj (c @ 3)) << 153) + (zext (pj (c @ 4)) << 204)
+
+/* -- bounds --------------------------------------------------------------------------- */
+
+// Every limb below 2^51 + 2^18: what the carrying operations return.
+reduced : Fe -> Bit
+reduced f = all (\x -> x < 2 ^^ 51 + 2 ^^ 18) f
+
+// Every limb below 2^54: what fe_mul, fe_sq and fe_mul_a24 accept.
+b54 : Fe -> Bit
+b54 f = all (\x -> x < 2 ^^ 54) f
+
+// Every limb below 2^51: fe_from_bytes's.
+b51 : Fe -> Bit
+b51 f = all (\x -> x < 2 ^^ 51) f
+
+// Below 2^63: fe_add's and fe_sub's minuend.
+b63 : Fe -> Bit
+b63 f = all (\x -> x < 2 ^^ 63) f
+
+// fe_sub's subtrahend: limbs up to 2^55 - 304 (16 p's smallest limb).
+bSub : Fe -> Bit
+bSub g = all (\x -> x <= 2 ^^ 55 - 304) g
+
+// fe_reduce_wide's columns: below 1.5 * 2^114, the last below 3 * 2^109,
+// so that every carry fits a word and 19 times the last one, plus a limb,
+// does too.
+colBounds : [5]([64], [64]) -> Bit
+colBounds c = pj (c @ 0) < b /\ pj (c @ 1) < b /\ pj (c @ 2) < b /\ pj (c @ 3) < b /\ pj (c @ 4) < 3 * 2 ^^ 109
+  where b = 3 * 2 ^^ 113
+
+colBoundsI : [5]([64], [64]) -> Bit
+colBoundsI c = i128 (c @ 0) < b /\ i128 (c @ 1) < b /\ i128 (c @ 2) < b /\ i128 (c @ 3) < b /\ i128 (c @ 4) < 3 * 2 ^^ 109
+  where b = 3 * 2 ^^ 113
+
+/* -- the operations in integers (the theorems) ------------------------------------------ */
+
+// fe_add: the exact sum, for limbs below 2^63.
+addInt : Fe -> Fe -> Bit
+addInt f g = (b63 f /\ b63 g) ==> val5 (feAdd f g) == val5 f + val5 g
+
+// Two reduced values added may go into a multiplication.
+addReduced : Fe -> Fe -> Bit
+addReduced f g = (reduced f /\ reduced g) ==> (b54 (feAdd f g) /\ b63 (feAdd f g))
+
+// fe_carry: the same value mod p, reduced, for any limbs.
+carryInt : Fe -> Bit
+carryInt v = val5 (carryLimbs v) % `P == val5 v % `P /\ reduced (carryLimbs v)
+
+// fe_sub: f - g mod p, reduced.
+subInt : Fe -> Fe -> Bit
+subInt f g = (b63 f /\ bSub g) ==> (val5 (feSub f g) % `P == (val5 f - val5 g) % `P /\ reduced (feSub f g))
+
+// fe_sub_lazy: f + 2 p - g exactly, each limb below f's + 2^52.
+subLazyInt : Fe -> Fe -> Bit
+subLazyInt f g = (all (\x -> x < 2 ^^ 63 - 2 ^^ 52) f /\ reduced g) ==>
+    (val5 (feSubLazy f g) == val5 f + 2 * `P - val5 g /\ and [ (feSubLazy f g) @ i < f @ i + 2 ^^ 52 | i <- [0 .. 4 : [3]] ])
+
+// fe_mul, fe_sq, fe_mul_a24: the product mod p, reduced.
+mulFeInt : Fe -> Fe -> Bit
+mulFeInt f g = (b54 f /\ b54 g) ==> (val5 (feMul f g) % `P == (val5 f * val5 g) % `P /\ reduced (feMul f g))
+
+sqInt : Fe -> Bit
+sqInt f = b54 f ==> (val5 (feSq f) % `P == (val5 f * val5 f) % `P /\ reduced (feSq f))
+
+a24Int : Fe -> Bit
+a24Int f = b54 f ==> (val5 (feMulA24 f) % `P == (121665 * val5 f) % `P /\ reduced (feMulA24 f))
+
+// fe_cswap: swapped for bit 1, unchanged for bit 0.
+cswapOK : Fe -> Fe -> Bit
+cswapOK f g = feCswap f g 1 == (g, f) /\ feCswap f g 0 == (f, g)
+
+// fe_from_bytes: the 32 bytes' value with the top bit dropped, in 51-bit limbs.
+fromBytesInt : [32][8] -> Bit
+fromBytesInt s = val5 (feFromBytes s) == le32 s % 2 ^^ 255 /\ b51 (feFromBytes s)
+
+// fe_to_bytes: the canonical encoding, the value fully reduced, for any limbs.
+toBytesInt : Fe -> Bit
+toBytesInt f = le32 (feToBytes f) == val5 f % `P
+
+// The same in Z p.
+addZp : Fe -> Fe -> Bit
+addZp f g = (b63 f /\ b63 g) ==> fz (feAdd f g) == fz f + fz g
+
+subZp : Fe -> Fe -> Bit
+subZp f g = (b63 f /\ bSub g) ==> (fz (feSub f g) == fz f - fz g /\ reduced (feSub f g))
+
+carryZp : Fe -> Bit
+carryZp v = fz (carryLimbs v) == fz v /\ reduced (carryLimbs v)
+
+mulZp : Fe -> Fe -> Bit
+mulZp f g = (b54 f /\ b54 g) ==> (fz (feMul f g) == fz f * fz g /\ reduced (feMul f g))
+
+sqZp : Fe -> Bit
+sqZp f = b54 f ==> (fz (feSq f) == fz f * fz f /\ reduced (feSq f))
+
+a24Zp : Fe -> Bit
+a24Zp f = b54 f ==> (fz (feMulA24 f) == 121665 * fz f /\ reduced (feMulA24 f))
+
+toBytesZp : Fe -> Bit
+toBytesZp f = le32 (feToBytes f) == fromZ (fz f)
+
+/* -- the stages as bit-vector identities --------------------------------------------- */
+
+addBV : Fe -> Fe -> Bit
+addBV f g = (b63 f /\ b63 g) ==> w5 (feAdd f g) == w5 f + w5 g
+
+carryBV : Fe -> Bit
+carryBV v = w5 (carryLimbs v) + (zext (carryTop v) << 255) == w5 v + zext (carryTop v) * 19 /\ reduced (carryLimbs v)
+
+subBV : Fe -> Fe -> Bit
+subBV f g = (b63 f /\ bSub g) ==> (w5 (subLimbs f g) + w5 g == w5 f + w5 sixteenP)
+
+subLazyBV : Fe -> Fe -> Bit
+subLazyBV f g = (all (\x -> x < 2 ^^ 63 - 2 ^^ 52) f /\ reduced g) ==>
+    (w5 (feSubLazy f g) + w5 g == w5 f + w5 twoP /\ and [ (feSubLazy f g) @ i < f @ i + 2 ^^ 52 | i <- [0 .. 4 : [3]] ])
+
+reduceBV : [5]([64], [64]) -> Bit
+reduceBV c = colBounds c ==>
+    (w5 (reduceWide c) + (zext (reduceTop c) << 255) == wc5 c + zext (reduceTop c) * 19 /\ reduced (reduceWide c))
+
+// A column is the sum of its products, mod 2^128.
+columnBV : {n} (fin n) => [n + 1]([64], [64]) -> Bit
+columnBV ps = pj (column ps) == sum [ mul128 a b | (a, b) <- ps ]
+
+fromBytesBV : [32][8] -> Bit
+fromBytesBV s = w5 (feFromBytes s) == zext (drop`{1} (join (reverse s))) /\ b51 (feFromBytes s)
+
+// After its fe_carry: the bytes are h - q p for q (0 or 1) and below p.
+toBytesBV : Fe -> Bit
+toBytesBV h = reduced h ==>
+    ((zext (join (reverse (toBytesTail h))) : [W]) + zext (toBytesQ h) * `P == w5 h
+     /\ join (reverse (toBytesTail h)) < `P /\ toBytesQ h <= 1)
+
+/* -- the stages in integers -------------------------------------------------------------- */
+
+// The integer meaning of w5 and wc5.
+w5Int : Fe -> Bit
+w5Int f = ti (w5 f) == val5 f
+
+wc5Int : [5]([64], [64]) -> Bit
+wc5Int c = ti (wc5 c) == cols5 c
+
+// 19 times a word, at 384 bits.
+mul19 : [64] -> Bit
+mul19 c = ti ((zext c : [W]) * 19) == 19 * ti c
+
+// A word shifted to bit 255, at 384 bits.
+shl255 : [64] -> Bit
+shl255 c = ti ((zext c : [W]) << 255) == 2 ^^ 255 * ti c
+
+// A column's value: the sum of its products' (fe_mac adds each in).
+colInt : {n} (fin n) => [n + 1]([64], [64]) -> Bit
+colInt ps = all (\(a, b) -> a < 2 ^^ 55 /\ b < 2 ^^ 60) ps ==> i128 (column ps) == sum [ ti a * ti b | (a, b) <- ps ]
+
+// One 128-bit product's value (mulInt, through mulWide's halves).
+mwInt : [64] -> [64] -> Bit
+mwInt a b = i128 (mulWide a b) == ti a * ti b
+
+// Small multiples of a bounded word: 19 g, 2 f.
+mul19w : [64] -> Bit
+mul19w g = g < 2 ^^ 54 ==> ti (19 * g) == 19 * ti g
+
+mul2w : [64] -> Bit
+mul2w f = f < 2 ^^ 54 ==> ti (2 * f) == 2 * ti f
+
+mul19wBV : [64] -> Bit
+mul19wBV g = g < 2 ^^ 54 ==> (zext (19 * g) : [W]) == zext g * 19
+
+mul2wBV : [64] -> Bit
+mul2wBV f = f < 2 ^^ 54 ==> (zext (2 * f) : [W]) == zext f * 2
+
+mul2 : [64] -> Bit
+mul2 c = ti ((zext c : [W]) * 2) == 2 * ti c
+
+// The constants' values.
+val16P : Bit
+val16P = val5 sixteenP == 16 * `P
+
+val2P : Bit
+val2P = val5 twoP == 2 * `P
+
+ti121665 : Bit
+ti121665 = ti (121665 : [64]) == 121665
+
+// p times a word, at 384 bits.
+mulP : [64] -> Bit
+mulP c = ti ((zext c : [W]) * `P) == `P * ti c
+
+reduceInt : [5]([64], [64]) -> Bit
+reduceInt c = colBoundsI c ==> (val5 (reduceWide c) == cols5 c - `P * ti (reduceTop c) /\ reduced (reduceWide c))
+
+/* -- the products' columns, in integers ------------------------------------------------- */
+
+mulColsI : [5]Integer -> [5]Integer -> [5]Integer
+mulColsI [f0, f1, f2, f3, f4] [g0, g1, g2, g3, g4] =
+    [ f0 * g0 + f1 * (19 * g4) + f2 * (19 * g3) + f3 * (19 * g2) + f4 * (19 * g1)
+    , f0 * g1 + f1 * g0 + f2 * (19 * g4) + f3 * (19 * g3) + f4 * (19 * g2)
+    , f0 * g2 + f1 * g1 + f2 * g0 + f3 * (19 * g4) + f4 * (19 * g3)
+    , f0 * g3 + f1 * g2 + f2 * g1 + f3 * g0 + f4 * (19 * g4)
+    , f0 * g4 + f1 * g3 + f2 * g2 + f3 * g1 + f4 * g0 ]
+
+sqColsI : [5]Integer -> [5]Integer
+sqColsI [f0, f1, f2, f3, f4] =
+    [ f0 * f0 + (2 * f1) * (19 * f4) + (2 * f2) * (19 * f3)
+    , f3 * (19 * f3) + (2 * f0) * f1 + (2 * f2) * (19 * f4)
+    , f1 * f1 + (2 * f0) * f2 + (2 * f4) * (19 * f3)
+    , f4 * (19 * f4) + (2 * f0) * f3 + (2 * f1) * f2
+    , f2 * f2 + (2 * f0) * f4 + (2 * f1) * f3 ]
+
+lim5 : [5]Integer -> Integer
+lim5 [a0, a1, a2, a3, a4] = a0 + `X * a1 + `X ^^ 2 * a2 + `X ^^ 3 * a3 + `X ^^ 4 * a4
+
+tis : Fe -> [5]Integer
+tis f = [ ti (f @ i) | i <- [0 .. 4 : [3]] ]
+
+i128s : [5]([64], [64]) -> [5]Integer
+i128s c = [ i128 (c @ i) | i <- [0 .. 4 : [3]] ]
+
+// The columns' integer values, and their bounds (over plain integers).
+// The columns as the C's products (h[j] = 19 g[j], d[i] = 2 f[i]) are
+// mulColsI's and sqColsI's.
+mulColsT : [5]Integer -> [5]Integer -> [5]Integer -> [5]Integer
+mulColsT [f0, f1, f2, f3, f4] [g0, g1, g2, g3, g4] [_, h1, h2, h3, h4] =
+    [ f0 * g0 + f1 * h4 + f2 * h3 + f3 * h2 + f4 * h1
+    , f0 * g1 + f1 * g0 + f2 * h4 + f3 * h3 + f4 * h2
+    , f0 * g2 + f1 * g1 + f2 * g0 + f3 * h4 + f4 * h3
+    , f0 * g3 + f1 * g2 + f2 * g1 + f3 * g0 + f4 * h4
+    , f0 * g4 + f1 * g3 + f2 * g2 + f3 * g1 + f4 * g0 ]
+
+// Their values with h and d substituted (polynomial identities).
+mulColsId : [5]Integer -> [5]Integer -> Bit
+mulColsId fs gs = mulColsT fs gs [ 19 * g | g <- gs ] == mulColsI fs gs
+
+sqColsT : [5]Integer -> [5]Integer -> [5]Integer -> [5]Integer
+sqColsT [f0, f1, f2, f3, f4] [d0, d1, d2, _, d4] [_, _, _, h3, h4] =
+    [ f0 * f0 + d1 * h4 + d2 * h3
+    , f3 * h3 + d0 * f1 + d2 * h4
+    , f1 * f1 + d0 * f2 + d4 * h3
+    , f4 * h4 + d0 * f3 + d1 * f2
+    , f2 * f2 + d0 * f4 + d1 * f3 ]
+
+sqColsId : [5]Integer -> Bit
+sqColsId fs = sqColsT fs [ 2 * f | f <- fs ] [ 19 * f | f <- fs ] == sqColsI fs
+
+// The C's columns' values: its products' values, ti (19 g[j]) and ti (2 f[i]) as they are.
+h19 : Fe -> [5]Integer
+h19 g = [ ti (19 * x) | x <- g ]
+
+dbl : Fe -> [5]Integer
+dbl f = [ ti (2 * x) | x <- f ]
+
+mulColsVal : Fe -> Fe -> Bit
+mulColsVal f g = (b54 f /\ b54 g) ==> i128s (mulCols f g) == mulColsT (tis f) (tis g) (h19 g)
+
+sqColsVal : Fe -> Bit
+sqColsVal f = b54 f ==> i128s (sqCols f) == sqColsT (tis f) (dbl f) (h19 f)
+
+bnd54 : [5]Integer -> Bit
+bnd54 xs = all (\x -> 0 <= x /\ x < 2 ^^ 54) xs
+
+colBoundsZ : [5]Integer -> Bit
+colBoundsZ c = c @ 0 < b /\ c @ 1 < b /\ c @ 2 < b /\ c @ 3 < b /\ c @ 4 < 3 * 2 ^^ 109
+  where b = 3 * 2 ^^ 113
+
+mulColsBnd : [5]Integer -> [5]Integer -> Bit
+mulColsBnd fs gs = (bnd54 fs /\ bnd54 gs) ==> colBoundsZ (mulColsI fs gs)
+
+sqColsBnd : [5]Integer -> Bit
+sqColsBnd fs = bnd54 fs ==> colBoundsZ (sqColsI fs)
+
+mulColsInt : Fe -> Fe -> Bit
+mulColsInt f g = (b54 f /\ b54 g) ==> (i128s (mulCols f g) == mulColsI (tis f) (tis g) /\ colBoundsI (mulCols f g))
+
+sqColsInt : Fe -> Bit
+sqColsInt f = b54 f ==> (i128s (sqCols f) == sqColsI (tis f) /\ colBoundsI (sqCols f))
+
+a24ColsInt : Fe -> Bit
+a24ColsInt f = b54 f ==> (i128s (a24Cols f) == [ 121665 * ti (f @ i) | i <- [0 .. 4 : [3]] ] /\ colBoundsI (a24Cols f))
+
+/* -- the algebra mod p ------------------------------------------------------------------- */
+
+// The product of two values in limbs is the columns' value plus a
+// multiple of p (2^255 = p + 19): the columns' 19 f[i] g[j] stand for
+// f[i] g[j] 2^255.
+mulQ : [5]Integer -> [5]Integer -> Integer
+mulQ [_, f1, f2, f3, f4] [_, g1, g2, g3, g4] =
+    f1 * g4 + f2 * g3 + f3 * g2 + f4 * g1 + `X * (f2 * g4 + f3 * g3 + f4 * g2) + `X ^^ 2 * (f3 * g4 + f4 * g3) + `X ^^ 3 * (f4 * g4)
+
+mulPoly : [5]Integer -> [5]Integer -> Bit
+mulPoly fs gs = lim5 fs * lim5 gs == lim5 (mulColsI fs gs) + `P * mulQ fs gs
+
+sqPoly : [5]Integer -> Bit
+sqPoly f = lim5 (sqColsI f) == lim5 (mulColsI f f)
+
+modDrop : Integer -> Integer -> Bit
+modDrop y k = (y - `P * k) % `P == y % `P
+
+modAdd : Integer -> Integer -> Bit
+modAdd y k = (y + `P * k) % `P == y % `P
+
+// A product, a square, a product by 121665, from the columns' values (cs)
+// and reduceWide's result (v, with t the part folded back).
+mulAlg : [5]Integer -> [5]Integer -> [5]Integer -> Integer -> Integer -> Bit
+mulAlg fs gs cs v t = (cs == mulColsI fs gs /\ v == lim5 cs - `P * t) ==> v % `P == (lim5 fs * lim5 gs) % `P
+
+sqAlg : [5]Integer -> [5]Integer -> Integer -> Integer -> Bit
+sqAlg fs cs v t = (cs == sqColsI fs /\ v == lim5 cs - `P * t) ==> v % `P == (lim5 fs * lim5 fs) % `P
+
+a24Alg : [5]Integer -> [5]Integer -> Integer -> Integer -> Bit
+a24Alg fs cs v t = (cs == [ 121665 * x | x <- fs ] /\ v == lim5 cs - `P * t) ==> v % `P == (121665 * lim5 fs) % `P
+
+/* -- Z p ----------------------------------------------------------------------------------- */
+
+// Integers equal mod p are equal in Z p; fromInteger is a ring map.
+zEq : Integer -> Integer -> Bit
+zEq a b = a % `P == b % `P ==> (fromInteger a : Z P) == fromInteger b
+
+zAdd : Integer -> Integer -> Bit
+zAdd a b = (fromInteger (a + b) : Z P) == fromInteger a + fromInteger b
+
+zSub : Integer -> Integer -> Bit
+zSub a b = (fromInteger (a - b) : Z P) == fromInteger a - fromInteger b
+
+zMul : Integer -> Integer -> Bit
+zMul a b = (fromInteger (a * b) : Z P) == fromInteger a * fromInteger b
+
+zFrom : Integer -> Bit
+zFrom a = fromZ (fromInteger a : Z P) == a % `P

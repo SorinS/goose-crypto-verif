@@ -1,0 +1,651 @@
+// X25519's field arithmetic mod p = 2^255 - 19 (goose-crypto's
+// bignum/x25519.goose), in two parts:
+//
+//   1. the C computes specs/X25519Limbs.cry's limb forms, one function at a
+//      time with the callees as overrides (fe_mac, fe_reduce_wide,
+//      cpu::mul_wide, cpu::add_carry);
+//   2. the limb forms compute the field operations, for inputs within the
+//      limb bounds goose-crypto's comments give, with the output bounds that
+//      let them compose (specs/X25519Proof.cry).
+//
+// Build: GOOSE_FLAGS="--no-inline-fns -O0" scripts/bitcode.sh x25519
+
+enable_experimental;
+import "../specs/Poly1305Limbs.cry" (mul128, mulWide, addCarry);
+import "../specs/Poly1305Proof.cry" (ti, pj, i128, zextB, catB, rangeB, addZ, addG, shlB, mulInt, mulBound);
+import "../specs/X25519Limbs.cry";
+import "../specs/X25519Proof.cry";
+
+m <- llvm_load_module "../build/x25519.bc";
+let i8 = llvm_int 8;
+let i64 = llvm_int 64;
+let cstep name thing = do { print (str_concat "-- " name); time thing; };
+
+/* -- part 1: the C ---------------------------------------------------------------- */
+
+let fe_t = llvm_alias "struct.bignum_Fe_g6";
+let fe_val x = llvm_struct_value [llvm_struct_value [llvm_term x]];
+
+// A field element passed by value: clang passes a pointer to the caller's
+// copy, which goose's C gives 1-byte alignment.
+let fe_in name = do {
+    x <- llvm_fresh_var name (llvm_array 5 i64);
+    p <- llvm_alloc_readonly_aligned 1 fe_t;
+    llvm_points_to p (fe_val x);
+    return (x, p);
+};
+// One passed by reference and changed in place.
+let fe_inout name = do {
+    x <- llvm_fresh_var name (llvm_array 5 i64);
+    p <- llvm_alloc_aligned 1 fe_t;
+    llvm_points_to p (fe_val x);
+    return (x, p);
+};
+
+// cpu::mul_wide(a, b, &lo): the high half; lo the low half.
+let mul_wide_spec = do {
+    a <- llvm_fresh_var "a" i64;
+    b <- llvm_fresh_var "b" i64;
+    lo <- llvm_alloc_aligned 1 i64;
+    llvm_execute_func [llvm_term a, llvm_term b, lo];
+    llvm_points_to lo (llvm_term {{ (mulWide a b).1 }});
+    llvm_return (llvm_term {{ (mulWide a b).0 }});
+};
+// cpu::add_carry(a, b, 0, &c): the sum; c the carry out.
+let add_carry_spec = do {
+    a <- llvm_fresh_var "a" i64;
+    b <- llvm_fresh_var "b" i64;
+    c <- llvm_alloc_aligned 1 i64;
+    llvm_execute_func [llvm_term a, llvm_term b, llvm_term {{ 0 : [64] }}, c];
+    llvm_points_to c (llvm_term {{ (addCarry a b).1 }});
+    llvm_return (llvm_term {{ (addCarry a b).0 }});
+};
+// fe_mac(hi, lo, a, b, &lo'): hi:lo + a b.
+let mac_spec = do {
+    hi <- llvm_fresh_var "hi" i64;
+    lo <- llvm_fresh_var "lo" i64;
+    a <- llvm_fresh_var "a" i64;
+    b <- llvm_fresh_var "b" i64;
+    out <- llvm_alloc_aligned 1 i64;
+    llvm_execute_func [llvm_term hi, llvm_term lo, llvm_term a, llvm_term b, out];
+    llvm_points_to out (llvm_term {{ (feMac (hi, lo) a b).1 }});
+    llvm_return (llvm_term {{ (feMac (hi, lo) a b).0 }});
+};
+// fe_reduce_wide(h0, l0, ..., h4, l4): the columns down to limbs.
+let reduce_spec = do {
+    xs <- for (eval_list {{ [0 .. 9] : [10][8] }}) (\_ -> llvm_fresh_var "x" i64);
+    out <- llvm_alloc_aligned 1 fe_t;
+    llvm_execute_func (concat [out] (map llvm_term xs));
+    let cols = term_apply {{ \(h0 : [64]) (l0 : [64]) (h1 : [64]) (l1 : [64]) (h2 : [64]) (l2 : [64]) (h3 : [64]) (l3 : [64]) (h4 : [64]) (l4 : [64]) -> [(h0, l0), (h1, l1), (h2, l2), (h3, l3), (h4, l4)] }} xs;
+    llvm_points_to out (fe_val {{ reduceWide cols }});
+};
+// A function of one or two field elements, returned through sret.
+let fe1_spec f_cry = do {
+    (f, fp) <- fe_in "f";
+    out <- llvm_alloc_aligned 1 fe_t;
+    llvm_execute_func [out, fp];
+    llvm_points_to out (fe_val {{ f_cry f }});
+};
+let fe2_spec f_cry = do {
+    (f, fp) <- fe_in "f";
+    (g, gp) <- fe_in "g";
+    out <- llvm_alloc_aligned 1 fe_t;
+    llvm_execute_func [out, fp, gp];
+    llvm_points_to out (fe_val {{ f_cry f g }});
+};
+// fe_carry_limbs(v0, ..., v4).
+let carry_limbs_spec = do {
+    xs <- for (eval_list {{ [0 .. 4] : [5][8] }}) (\_ -> llvm_fresh_var "v" i64);
+    out <- llvm_alloc_aligned 1 fe_t;
+    llvm_execute_func (concat [out] (map llvm_term xs));
+    let v = term_apply {{ \(v0 : [64]) v1 v2 v3 v4 -> [v0, v1, v2, v3, v4] }} xs;
+    llvm_points_to out (fe_val {{ carryLimbs v }});
+};
+// fe_carry(h): in place.
+let carry_spec = do {
+    (h, hp) <- fe_inout "h";
+    llvm_execute_func [hp];
+    llvm_points_to hp (fe_val {{ carryLimbs h }});
+};
+// fe_cswap(f, g, bit): in place.
+let cswap_spec = do {
+    (f, fp) <- fe_inout "f";
+    (g, gp) <- fe_inout "g";
+    bit <- llvm_fresh_var "bit" i64;
+    llvm_execute_func [fp, gp, llvm_term bit];
+    llvm_points_to fp (fe_val {{ (feCswap f g bit).0 }});
+    llvm_points_to gp (fe_val {{ (feCswap f g bit).1 }});
+};
+// fe_from_bytes(s): 32 bytes.
+let from_bytes_spec = do {
+    s <- llvm_fresh_var "s" (llvm_array 32 i8);
+    sp <- llvm_alloc_readonly_aligned 1 (llvm_array 32 i8);
+    llvm_points_to sp (llvm_term s);
+    out <- llvm_alloc_aligned 1 fe_t;
+    llvm_execute_func [out, sp, llvm_term {{ 32 : [64] }}];
+    llvm_points_to out (fe_val {{ feFromBytes s }});
+};
+// fe_to_bytes(f), returned through sret.
+let to_bytes_spec = do {
+    (f, fp) <- fe_in "f";
+    out <- llvm_alloc_aligned 1 (llvm_alias "struct.a32_u8");
+    llvm_execute_func [out, fp];
+    llvm_points_to (llvm_field out "e") (llvm_term {{ feToBytes f }});
+};
+
+let c_tac = w4_unint_z3 ["mulWide", "addCarry", "feMac", "reduceWide", "carryLimbs", "mul128"];
+mw <- cstep "cpu::mul_wide" (llvm_verify m "cpu_mul_wide_g3" [] true mul_wide_spec (w4_unint_z3 []));
+ac <- cstep "cpu::add_carry" (llvm_verify m "cpu_add_carry_g3" [] true add_carry_spec (w4_unint_z3 []));
+mac <- cstep "fe_mac" (llvm_verify m "bignum_fe_mac_g6" [mw, ac] true mac_spec (w4_unint_z3 ["mulWide", "addCarry"]));
+red <- cstep "fe_reduce_wide" (llvm_verify m "bignum_fe_reduce_wide_g6" [ac] true reduce_spec (w4_unint_z3 ["addCarry"]));
+fmul <- cstep "fe_mul" (llvm_verify m "bignum_fe_mul_g6" [mw, mac, red] true (fe2_spec {{ feMul }}) c_tac);
+fsq <- cstep "fe_sq" (llvm_verify m "bignum_fe_sq_g6" [mw, mac, red] true (fe1_spec {{ feSq }}) c_tac);
+fa24 <- cstep "fe_mul_a24" (llvm_verify m "bignum_fe_mul_a24_g6" [mw, red] true (fe1_spec {{ feMulA24 }}) c_tac);
+fadd <- cstep "fe_add" (llvm_verify m "bignum_fe_add_g6" [] true (fe2_spec {{ feAdd }}) c_tac);
+cl <- cstep "fe_carry_limbs" (llvm_verify m "bignum_fe_carry_limbs_g6" [] true carry_limbs_spec (w4_unint_z3 []));
+fsub <- cstep "fe_sub" (llvm_verify m "bignum_fe_sub_g6" [cl] true (fe2_spec {{ feSub }}) c_tac);
+fsubl <- cstep "fe_sub_lazy" (llvm_verify m "bignum_fe_sub_lazy_g6" [] true (fe2_spec {{ feSubLazy }}) c_tac);
+fcarry <- cstep "fe_carry" (llvm_verify m "bignum_fe_carry_g6_7" [cl] true carry_spec c_tac);
+fcswap <- cstep "fe_cswap" (llvm_verify m "bignum_fe_cswap_g6_21" [] true cswap_spec c_tac);
+ffrom <- cstep "fe_from_bytes" (llvm_verify m "bignum_fe_from_bytes_g6" [] true from_bytes_spec c_tac);
+fto <- cstep "fe_to_bytes" (llvm_verify m "bignum_fe_to_bytes_g6" [fcarry] true to_bytes_spec c_tac);
+
+/* -- part 2: the limb forms mod p ------------------------------------------------------- */
+
+// As in proofs/poly1305_fips.saw: the limbs' integer values through ti
+// (toInteger, kept opaque); each stage a bit-vector identity at 384 bits
+// (nothing overflows there), its integer meaning from shapes SBV's z3
+// relates (zero extension, concatenation, range, bounded shift, a multiple
+// of a constant) and bounded sums derived from them; the 64 x 64 products'
+// integer values through Poly1305Proof.cry's mulInt, ADMITTED; the algebra
+// mod p over plain integers, instantiated. A bit-vector identity the
+// solver would otherwise have to find between two terms under ti is given
+// to it as a hypothesis: found by z3 itself at 384 bits, it does not
+// finish. Statements in specs/X25519Proof.cry.
+
+let step name tac goal = do { print (str_concat "-- " name); time (prove_print tac goal); };
+let sbv = unint_z3 [];
+
+z64 <- step "zext 64 to 384" sbv {{ \(x : [64]) -> zextB`{64, 384} x }};
+z128 <- step "zext 128 to 384" sbv {{ \(x : [128]) -> zextB`{128, 384} x }};
+let range_at n = step (str_concat "range, bits: " (show n)) sbv {{ \(x : [n]) -> rangeB x }};
+r1 <- range_at 1;
+r64 <- range_at 64;
+r128 <- range_at 128;
+r384 <- range_at 384;
+r256 <- range_at 256;
+c1_384 <- step "concatenation 1 384" sbv {{ \(x : [1]) (y : [384]) -> catB x y }};
+az384 <- step "zero-extended sum, 384" sbv {{ \(x : [384]) y -> addZ x y }};
+let shl_at k = step (str_concat "shift left, 384 bits by " (show k)) sbv {{ \(x : [384]) -> shlB`{384, k} x }};
+shl51 <- shl_at 51;
+shl102 <- shl_at 102;
+shl153 <- shl_at 153;
+shl204 <- shl_at 204;
+m19 <- step "times 19" sbv {{ \c -> mul19 c }};
+s255 <- step "shift by 255" sbv {{ \c -> shl255 c }};
+// A sum that does not overflow, from the zero-extended sum, its top bit as
+// a concatenation, and the ranges; the two bit-vector identities that tie
+// the terms together are given to the solver as hypotheses (left for it to
+// find, z3 does not finish at 384 bits).
+add384_eq <- step "a sum is the wider sum's low bits, 384" (w4_unint_z3 []) {{ \(x : [384]) y -> x + y == drop`{1} (zext x + zext y : [385]) }};
+cat385_eq <- step "a number is its top bit and the rest, 385" (w4_unint_z3 []) {{ \(s : [385]) -> take`{1} s # drop`{1} s == s }};
+add384 <- step "bounded sum, 384" (do {
+    x <- goal_intro "x";
+    y <- goal_intro "y";
+    let s = {{ zext x + zext y : [385] }};
+    goal_insert_and_specialize add384_eq [x, y];
+    goal_insert_and_specialize cat385_eq [s];
+    goal_insert_and_specialize az384 [x, y];
+    goal_insert_and_specialize c1_384 [{{ take`{1} s }}, {{ drop`{1} s }}];
+    goal_insert_and_specialize r1 [{{ take`{1} s }}];
+    goal_insert_and_specialize r384 [{{ drop`{1} s }}];
+    unfolding ["addZ", "catB", "rangeB", "addG"];
+    beta_reduce_goal;
+    w4_unint_z3 ["ti"];
+  }) {{ \(x : [384]) y -> addG x y }};
+
+// Five words (or 128-bit numbers) 51 bits apart, at 384 bits: their
+// integer value, from the bounded sums, shifts, zero extensions and ranges.
+let five_sum zl rl xs = do {
+    let a = nth xs 0;
+    let b = nth xs 1;
+    let c = nth xs 2;
+    let d = nth xs 3;
+    let e = nth xs 4;
+    let za = {{ zext a : [384] }};
+    let zb = {{ (zext b : [384]) << 51 }};
+    let zc = {{ (zext c : [384]) << 102 }};
+    let zd = {{ (zext d : [384]) << 153 }};
+    let ze = {{ (zext e : [384]) << 204 }};
+    goal_insert_and_specialize add384 [za, zb];
+    goal_insert_and_specialize add384 [{{ za + zb }}, zc];
+    goal_insert_and_specialize add384 [{{ za + zb + zc }}, zd];
+    goal_insert_and_specialize add384 [{{ za + zb + zc + zd }}, ze];
+    goal_insert_and_specialize shl51 [{{ zext b : [384] }}];
+    goal_insert_and_specialize shl102 [{{ zext c : [384] }}];
+    goal_insert_and_specialize shl153 [{{ zext d : [384] }}];
+    goal_insert_and_specialize shl204 [{{ zext e : [384] }}];
+    for xs (\x -> goal_insert_and_specialize zl [x]);
+    for xs (\x -> goal_insert_and_specialize rl [x]);
+};
+w5i <- step "w5 is val5" (do {
+    f <- goal_intro "f";
+    five_sum z64 r64 [{{ f @ 0 }}, {{ f @ 1 }}, {{ f @ 2 }}, {{ f @ 3 }}, {{ f @ 4 }}];
+    unfolding ["w5Int", "w5", "val5", "addG", "shlB", "zextB", "rangeB"];
+    beta_reduce_goal;
+    w4_unint_z3 ["ti"];
+  }) {{ \f -> w5Int f }};
+wc5i <- step "wc5 is cols5" (do {
+    c <- goal_intro "c";
+    five_sum z128 r128 [{{ pj (c @ 0) }}, {{ pj (c @ 1) }}, {{ pj (c @ 2) }}, {{ pj (c @ 3) }}, {{ pj (c @ 4) }}];
+    unfolding ["wc5Int", "wc5", "cols5", "i128", "pj", "addG", "shlB", "zextB", "rangeB"];
+    beta_reduce_goal;
+    w4_unint_z3 ["ti"];
+  }) {{ \c -> wc5Int c }};
+
+/* -- the stages as bit-vector identities ------------------------------------------------ */
+add_bv <- step "fe_add, 384 bits" (w4_unint_bitwuzla []) {{ \f g -> addBV f g }};
+carry_bv <- step "fe_carry, 384 bits" (w4_unint_bitwuzla []) {{ \v -> carryBV v }};
+sub_bv <- step "fe_sub, 384 bits" (w4_unint_bitwuzla []) {{ \f g -> subBV f g }};
+subl_bv <- step "fe_sub_lazy, 384 bits" (w4_unint_bitwuzla []) {{ \f g -> subLazyBV f g }};
+from_bv <- step "fe_from_bytes, 384 bits" (w4_unint_bitwuzla []) {{ \s -> fromBytesBV s }};
+to_bv <- step "fe_to_bytes, 384 bits" (w4_unint_bitwuzla []) {{ \h -> toBytesBV h }};
+col5_bv <- step "a column of 5" (w4_unint_yices ["mul128"]) {{ \ps -> columnBV`{4} ps }};
+col3_bv <- step "a column of 3" (w4_unint_yices ["mul128"]) {{ \ps -> columnBV`{2} ps }};
+red_bv <- step "fe_reduce_wide, 384 bits" (w4_unint_bitwuzla []) {{ \c -> reduceBV c }};
+
+/* -- more shapes ------------------------------------------------------------------------ */
+let limbs f = [{{ f @ 0 }}, {{ f @ 1 }}, {{ f @ 2 }}, {{ f @ 3 }}, {{ f @ 4 }}];
+let fe_ranges f = for (limbs f) (\x -> goal_insert_and_specialize r64 [x]);
+// Bounds read either way.
+let ltc n c = step "  bound" sbv {{ \(x : [n]) -> (x < fromInteger c) == (ti x < c) }};
+lt54 <- ltc 64 {{ 2 ^^ 54 : Integer }};
+lt55 <- ltc 64 {{ 2 ^^ 55 : Integer }};
+lt60 <- ltc 64 {{ 2 ^^ 60 : Integer }};
+ltred <- ltc 64 {{ 2 ^^ 51 + 2 ^^ 18 : Integer }};
+ltc113 <- ltc 128 {{ 3 * 2 ^^ 113 : Integer }};
+ltc109 <- ltc 128 {{ 3 * 2 ^^ 109 : Integer }};
+m2 <- step "times 2" sbv {{ \c -> mul2 c }};
+z255 <- step "zext 255 to 384" sbv {{ \(x : [255]) -> zextB`{255, 384} x }};
+z256 <- step "zext 256 to 384" sbv {{ \(x : [256]) -> zextB`{256, 384} x }};
+r255 <- range_at 255;
+c1_255 <- step "concatenation 1 255" sbv {{ \(x : [1]) (y : [255]) -> catB x y }};
+cat256_eq <- step "a number is its top bit and the rest, 256" (w4_unint_z3 []) {{ \(s : [256]) -> take`{1} s # drop`{1} s == s }};
+cat128_eq <- step "a number is its halves, 128" (w4_unint_z3 []) {{ \(s : [128]) -> take`{64} s # drop`{64} s == s }};
+mul_p <- step "times p" sbv {{ \c -> mulP c }};
+lt256p <- ltc 256 {{ 2 ^^ 255 - 19 : Integer }};
+val16 <- step "16 p's value" (do { unfolding ["val16P", "val5", "sixteenP", "ti"]; w4_unint_z3 []; }) {{ val16P }};
+val2 <- step "2 p's value" (do { unfolding ["val2P", "val5", "twoP", "ti"]; w4_unint_z3 []; }) {{ val2P }};
+ti_a24 <- step "121665's value" (do { unfolding ["ti121665", "ti"]; w4_unint_z3 []; }) {{ ti121665 }};
+mod_drop <- step "mod p drops a multiple of p" (w4_unint_z3 []) {{ \y k -> modDrop y k }};
+mod_add <- step "mod p drops an added multiple of p" (w4_unint_z3 []) {{ \y k -> modAdd y k }};
+mul_bound <- step "a product of bounded numbers" (w4_unint_z3 []) {{ \a b ba bb -> mulBound a b ba bb }};
+mul_int <- prove_print (admit "Poly1305Proof.cry's mulInt, the integer product of two 64-bit numbers: ADMITTED") {{ \a b -> mulInt a b }};
+
+let small_mul name bv_stmt int_stmt mk = do {
+    bv <- step (str_concat name ", 384 bits") (w4_unint_bitwuzla []) bv_stmt;
+    step name (do {
+        g <- goal_intro "g";
+        goal_insert_and_specialize bv [g];
+        goal_insert_and_specialize z64 [mk g];
+        goal_insert_and_specialize z64 [g];
+        goal_insert_and_specialize m19 [g];
+        goal_insert_and_specialize m2 [g];
+        goal_insert_and_specialize lt54 [g];
+        unfolding ["mul19w", "mul2w", "mul19wBV", "mul2wBV", "zextB", "mul19", "mul2"];
+        beta_reduce_goal;
+        w4_unint_z3 ["ti"];
+      }) int_stmt;
+};
+m19w <- small_mul "19 g" {{ \g -> mul19wBV g }} {{ \g -> mul19w g }} (\g -> {{ 19 * g }});
+m2w <- small_mul "2 f" {{ \f -> mul2wBV f }} {{ \f -> mul2w f }} (\f -> {{ 2 * f }});
+
+// 128-bit bounded sums.
+az128 <- step "zero-extended sum, 128" sbv {{ \(x : [128]) y -> addZ x y }};
+c1_128 <- step "concatenation 1 128" sbv {{ \(x : [1]) (y : [128]) -> catB x y }};
+add128_eq <- step "a sum is the wider sum's low bits, 128" (w4_unint_z3 []) {{ \(x : [128]) y -> x + y == drop`{1} (zext x + zext y : [129]) }};
+cat129_eq <- step "a number is its top bit and the rest, 129" (w4_unint_z3 []) {{ \(s : [129]) -> take`{1} s # drop`{1} s == s }};
+add128 <- step "bounded sum, 128" (do {
+    x <- goal_intro "x";
+    y <- goal_intro "y";
+    let s = {{ zext x + zext y : [129] }};
+    goal_insert_and_specialize add128_eq [x, y];
+    goal_insert_and_specialize cat129_eq [s];
+    goal_insert_and_specialize az128 [x, y];
+    goal_insert_and_specialize c1_128 [{{ take`{1} s }}, {{ drop`{1} s }}];
+    goal_insert_and_specialize r1 [{{ take`{1} s }}];
+    goal_insert_and_specialize r128 [{{ drop`{1} s }}];
+    unfolding ["addZ", "catB", "rangeB", "addG"];
+    beta_reduce_goal;
+    w4_unint_z3 ["ti"];
+  }) {{ \(x : [128]) y -> addG x y }};
+
+// A column's value: its products' values summed, none overflowing.
+let col_int n col_bv = step (str_concat "a column's value, products: " (show n)) (do {
+    ps <- goal_intro "ps";
+    let idx = eval_list {{ [0 .. n - 1] : [n][8] }};
+    let ms = map (\i -> {{ mul128 (ps @ i).0 (ps @ i).1 }}) idx;
+    goal_insert_and_specialize col_bv [ps];
+    for idx (\i -> do {
+        goal_insert_and_specialize mul_int [{{ (ps @ i).0 }}, {{ (ps @ i).1 }}];
+        goal_insert_and_specialize mul_bound [{{ ti (ps @ i).0 }}, {{ ti (ps @ i).1 }}, {{ 2 ^^ 55 : Integer }}, {{ 2 ^^ 60 : Integer }}];
+        goal_insert_and_specialize lt55 [{{ (ps @ i).0 }}];
+        goal_insert_and_specialize lt60 [{{ (ps @ i).1 }}];
+        goal_insert_and_specialize r64 [{{ (ps @ i).0 }}];
+        goal_insert_and_specialize r64 [{{ (ps @ i).1 }}];
+    });
+    // the partial sums m0 + m1, m0 + m1 + m2, ...
+    let q0 = nth ms 0;
+    let q1 = nth ms 1;
+    let q2 = nth ms 2;
+    goal_insert_and_specialize add128 [q0, q1];
+    goal_insert_and_specialize add128 [{{ q0 + q1 }}, q2];
+    if eval_bool {{ `n == (5 : Integer) }} then do {
+        let q3 = nth ms 3;
+        let q4 = nth ms 4;
+        goal_insert_and_specialize add128 [{{ q0 + q1 + q2 }}, q3];
+        goal_insert_and_specialize add128 [{{ q0 + q1 + q2 + q3 }}, q4];
+    } else return ();
+    unfolding ["colInt", "columnBV", "mulInt", "mulBound", "addG", "rangeB", "i128", "pj"];
+    beta_reduce_goal;
+    w4_unint_z3 ["ti", "mul128", "column"];
+  }) {{ \(ps : [n]([64], [64])) -> colInt`{n - 1} ps }};
+col5_int <- col_int 5 col5_bv;
+col3_int <- col_int 3 col3_bv;
+a24_mw <- step "a product's value" (do {
+    a <- goal_intro "a";
+    b <- goal_intro "b";
+    goal_insert_and_specialize mul_int [a, b];
+    goal_insert_and_specialize cat128_eq [{{ mul128 a b }}];
+    unfolding ["mwInt", "mulInt", "i128", "pj", "mulWide"];
+    beta_reduce_goal;
+    w4_unint_z3 ["ti", "mul128"];
+  }) {{ \a b -> mwInt a b }};
+
+/* -- the operations in integers ------------------------------------------------------- */
+// The value of a field element at 384 bits, and its limbs' ranges.
+let fe_value f = do { goal_insert_and_specialize w5i [f]; fe_ranges f; };
+let int_unfold = ["addG", "w5Int", "wc5Int", "shl255", "mul19", "mulP", "rangeB", "zextB", "val5", "modDrop", "modAdd"];
+
+add_int <- step "fe_add" (do {
+    f <- goal_intro "f";
+    g <- goal_intro "g";
+    goal_insert_and_specialize add_bv [f, g];
+    goal_insert_and_specialize add384 [{{ w5 f }}, {{ w5 g }}];
+    for [f, g, {{ feAdd f g }}] fe_value;
+    unfolding (concat ["addInt", "addBV"] int_unfold);
+    beta_reduce_goal;
+    w4_unint_z3 ["ti", "w5", "feAdd"];
+  }) {{ \f g -> addInt f g }};
+add_red <- step "two reduced values added" (w4_unint_bitwuzla []) {{ \f g -> addReduced f g }};
+
+carry_int <- step "fe_carry" (do {
+    v <- goal_intro "v";
+    let t = {{ carryTop v }};
+    goal_insert_and_specialize carry_bv [v];
+    goal_insert_and_specialize add384 [{{ w5 (carryLimbs v) }}, {{ (zext (carryTop v) : [384]) << 255 }}];
+    goal_insert_and_specialize add384 [{{ w5 v }}, {{ (zext (carryTop v) : [384]) * 19 }}];
+    for [v, {{ carryLimbs v }}] fe_value;
+    goal_insert_and_specialize s255 [t];
+    goal_insert_and_specialize m19 [t];
+    goal_insert_and_specialize r64 [t];
+    goal_insert_and_specialize mod_drop [{{ val5 v }}, {{ ti (carryTop v) }}];
+    unfolding (concat ["carryInt", "carryBV"] int_unfold);
+    beta_reduce_goal;
+    w4_unint_z3 ["ti", "w5", "carryLimbs", "carryTop", "reduced"];
+  }) {{ \v -> carryInt v }};
+
+sub_int <- step "fe_sub" (do {
+    f <- goal_intro "f";
+    g <- goal_intro "g";
+    let d = {{ subLimbs f g }};
+    goal_insert_and_specialize sub_bv [f, g];
+    goal_insert_and_specialize add384 [{{ w5 (subLimbs f g) }}, {{ w5 g }}];
+    goal_insert_and_specialize add384 [{{ w5 f }}, {{ w5 sixteenP }}];
+    for [f, g, d, {{ sixteenP }}] fe_value;
+    goal_insert val16;
+    goal_insert_and_specialize carry_int [d];
+    goal_insert_and_specialize mod_add [{{ val5 f - val5 g }}, {{ 16 : Integer }}];
+    unfolding (concat ["subInt", "subBV", "feSub", "carryInt", "val16P"] int_unfold);
+    beta_reduce_goal;
+    w4_unint_z3 ["ti", "w5", "subLimbs", "carryLimbs", "reduced", "sixteenP"];
+  }) {{ \f g -> subInt f g }};
+
+subl_int <- step "fe_sub_lazy" (do {
+    f <- goal_intro "f";
+    g <- goal_intro "g";
+    goal_insert_and_specialize subl_bv [f, g];
+    goal_insert_and_specialize add384 [{{ w5 (feSubLazy f g) }}, {{ w5 g }}];
+    goal_insert_and_specialize add384 [{{ w5 f }}, {{ w5 twoP }}];
+    for [f, g, {{ feSubLazy f g }}, {{ twoP }}] fe_value;
+    goal_insert val2;
+    unfolding (concat ["subLazyInt", "subLazyBV", "val2P"] int_unfold);
+    beta_reduce_goal;
+    w4_unint_z3 ["ti", "w5", "feSubLazy", "reduced", "twoP"];
+  }) {{ \f g -> subLazyInt f g }};
+
+red_int <- step "fe_reduce_wide" (do {
+    c <- goal_intro "c";
+    let t = {{ reduceTop c }};
+    let out = {{ reduceWide c }};
+    goal_insert_and_specialize red_bv [c];
+    goal_insert_and_specialize add384 [{{ w5 (reduceWide c) }}, {{ (zext (reduceTop c) : [384]) << 255 }}];
+    goal_insert_and_specialize add384 [{{ wc5 c }}, {{ (zext (reduceTop c) : [384]) * 19 }}];
+    fe_value out;
+    goal_insert_and_specialize wc5i [c];
+    for (eval_list {{ [0 .. 4] : [5][8] }}) (\i -> do {
+        goal_insert_and_specialize r128 [{{ pj (c @ i) }}];
+        goal_insert_and_specialize ltc113 [{{ pj (c @ i) }}];
+    });
+    goal_insert_and_specialize ltc109 [{{ pj (c @ 4) }}];
+    goal_insert_and_specialize s255 [t];
+    goal_insert_and_specialize m19 [t];
+    goal_insert_and_specialize r64 [t];
+    unfolding (concat ["reduceInt", "reduceBV", "colBounds", "colBoundsI", "cols5", "i128", "pj"] int_unfold);
+    beta_reduce_goal;
+    w4_unint_z3 ["ti", "w5", "wc5", "reduceWide", "reduceTop", "reduced"];
+  }) {{ \c -> reduceInt c }};
+
+from_int <- step "fe_from_bytes" (do {
+    s <- goal_intro "s";
+    let J = {{ join (reverse s) : [256] }};
+    goal_insert_and_specialize from_bv [s];
+    fe_value {{ feFromBytes s }};
+    goal_insert_and_specialize z255 [{{ drop`{1} (join (reverse s) : [256]) }}];
+    goal_insert_and_specialize cat256_eq [J];
+    goal_insert_and_specialize c1_255 [{{ take`{1} (join (reverse s) : [256]) }}, {{ drop`{1} (join (reverse s) : [256]) }}];
+    goal_insert_and_specialize r1 [{{ take`{1} (join (reverse s) : [256]) }}];
+    goal_insert_and_specialize r255 [{{ drop`{1} (join (reverse s) : [256]) }}];
+    unfolding (concat ["fromBytesInt", "fromBytesBV", "le32", "catB"] int_unfold);
+    beta_reduce_goal;
+    w4_unint_z3 ["ti", "w5", "feFromBytes", "b51"];
+  }) {{ \s -> fromBytesInt s }};
+
+to_int <- step "fe_to_bytes" (do {
+    f <- goal_intro "f";
+    let h = {{ carryLimbs f }};
+    let J = {{ join (reverse (toBytesTail (carryLimbs f))) : [256] }};
+    let q = {{ toBytesQ (carryLimbs f) }};
+    goal_insert_and_specialize carry_int [f];
+    goal_insert_and_specialize to_bv [h];
+    goal_insert_and_specialize add384 [{{ zext (join (reverse (toBytesTail (carryLimbs f)))) : [384] }}, {{ (zext (toBytesQ (carryLimbs f)) : [384]) * `P }}];
+    goal_insert_and_specialize z256 [J];
+    goal_insert_and_specialize r256 [J];
+    goal_insert_and_specialize lt256p [J];
+    goal_insert_and_specialize mul_p [q];
+    goal_insert_and_specialize r64 [q];
+    fe_value h;
+    fe_ranges f;
+    for (limbs h) (\x -> goal_insert_and_specialize ltred [x]);
+    unfolding (concat ["toBytesInt", "toBytesBV", "feToBytes", "carryInt", "le32", "reduced"] int_unfold);
+    beta_reduce_goal;
+    w4_unint_z3 ["ti", "w5", "carryLimbs", "toBytesTail", "toBytesQ"];
+  }) {{ \f -> toBytesInt f }};
+
+/* -- the products' columns in integers --------------------------------------------- */
+let five_ints = eval_list {{ [0 .. 4] : [5][8] }};
+let prod_bounds_z fs gs = for five_ints (\i -> for five_ints (\j ->
+    goal_insert_and_specialize mul_bound [{{ fs @ i }}, {{ gs @ j }}, {{ 2 ^^ 54 : Integer }}, {{ 2 ^^ 54 : Integer }}]));
+mul_bnd <- step "fe_mul's columns' bounds" (do {
+    fs <- goal_intro "fs";
+    gs <- goal_intro "gs";
+    prod_bounds_z fs gs;
+    unfolding ["mulColsBnd", "bnd54", "colBoundsZ", "mulColsI", "mulBound"];
+    w4_unint_z3 [];
+  }) {{ \fs gs -> mulColsBnd fs gs }};
+sq_bnd <- step "fe_sq's columns' bounds" (do {
+    fs <- goal_intro "fs";
+    prod_bounds_z fs fs;
+    unfolding ["sqColsBnd", "bnd54", "colBoundsZ", "sqColsI", "mulBound"];
+    w4_unint_z3 [];
+  }) {{ \fs -> sqColsBnd fs }};
+mul_id <- step "fe_mul's columns, 19 g substituted" (w4_unint_z3 []) {{ \fs gs -> mulColsId fs gs }};
+sq_id <- step "fe_sq's columns, 2 f and 19 f substituted" (w4_unint_z3 []) {{ \fs -> sqColsId fs }};
+mul_val <- step "fe_mul's columns' values" (do {
+    f <- goal_intro "f";
+    g <- goal_intro "g";
+    let col ps = goal_insert_and_specialize col5_int [ps];
+    col {{ [(f @ 0, g @ 0), (f @ 1, 19 * g @ 4), (f @ 2, 19 * g @ 3), (f @ 3, 19 * g @ 2), (f @ 4, 19 * g @ 1)] }};
+    col {{ [(f @ 0, g @ 1), (f @ 1, g @ 0), (f @ 2, 19 * g @ 4), (f @ 3, 19 * g @ 3), (f @ 4, 19 * g @ 2)] }};
+    col {{ [(f @ 0, g @ 2), (f @ 1, g @ 1), (f @ 2, g @ 0), (f @ 3, 19 * g @ 4), (f @ 4, 19 * g @ 3)] }};
+    col {{ [(f @ 0, g @ 3), (f @ 1, g @ 2), (f @ 2, g @ 1), (f @ 3, g @ 0), (f @ 4, 19 * g @ 4)] }};
+    col {{ [(f @ 0, g @ 4), (f @ 1, g @ 3), (f @ 2, g @ 2), (f @ 3, g @ 1), (f @ 4, g @ 0)] }};
+    unfolding ["mulColsVal", "mulCols", "colInt", "mulColsT", "i128s", "tis", "h19", "b54"];
+    beta_reduce_goal;
+    w4_unint_z3 ["ti", "column", "i128", "mul128"];
+  }) {{ \f g -> mulColsVal f g }};
+sq_val <- step "fe_sq's columns' values" (do {
+    f <- goal_intro "f";
+    let col ps = goal_insert_and_specialize col3_int [ps];
+    col {{ [(f @ 0, f @ 0), (2 * f @ 1, 19 * f @ 4), (2 * f @ 2, 19 * f @ 3)] }};
+    col {{ [(f @ 3, 19 * f @ 3), (2 * f @ 0, f @ 1), (2 * f @ 2, 19 * f @ 4)] }};
+    col {{ [(f @ 1, f @ 1), (2 * f @ 0, f @ 2), (2 * f @ 4, 19 * f @ 3)] }};
+    col {{ [(f @ 4, 19 * f @ 4), (2 * f @ 0, f @ 3), (2 * f @ 1, f @ 2)] }};
+    col {{ [(f @ 2, f @ 2), (2 * f @ 0, f @ 4), (2 * f @ 1, f @ 3)] }};
+    unfolding ["sqColsVal", "sqCols", "colInt", "sqColsT", "i128s", "tis", "h19", "dbl", "b54"];
+    beta_reduce_goal;
+    w4_unint_z3 ["ti", "column", "i128", "mul128"];
+  }) {{ \f -> sqColsVal f }};
+// The columns' integer values and bounds: the values above, with
+// ti (19 g) = 19 ti g and ti (2 f) = 2 ti f taken in through mulColsT and
+// sqColsT kept uninterpreted (so only by congruence), and the bounds.
+let bnd54_of f = for (limbs f) (\x -> do { goal_insert_and_specialize lt54 [x]; goal_insert_and_specialize r64 [x]; });
+mul_cols <- step "fe_mul's columns" (do {
+    f <- goal_intro "f";
+    g <- goal_intro "g";
+    goal_insert_and_specialize mul_val [f, g];
+    goal_insert_and_specialize mul_id [{{ tis f }}, {{ tis g }}];
+    goal_insert_and_specialize mul_bnd [{{ tis f }}, {{ tis g }}];
+    for (limbs g) (\x -> goal_insert_and_specialize m19w [x]);
+    bnd54_of f;
+    bnd54_of g;
+    unfolding ["mulColsInt", "mulColsVal", "mulColsId", "mulColsBnd", "mul19w", "bnd54", "colBoundsZ", "colBoundsI", "i128s", "tis", "h19", "b54"];
+    beta_reduce_goal;
+    w4_unint_z3 ["ti", "i128", "mulCols", "mulColsT", "mulColsI"];
+  }) {{ \f g -> mulColsInt f g }};
+sq_cols <- step "fe_sq's columns" (do {
+    f <- goal_intro "f";
+    goal_insert_and_specialize sq_val [f];
+    goal_insert_and_specialize sq_id [{{ tis f }}];
+    goal_insert_and_specialize sq_bnd [{{ tis f }}];
+    for (limbs f) (\x -> do { goal_insert_and_specialize m19w [x]; goal_insert_and_specialize m2w [x]; });
+    bnd54_of f;
+    unfolding ["sqColsInt", "sqColsVal", "sqColsId", "sqColsBnd", "mul19w", "mul2w", "bnd54", "colBoundsZ", "colBoundsI", "i128s", "tis", "h19", "dbl", "b54"];
+    beta_reduce_goal;
+    w4_unint_z3 ["ti", "i128", "sqCols", "sqColsT", "sqColsI"];
+  }) {{ \f -> sqColsInt f }};
+a24_cols <- step "fe_mul_a24's columns" (do {
+    f <- goal_intro "f";
+    for (limbs f) (\x -> goal_insert_and_specialize a24_mw [x, {{ 121665 : [64] }}]);
+    goal_insert ti_a24;
+    bnd54_of f;
+    unfolding ["a24ColsInt", "a24Cols", "mwInt", "colBoundsI", "i128s", "b54", "rangeB", "ti121665"];
+    beta_reduce_goal;
+    w4_unint_z3 ["ti", "mulWide", "i128"];
+  }) {{ \f -> a24ColsInt f }};
+
+/* -- the algebra mod p -------------------------------------------------------------------- */
+mul_poly <- step "the product's polynomial identity" (w4_unint_z3 []) {{ \fs gs -> mulPoly fs gs }};
+sq_poly <- step "the square's columns" (w4_unint_z3 []) {{ \fs -> sqPoly fs }};
+mul_alg <- step "a product mod p" (do {
+    fs <- goal_intro "fs"; gs <- goal_intro "gs"; cs <- goal_intro "cs"; v <- goal_intro "v"; t <- goal_intro "t";
+    goal_insert_and_specialize mul_poly [fs, gs];
+    goal_insert_and_specialize mod_drop [{{ lim5 fs * lim5 gs }}, {{ mulQ fs gs + t }}];
+    unfolding ["mulAlg", "mulPoly", "modDrop"];
+    w4_unint_z3 ["mulQ", "mulColsI", "lim5"];
+  }) {{ \fs gs cs v t -> mulAlg fs gs cs v t }};
+sq_alg <- step "a square mod p" (do {
+    fs <- goal_intro "fs"; cs <- goal_intro "cs"; v <- goal_intro "v"; t <- goal_intro "t";
+    goal_insert_and_specialize mul_poly [fs, fs];
+    goal_insert_and_specialize sq_poly [fs];
+    goal_insert_and_specialize mod_drop [{{ lim5 fs * lim5 fs }}, {{ mulQ fs fs + t }}];
+    unfolding ["sqAlg", "mulPoly", "sqPoly", "modDrop"];
+    w4_unint_z3 ["mulQ", "mulColsI", "sqColsI", "lim5"];
+  }) {{ \fs cs v t -> sqAlg fs cs v t }};
+a24_alg <- step "a product by 121665 mod p" (do {
+    fs <- goal_intro "fs"; cs <- goal_intro "cs"; v <- goal_intro "v"; t <- goal_intro "t";
+    goal_insert_and_specialize mod_drop [{{ 121665 * lim5 fs }}, t];
+    w4_unint_z3 [];
+  }) {{ \fs cs v t -> a24Alg fs cs v t }};
+
+/* -- fe_mul, fe_sq, fe_mul_a24 -------------------------------------------------------------- */
+let prod_unfold = ["mulFeInt", "sqInt", "a24Int", "feMul", "feSq", "feMulA24", "mulColsInt", "sqColsInt", "a24ColsInt", "reduceInt",
+                   "mulAlg", "sqAlg", "a24Alg", "val5", "cols5", "lim5", "tis", "i128s"];
+mul_fe <- step "fe_mul" (do {
+    f <- goal_intro "f";
+    g <- goal_intro "g";
+    let c = {{ mulCols f g }};
+    goal_insert_and_specialize mul_cols [f, g];
+    goal_insert_and_specialize red_int [c];
+    goal_insert_and_specialize mul_alg [{{ tis f }}, {{ tis g }}, {{ i128s (mulCols f g) }}, {{ val5 (reduceWide (mulCols f g)) }}, {{ ti (reduceTop (mulCols f g)) }}];
+    unfolding prod_unfold;
+    beta_reduce_goal;
+    w4_unint_z3 ["ti", "i128", "mulCols", "reduceWide", "reduceTop", "reduced", "colBoundsI", "mulColsI", "b54"];
+  }) {{ \f g -> mulFeInt f g }};
+sq_fe <- step "fe_sq" (do {
+    f <- goal_intro "f";
+    goal_insert_and_specialize sq_cols [f];
+    goal_insert_and_specialize red_int [{{ sqCols f }}];
+    goal_insert_and_specialize sq_alg [{{ tis f }}, {{ i128s (sqCols f) }}, {{ val5 (reduceWide (sqCols f)) }}, {{ ti (reduceTop (sqCols f)) }}];
+    unfolding prod_unfold;
+    beta_reduce_goal;
+    w4_unint_z3 ["ti", "i128", "sqCols", "reduceWide", "reduceTop", "reduced", "colBoundsI", "sqColsI", "b54"];
+  }) {{ \f -> sqInt f }};
+a24_fe <- step "fe_mul_a24" (do {
+    f <- goal_intro "f";
+    goal_insert_and_specialize a24_cols [f];
+    goal_insert_and_specialize red_int [{{ a24Cols f }}];
+    goal_insert_and_specialize a24_alg [{{ tis f }}, {{ i128s (a24Cols f) }}, {{ val5 (reduceWide (a24Cols f)) }}, {{ ti (reduceTop (a24Cols f)) }}];
+    unfolding prod_unfold;
+    beta_reduce_goal;
+    w4_unint_z3 ["ti", "i128", "a24Cols", "reduceWide", "reduceTop", "reduced", "colBoundsI", "b54"];
+  }) {{ \f -> a24Int f }};
+cswap_ok <- step "fe_cswap" (w4_unint_z3 []) {{ \f g -> cswapOK f g }};
+
+/* -- in Z p ------------------------------------------------------------------------------ */
+z_eq <- step "equal mod p, equal in Z p" (w4_unint_z3 []) {{ \a b -> zEq a b }};
+z_add <- step "fromInteger of a sum" (w4_unint_z3 []) {{ \a b -> zAdd a b }};
+z_sub <- step "fromInteger of a difference" (w4_unint_z3 []) {{ \a b -> zSub a b }};
+z_mul <- step "fromInteger of a product" (w4_unint_z3 []) {{ \a b -> zMul a b }};
+z_from <- step "fromZ of fromInteger" (w4_unint_z3 []) {{ \a -> zFrom a }};
+let zp_unfold = ["addZp", "subZp", "carryZp", "mulZp", "sqZp", "a24Zp", "toBytesZp", "addInt", "subInt", "carryInt", "mulFeInt", "sqInt", "a24Int", "toBytesInt", "fz", "zEq", "zAdd", "zSub", "zMul", "zFrom"];
+let zp_tac = do { unfolding zp_unfold; beta_reduce_goal; w4_unint_z3 ["val5", "reduced", "b54", "b63", "bSub", "feAdd", "feSub", "carryLimbs", "feMul", "feSq", "feMulA24", "feToBytes", "le32"]; };
+add_zp <- step "fe_add in Z p" (do { f <- goal_intro "f"; g <- goal_intro "g";
+    goal_insert_and_specialize add_int [f, g]; goal_insert_and_specialize z_add [{{ val5 f }}, {{ val5 g }}]; zp_tac; }) {{ \f g -> addZp f g }};
+sub_zp <- step "fe_sub in Z p" (do { f <- goal_intro "f"; g <- goal_intro "g";
+    goal_insert_and_specialize sub_int [f, g]; goal_insert_and_specialize z_sub [{{ val5 f }}, {{ val5 g }}];
+    goal_insert_and_specialize z_eq [{{ val5 (feSub f g) }}, {{ val5 f - val5 g }}]; zp_tac; }) {{ \f g -> subZp f g }};
+carry_zp <- step "fe_carry in Z p" (do { v <- goal_intro "v";
+    goal_insert_and_specialize carry_int [v]; goal_insert_and_specialize z_eq [{{ val5 (carryLimbs v) }}, {{ val5 v }}]; zp_tac; }) {{ \v -> carryZp v }};
+mul_zp <- step "fe_mul in Z p" (do { f <- goal_intro "f"; g <- goal_intro "g";
+    goal_insert_and_specialize mul_fe [f, g]; goal_insert_and_specialize z_mul [{{ val5 f }}, {{ val5 g }}];
+    goal_insert_and_specialize z_eq [{{ val5 (feMul f g) }}, {{ val5 f * val5 g }}]; zp_tac; }) {{ \f g -> mulZp f g }};
+sq_zp <- step "fe_sq in Z p" (do { f <- goal_intro "f";
+    goal_insert_and_specialize sq_fe [f]; goal_insert_and_specialize z_mul [{{ val5 f }}, {{ val5 f }}];
+    goal_insert_and_specialize z_eq [{{ val5 (feSq f) }}, {{ val5 f * val5 f }}]; zp_tac; }) {{ \f -> sqZp f }};
+a24_zp <- step "fe_mul_a24 in Z p" (do { f <- goal_intro "f";
+    goal_insert_and_specialize a24_fe [f]; goal_insert_and_specialize z_mul [{{ 121665 : Integer }}, {{ val5 f }}];
+    goal_insert_and_specialize z_eq [{{ val5 (feMulA24 f) }}, {{ 121665 * val5 f }}]; zp_tac; }) {{ \f -> a24Zp f }};
+to_zp <- step "fe_to_bytes in Z p" (do { f <- goal_intro "f";
+    goal_insert_and_specialize to_int [f]; goal_insert_and_specialize z_from [{{ val5 f }}]; zp_tac; }) {{ \f -> toBytesZp f }};
+print "Proved: the C of fe_add, fe_sub, fe_sub_lazy, fe_carry, fe_mul, fe_sq, fe_mul_a24, fe_cswap, fe_from_bytes and fe_to_bytes computes X25519Limbs.cry's forms, which are the field operations mod 2^255 - 19 (X25519Proof.cry), given mulInt";

@@ -1,0 +1,199 @@
+/*
+ * X25519's field arithmetic as goose-crypto computes it
+ * (bignum/x25519.goose, curve25519-donna-c64's): an element of
+ * GF(2^255 - 19) in five 64-bit limbs of nominally 51 bits, a product as
+ * five 128-bit columns of 64 x 64 products (cpu::mul_wide) summed with
+ * add_carry, carried back into limbs with the part past 2^255 folded in
+ * times 19. Each function here is the C's steps, so that
+ * proofs/x25519_field.saw only matches them; X25519Proof.cry states what
+ * they compute mod p, which the same proof proves.
+ */
+module X25519Limbs where
+
+import Poly1305Limbs (mul128, mulWide, addCarry)
+
+type Fe = [5][64]
+
+// FE_MASK, 2^51 - 1.
+M51 : [64]
+M51 = 2 ^^ 51 - 1
+
+// a >> 51 of a 128-bit (high, low) number, as 64 bits: (h << 13) | (l >> 51).
+sh51 : [64] -> [64] -> [64]
+sh51 h l = (h << 13) || (l >> 51)
+
+/* -- the operations ------------------------------------------------------------- */
+
+// fe_add: limb by limb, no carry.
+feAdd : Fe -> Fe -> Fe
+feAdd f g = [ f @ i + g @ i | i <- [0 .. 4 : [3]] ]
+
+// fe_carry_limbs: each limb's bits from 51 up into the next, the top
+// limb's times 19 into limb 0.
+carryLimbs : Fe -> Fe
+carryLimbs [v0, v1, v2, v3, v4] =
+    [ (v0 && M51) + 19 * c4, (v1 && M51) + c0, (v2 && M51) + c1, (v3 && M51) + c2, (v4 && M51) + c3 ]
+  where
+    c0 = v0 >> 51
+    c1 = v1 >> 51
+    c2 = v2 >> 51
+    c3 = v3 >> 51
+    c4 = v4 >> 51
+
+// The top carry carryLimbs folds in.
+carryTop : Fe -> [64]
+carryTop v = (v @ 4) >> 51
+
+// fe_sub's 16 p, limb by limb.
+sixteenP : Fe
+sixteenP = [36028797018963664, 36028797018963952, 36028797018963952, 36028797018963952, 36028797018963952]
+
+// fe_sub_lazy's 2 p.
+twoP : Fe
+twoP = [4503599627370458, 4503599627370494, 4503599627370494, 4503599627370494, 4503599627370494]
+
+// fe_sub: f + 16 p - g, carried.
+subLimbs : Fe -> Fe -> Fe
+subLimbs f g = [ f @ i + sixteenP @ i - g @ i | i <- [0 .. 4 : [3]] ]
+
+feSub : Fe -> Fe -> Fe
+feSub f g = carryLimbs (subLimbs f g)
+
+// fe_sub_lazy: f + 2 p - g, not carried.
+feSubLazy : Fe -> Fe -> Fe
+feSubLazy f g = [ f @ i + twoP @ i - g @ i | i <- [0 .. 4 : [3]] ]
+
+// fe_mac: hi:lo + a b, as (high, low).
+feMac : ([64], [64]) -> [64] -> [64] -> ([64], [64])
+feMac (hi, lo) a b = (hi + ph + c, s)
+  where
+    (ph, pl) = mulWide a b
+    (s, c) = addCarry lo pl
+
+// A column: the first product, then the rest added with fe_mac.
+column : {n} (fin n) => [n + 1]([64], [64]) -> ([64], [64])
+column ps = foldl (\acc (a, b) -> feMac acc a b) (mulWide (ps @ 0).0 (ps @ 0).1) (drop`{1} ps)
+
+// fe_reduce_wide: five 128-bit columns (high, low) down to limbs.
+reduceWide : [5]([64], [64]) -> Fe
+reduceWide [(h0, l0), (h1, l1), (h2, l2), (h3, l3), (h4, l4)] = [s0 && M51, r1 + (s0 >> 51), r2, r3, r4]
+  where
+    r0 = l0 && M51
+    (k1, c1) = addCarry l1 (sh51 h0 l0)
+    j1 = h1 + c1
+    r1 = k1 && M51
+    (k2, c2) = addCarry l2 (sh51 j1 k1)
+    j2 = h2 + c2
+    r2 = k2 && M51
+    (k3, c3) = addCarry l3 (sh51 j2 k2)
+    j3 = h3 + c3
+    r3 = k3 && M51
+    (k4, c4) = addCarry l4 (sh51 j3 k3)
+    j4 = h4 + c4
+    r4 = k4 && M51
+    s0 = r0 + 19 * sh51 j4 k4
+
+// The part past 2^255 that reduceWide folds back in times 19.
+reduceTop : [5]([64], [64]) -> [64]
+reduceTop [(h0, l0), (h1, l1), (h2, l2), (h3, l3), (h4, l4)] = sh51 j4 k4
+  where
+    (k1, c1) = addCarry l1 (sh51 h0 l0)
+    j1 = h1 + c1
+    (k2, c2) = addCarry l2 (sh51 j1 k1)
+    j2 = h2 + c2
+    (k3, c3) = addCarry l3 (sh51 j2 k2)
+    j3 = h3 + c3
+    (k4, c4) = addCarry l4 (sh51 j3 k3)
+    j4 = h4 + c4
+
+// fe_mul's columns: column k has f[i] g[j] for i + j == k, and
+// f[i] (19 g[j]) for i + j == k + 5.
+mulCols : Fe -> Fe -> [5]([64], [64])
+mulCols [f0, f1, f2, f3, f4] [g0, g1, g2, g3, g4] =
+    [ column [(f0, g0), (f1, g4s), (f2, g3s), (f3, g2s), (f4, g1s)]
+    , column [(f0, g1), (f1, g0), (f2, g4s), (f3, g3s), (f4, g2s)]
+    , column [(f0, g2), (f1, g1), (f2, g0), (f3, g4s), (f4, g3s)]
+    , column [(f0, g3), (f1, g2), (f2, g1), (f3, g0), (f4, g4s)]
+    , column [(f0, g4), (f1, g3), (f2, g2), (f3, g1), (f4, g0)] ]
+  where
+    g1s = 19 * g1
+    g2s = 19 * g2
+    g3s = 19 * g3
+    g4s = 19 * g4
+
+feMul : Fe -> Fe -> Fe
+feMul f g = reduceWide (mulCols f g)
+
+// fe_sq's columns: each cross product once, one factor doubled.
+sqCols : Fe -> [5]([64], [64])
+sqCols [f0, f1, f2, f3, f4] =
+    [ column [(f0, f0), (d1, f4s), (d2, f3s)]
+    , column [(f3, f3s), (d0, f1), (d2, f4s)]
+    , column [(f1, f1), (d0, f2), (d4, f3s)]
+    , column [(f4, f4s), (d0, f3), (d1, f2)]
+    , column [(f2, f2), (d0, f4), (d1, f3)] ]
+  where
+    d0 = 2 * f0
+    d1 = 2 * f1
+    d2 = 2 * f2
+    d4 = 2 * f4
+    f3s = 19 * f3
+    f4s = 19 * f4
+
+feSq : Fe -> Fe
+feSq f = reduceWide (sqCols f)
+
+// fe_mul_a24: times 121665, (A - 2) / 4.
+a24Cols : Fe -> [5]([64], [64])
+a24Cols f = [ mulWide (f @ i) 121665 | i <- [0 .. 4 : [3]] ]
+
+feMulA24 : Fe -> Fe
+feMulA24 f = reduceWide (a24Cols f)
+
+// fe_cswap: f and g swapped when bit is 1 (the mask 0 - bit).
+feCswap : Fe -> Fe -> [64] -> (Fe, Fe)
+feCswap f g bit = ([ f @ i ^ t @ i | i <- [0 .. 4 : [3]] ], [ g @ i ^ t @ i | i <- [0 .. 4 : [3]] ])
+  where
+    mask = 0 - bit
+    t = [ mask && (f @ i ^ g @ i) | i <- [0 .. 4 : [3]] ]
+
+// fe_from_bytes: four little-endian words, cut into 51-bit limbs (the
+// top bit dropped).
+feFromBytes : [32][8] -> Fe
+feFromBytes s = [ w0 && M51, ((w0 >> 51) || (w1 << 13)) && M51, ((w1 >> 38) || (w2 << 26)) && M51,
+                  ((w2 >> 25) || (w3 << 39)) && M51, (w3 >> 12) && M51 ]
+  where
+    [w0, w1, w2, w3] = [ join (reverse ws) | ws <- split s : [4][8][8] ]
+
+// fe_to_bytes after its fe_carry: q = 1 when h >= p (the carry out of
+// h + 19 at bit 255), h + 19 q carried with 2^255 dropped, then bytes.
+toBytesQ : Fe -> [64]
+toBytesQ h = q4
+  where
+    q0 = (h @ 0 + 19) >> 51
+    q1 = (h @ 1 + q0) >> 51
+    q2 = (h @ 2 + q1) >> 51
+    q3 = (h @ 3 + q2) >> 51
+    q4 = (h @ 4 + q3) >> 51
+
+toBytesTail : Fe -> [32][8]
+toBytesTail h = join [ reverse (split w) : [8][8] | w <- [w0, w1, w2, w3] ]
+  where
+    q = toBytesQ h
+    a0 = h @ 0 + 19 * q
+    a1 = h @ 1 + (a0 >> 51)
+    b0 = a0 && M51
+    a2 = h @ 2 + (a1 >> 51)
+    b1 = a1 && M51
+    a3 = h @ 3 + (a2 >> 51)
+    b2 = a2 && M51
+    a4 = h @ 4 + (a3 >> 51)
+    b3 = a3 && M51
+    b4 = a4 && M51
+    w0 = b0 || (b1 << 51)
+    w1 = (b1 >> 13) || (b2 << 38)
+    w2 = (b2 >> 26) || (b3 << 25)
+    w3 = (b3 >> 39) || (b4 << 12)
+
+feToBytes : Fe -> [32][8]
+feToBytes f = toBytesTail (carryLimbs f)
