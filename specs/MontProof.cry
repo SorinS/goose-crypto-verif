@@ -1,0 +1,231 @@
+/*
+ * What goose-crypto's Montgomery arithmetic on 64-bit limbs computes
+ * (MontLimbs.cry's forms), and the lemmas proofs/mont.saw goes through.
+ *
+ * The main statement, montMulMod: for an n-limb m with m0i = -1/m mod
+ * 2^64 (m0i m_0 = -1 mod 2^64, so m is odd) and a or b below m,
+ * montMul64 a b m m0i is below m and is a b / R mod m, R = 2^(64 n):
+ *
+ *     val r < val m  /\  (val r * R) % val m == (val a * val b) % val m
+ *
+ * and montMulW the same with the multiple of m named (montMulK), for
+ * proofs that compose products without reasoning mod m:
+ *
+ *     val r * R == val a * val b + montMulK a b m m0i * val m
+ *
+ * The proof follows Poly1305's and X25519's (Poly1305Proof.cry,
+ * X25519Proof.cry): limbs' integer values through ti (toInteger, kept
+ * opaque), each step a bit-vector identity at a width nothing overflows,
+ * its integer meaning from the shapes solvers relate, and the integer
+ * value of a 64 x 64 product (Poly1305Proof.cry's mulInt) ADMITTED. A row
+ * is its steps' identities chained; a multiplication its rows'.
+ */
+module MontProof where
+
+import Poly1305Limbs (mul128, mulWide)
+import Poly1305Proof (ti, mulInt)
+import MontLimbs
+
+type W = 2 ^^ 64
+
+/* -- values ------------------------------------------------------------------------ */
+
+// The value of n little-endian limbs.
+valN : {n} (fin n) => [n][64] -> Integer
+valN xs = foldr (\x acc -> ti x + `W * acc) 0 xs
+
+// A state of the loop: the limbs and the word above them.
+stateVal : {n} (fin n) => ([n][64], [64]) -> Integer
+stateVal (t, hi) = valN t + 2 ^^ (64 * `n) * ti hi
+
+/* -- the steps' integer meanings ------------------------------------------------------- */
+
+// add_carry, sub_borrow and a row step, each exact in integers (nothing is
+// lost: a carry out is the bit above).
+cbitI : [64] -> Integer
+cbitI c = if c == 0 then 0 else 1
+
+addCarryI : [64] -> [64] -> [64] -> Bit
+addCarryI a b c = ti s + `W * ti k == ti a + ti b + cbitI c /\ ti k <= 1
+  where (s, k) = addCarry3 a b c
+
+subBorrowI : [64] -> [64] -> [64] -> Bit
+subBorrowI a b c = ti d - `W * ti k == ti a - ti b - cbitI c /\ ti k <= 1
+  where (d, k) = subBorrow3 a b c
+
+// As bit-vector identities, at 128 bits (with mul128 opaque for the step).
+addCarryBV : [64] -> [64] -> [64] -> Bit
+addCarryBV a b c = (k # s) == zext a + zext b + zext (cbit c) /\ k <= 1
+  where (s, k) = addCarry3 a b c
+
+subBorrowBV : [64] -> [64] -> [64] -> Bit
+subBorrowBV a b c = (zext d + zext b + zext (cbit c) : [128]) == k # a /\ k <= 1
+  where (d, k) = subBorrow3 a b c
+
+macBV : [64] -> [64] -> [64] -> [64] -> Bit
+macBV t a b c = (k # s) == zext t + mul128 a b + zext c
+  where (s, k) = macStep t a b c
+
+macI : [64] -> [64] -> [64] -> [64] -> Bit
+macI t a b c = ti s + `W * ti k == ti t + ti a * ti b + ti c
+  where (s, k) = macStep t a b c
+
+// The first step of the reduction row (MontLimbs.cry's red0).
+red0BV : [64] -> [64] -> [64] -> Bit
+red0BV t0 mi m0 = (k # s) == zext t0 + mul128 mi m0
+  where (s, k) = red0 t0 mi m0
+
+red0I : [64] -> [64] -> [64] -> Bit
+red0I t0 mi m0 = ti s + `W * ti k == ti t0 + ti mi * ti m0
+  where (s, k) = red0 t0 mi m0
+
+// m0i = -1/m_0 mod 2^64 makes the low limb zero.
+red0Zero : [64] -> [64] -> [64] -> Bit
+red0Zero t0 m0 m0i = m0i * m0 == 0 - 1 ==> (red0 t0 (t0 * m0i) m0).0 == 0
+
+// A product's low half is the 64-bit product.
+lowMul : [64] -> [64] -> Bit
+lowMul x y = (mulWide x y).1 == x * y
+
+/* -- rows ------------------------------------------------------------------------- */
+
+mulRowI : {n} (fin n) => [n][64] -> [64] -> [n][64] -> Bit
+mulRowI a bi t = valN ts + 2 ^^ (64 * `n) * ti c == valN t + valN a * ti bi
+  where (ts, c) = mulRow a bi t
+
+redRowI : {k} (fin k) => [64] -> [k][64] -> [k][64] -> [64] -> Bit
+redRowI mi m t c0 = valN ts + 2 ^^ (64 * `k) * ti c == valN t + valN m * ti mi + ti c0
+  where (ts, c) = redRow mi m t c0
+
+// The factor of a pass's reduction.
+rowMi : {n} (fin n, n >= 1) => [n][64] -> [64] -> ([n][64], [64]) -> [64] -> [64]
+rowMi a m0i (t, hi) bi = ((mulRow a bi t).0 @ 0) * m0i
+
+// A product, named so that proofs chaining many of them can keep it
+// opaque (linear arithmetic over the products as atoms).
+pr : Integer -> Integer -> Integer
+pr x y = x * y
+
+// A pass: W times the new state is the old one plus a b_i plus mi m.
+montRowI : {n} (fin n, n >= 1) => [n][64] -> [n][64] -> [64] -> ([n][64], [64]) -> [64] -> Bit
+montRowI a m m0i st bi = m0i * (m @ 0) == 0 - 1 ==>
+    `W * stateVal (montRow a m m0i st bi) == stateVal st + pr (valN a) (ti bi) + pr (ti (rowMi a m0i st bi)) (valN m)
+
+/* -- the loop -------------------------------------------------------------------- */
+
+// valN written out, under another name, for proofs that keep valN opaque
+// and expand only some values.
+valE : {n} (fin n) => [n][64] -> Integer
+valE xs = foldr (\x acc -> ti x + `W * acc) 0 xs
+
+valExp : {n} (fin n) => [n][64] -> Bit
+valExp xs = valN xs == valE xs
+
+// The states before each pass and after the last.
+montStates : {n} (fin n, n >= 1) => [n][64] -> [n][64] -> [n][64] -> [64] -> [n + 1]([n][64], [64])
+montStates a b m m0i = scanl (montRow a m m0i) (zero, 0) b
+
+// The multiple of m the passes add, sum mi_i W^i.
+montQ : {n} (fin n, n >= 1) => [n][64] -> [n][64] -> [n][64] -> [64] -> Integer
+montQ a b m m0i = foldr (\(st, bi) acc -> ti (rowMi a m0i st bi) + `W * acc) 0 (zip (take`{n} sts) b)
+  where sts = montStates a b m m0i
+
+// The passes' terms, summed with their weights W^i.
+loopSum : {n} (fin n, n >= 1) => [n][64] -> [n][64] -> [n][64] -> [64] -> Integer
+loopSum a b m m0i = foldr (\(st, bi) acc -> pr (valN a) (ti bi) + pr (ti (rowMi a m0i st bi)) (valN m) + `W * acc) 0
+                          (zip (take`{n} sts) b)
+  where sts = montStates a b m m0i
+
+montLoopE : {n} (fin n, n >= 1) => [n][64] -> [n][64] -> [n][64] -> [64] -> Bit
+montLoopE a b m m0i = m0i * (m @ 0) == 0 - 1 ==>
+    2 ^^ (64 * `n) * stateVal (montLoop a b m m0i) == loopSum a b m m0i
+
+// R times the state after the loop is a b + Q m.
+montLoopI : {n} (fin n, n >= 1) => [n][64] -> [n][64] -> [n][64] -> [64] -> Bit
+montLoopI a b m m0i = m0i * (m @ 0) == 0 - 1 ==>
+    2 ^^ (64 * `n) * stateVal (montLoop a b m m0i) == pr (valN a) (valN b) + pr (montQ a b m m0i) (valN m)
+
+// A product with a sum of weighted terms, the sum of the products.
+sumW : {n} (fin n) => [n]Integer -> Integer
+sumW xs = foldr (\x acc -> x + `W * acc) 0 xs
+
+distribL : {n} (fin n) => Integer -> [n]Integer -> Bit
+distribL a xs = pr a (sumW xs) == foldr (\x acc -> pr a x + `W * acc) 0 xs
+
+distribR : {n} (fin n) => [n]Integer -> Integer -> Bit
+distribR xs a = pr (sumW xs) a == foldr (\x acc -> pr x a + `W * acc) 0 xs
+
+/* -- the subtraction ------------------------------------------------------------- */
+
+subRowI : {n} (fin n) => [n][64] -> [n][64] -> Bit
+subRowI r m = valN ds - 2 ^^ (64 * `n) * ti b == valN r - valN m /\ ti b <= 1
+  where (ds, b) = subRow r m
+
+// A limb of the selection (MontLimbs.cry's sel): r's when the subtraction
+// borrowed past hi, the difference's when not.
+selBV : [64] -> [64] -> [64] -> Bit
+selBV below x d = (below == 1 ==> sel below x d == x) /\ (below == 0 ==> sel below x d == d)
+
+selI : [64] -> [64] -> [64] -> Bit
+selI below x d = ti below <= 1 ==> ti (sel below x d) == (if ti below == 1 then ti x else ti d)
+
+// cond_sub64: hi:r - m when that is not negative, for hi:r below m + R.
+condSubI : {n} (fin n) => [n][64] -> [64] -> [n][64] -> Bit
+condSubI r hi m = s < valN m + 2 ^^ (64 * `n) ==>
+    valN (condSub64 r hi m) == (if s >= valN m then s - valN m else s)
+  where s = stateVal (r, hi)
+
+/* -- the whole multiplication ------------------------------------------------------ */
+
+// The multiple of m in the result: Q, less R when the subtraction was made.
+montMulK : {n} (fin n, n >= 1) => [n][64] -> [n][64] -> [n][64] -> [64] -> Integer
+montMulK a b m m0i = montQ a b m m0i - (if s >= valN m then 2 ^^ (64 * `n) else 0)
+  where s = stateVal (montLoop a b m m0i)
+
+montPre : {n} (fin n, n >= 1) => [n][64] -> [n][64] -> [n][64] -> [64] -> Bit
+montPre a b m m0i = m0i * (m @ 0) == 0 - 1 /\ (valN a < valN m \/ valN b < valN m)
+
+montMulW : {n} (fin n, n >= 1) => [n][64] -> [n][64] -> [n][64] -> [64] -> Bit
+montMulW a b m m0i = montPre a b m m0i ==>
+    (valN r < valN m /\ valN r * 2 ^^ (64 * `n) == valN a * valN b + montMulK a b m m0i * valN m)
+  where r = montMul64 a b m m0i
+
+montMulMod : {n} (fin n, n >= 1) => [n][64] -> [n][64] -> [n][64] -> [64] -> Bit
+montMulMod a b m m0i = montPre a b m m0i ==>
+    (valN r < valN m /\ modI (valN r * 2 ^^ (64 * `n)) (valN m) == modI (valN a * valN b) (valN m))
+  where r = montMul64 a b m m0i
+
+// x mod m, named so that proofs can keep it opaque.
+modI : Integer -> Integer -> Integer
+modI x m = x % m
+
+/* -- integer facts ------------------------------------------------------------------- */
+
+// A value of n limbs is in [0, R).
+valRange : {n} (fin n) => [n][64] -> Bit
+valRange x = 0 <= valN x /\ valN x < 2 ^^ (64 * `n)
+
+// A value whose low limb is not zero is positive.
+valPos : {n} (fin n, n >= 1) => [n][64] -> Bit
+valPos x = x @ 0 != 0 ==> valN x > 0
+
+montQRange : {n} (fin n, n >= 1) => [n][64] -> [n][64] -> [n][64] -> [64] -> Bit
+montQRange a b m m0i = 0 <= montQ a b m m0i /\ montQ a b m m0i < 2 ^^ (64 * `n)
+
+// A 64 x 64 product is at most (W - 1)^2, so a limb and a carry added to
+// it fit 128 bits.
+mulMax : Integer -> Integer -> Bit
+mulMax a b = (0 <= a /\ a < `W /\ 0 <= b /\ b < `W) ==> (0 <= a * b /\ a * b <= (`W - 1) * (`W - 1))
+
+cbitTi : [64] -> Bit
+cbitTi c = ti (cbit c) == cbitI c
+
+// The loop's result is below 2m when a or b is below m (Q and the other
+// below R).
+loopBound : Integer -> Integer -> Integer -> Integer -> Integer -> Integer -> Bit
+loopBound r a b q m s = (0 <= a /\ 0 <= b /\ 0 <= q /\ q < r /\ 0 < m /\ ((a < m /\ b < r) \/ (b < m /\ a < r))
+                         /\ r * s == a * b + q * m) ==> s < 2 * m
+
+// Equal up to a multiple of m, equal mod m.
+modMultiple : Integer -> Integer -> Integer -> Integer -> Bit
+modMultiple x y k m = (m > 0 /\ x == y + k * m) ==> modI x m == modI y m
