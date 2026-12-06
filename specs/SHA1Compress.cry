@@ -1,0 +1,77 @@
+/*
+ * The SHA-1 compression function of FIPS 180-4 §6.1.2, one 512-bit block
+ * into the five-word state, as the goose-crypto proofs state it.
+ *
+ * cryptol-specs' SHA1 Specification keeps its compression inside `hash`
+ * (its parts are private), so it is written out here from the standard, and
+ * `compressAgreesWithSpec` checks it against cryptol-specs' SHA-1.
+ */
+module SHA1Compress where
+
+import Primitive::Keyless::Hash::SHA1::Specification as Spec
+
+type State = [5][32]
+type Block = [64][8]
+
+// §5.3.1.
+H0 : State
+H0 = [ 0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0 ]
+
+// §4.1.1: the three functions, and which one round t uses.
+Ch : [32] -> [32] -> [32] -> [32]
+Ch x y z = (x && y) ^ (~x && z)
+
+Parity : [32] -> [32] -> [32] -> [32]
+Parity x y z = x ^ y ^ z
+
+Maj : [32] -> [32] -> [32] -> [32]
+Maj x y z = (x && y) ^ (x && z) ^ (y && z)
+
+// §4.2.1: the constant of round t.
+Kt : [8] -> [32]
+Kt t = if t < 20 then 0x5a827999 else if t < 40 then 0x6ed9eba1 else if t < 60 then 0x8f1bbcdc else 0xca62c1d6
+
+// §6.1.2 step 1: the message schedule, the block's words big-endian.
+schedFips : [32] -> [32] -> [32] -> [32] -> [32]
+schedFips w16 w14 w8 w3 = (w3 ^ w8 ^ w14 ^ w16) <<< 1
+
+schedule : Block -> [80][32]
+schedule blk = take W where
+    W : [inf][32]
+    W = (split (join blk) : [16][32]) #
+        [ schedFips w16 w14 w8 w3
+        | w16 <- W | w14 <- drop`{2} W | w8 <- drop`{8} W | w3 <- drop`{13} W ]
+
+// Step 3, one round: T = ROTL^5(a) + f_t(b, c, d) + e + K_t + W_t, the new
+// a; c becomes ROTL^30(b); the others move along. One T for each f.
+tCh : State -> [32] -> [32] -> [32]
+tCh [a, b, c, d, e] k w = (a <<< 5) + Ch b c d + e + k + w
+
+tPar : State -> [32] -> [32] -> [32]
+tPar [a, b, c, d, e] k w = (a <<< 5) + Parity b c d + e + k + w
+
+tMaj : State -> [32] -> [32] -> [32]
+tMaj [a, b, c, d, e] k w = (a <<< 5) + Maj b c d + e + k + w
+
+roundFips : [8] -> State -> [32] -> State
+roundFips t v w = [T, v @ 0, (v @ 1) <<< 30, v @ 2, v @ 3] where
+    T = if t < 20 then tCh v (Kt t) w else if t < 40 then tPar v (Kt t) w
+        else if t < 60 then tMaj v (Kt t) w else tPar v (Kt t) w
+
+// Steps 2 to 4.
+compress : State -> Block -> State
+compress H blk = zipWith (+) H (vs ! 0) where
+    vs = [H] # [ roundFips t v w | v <- vs | t <- [0 .. 79] | w <- schedule blk ]
+
+// Several blocks in turn.
+compressBlocks : {n} (fin n) => State -> [n]Block -> State
+compressBlocks H blks = foldl compress H blks
+
+// A message of up to 55 bytes is one padded block: the digest of the
+// compression of it from H0 is cryptol-specs' SHA-1 of the message.
+padOne : {l} (l <= 55) => [l][8] -> Block
+padOne m = m # [0x80] # zero # (split (8 * (`l : [64])) : [8][8])
+
+compressAgreesWithSpec : {l} (l <= 55) => [l][8] -> Bit
+property compressAgreesWithSpec m =
+    split (join (compress H0 (padOne m))) == Spec::hashBytes m

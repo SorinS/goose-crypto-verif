@@ -1,0 +1,199 @@
+// SHA-512, SHA-384, SHA-512/224, SHA-512/256, HMAC-SHA-512 and
+// HMAC-SHA-384 as goose-crypto computes them are cryptol-specs' (FIPS
+// 180-4, RFC 2104), at the Cryptol level, at the lengths
+// proofs/sha512_hash.saw proves the C at (and the inner and outer messages
+// of the HMACs it proves): specs/SHA512Hash.cry's hash512I, hash384I,
+// hash512_224I and hash512_256I (the padding and SHA512Impl.cry's
+// compression over the blocks, from each one's initial value, the digest
+// cut to its length) are cryptol-specs' SHA512, SHA384, SHA512_224 and
+// SHA512_256 hashBytes, and hmac512I and hmac384I cryptol-specs'
+// HMAC_SHA512 and HMAC_SHA384, as proofs/sha256_hash_fips.saw does for
+// SHA-256.
+//
+// The compressions meet block by block: SHA512Impl's is FIPS 180-4's
+// (SHA512Compress.cry, as proofs/sha512.saw shows: a round's new words and
+// a schedule step), which is a block of specs/SHA512Copy.cry, a copy of
+// cryptol-specs' SHA-2 with 64-bit words (its compression is private
+// there), the initial value and digest size its arguments, proved to be
+// cryptol-specs' four instantiations by evaluation (the same code). Each
+// step evaluates the goal with the pieces uninterpreted and rewrites one
+// side's pieces into the other's.
+//
+// The theorems, for citing (`cite "proofs/sha512_hash_fips.saw: ..."`,
+// as proofs/mlkem_kem_fips.saw cites): for each length l listed below,
+//   \(m : [l][8]) -> hash512IsSpec m        (hash512I m == specHash512 m)
+//   \(m : [l][8]) -> hash384IsSpec m, hash512_256IsSpec m, hash512_224IsSpec m
+// and for each key and message length pair below,
+//   \(key : [k][8]) (msg : [n][8]) -> hmac512IsSpec key msg   (k <= 128)
+//                                   hmac512LongIsSpec key msg (k > 128)
+// and the same for hmac384.
+
+enable_experimental;
+import "../specs/SHA512Compress.cry";
+import "../specs/SHA512Impl.cry";
+import "../specs/SHA512Copy.cry" as C;
+// The copy's top-level names unqualified, for unfolding and evaluation
+// (which do not resolve the import's qualifier).
+import "../specs/SHA512Copy.cry" (blockCopy, hashBlocks, hash, hashBytes, pad, parse);
+import "../specs/SHA512Hash.cry";
+let step name tac goal = do { print (str_concat "-- " name); time (prove_print tac goal); };
+
+/* -- the compressions, a block at a time --------------------------------------- */
+
+newA_fips <- step "a round's new a" (w4_unint_z3 []) (rewrite (cryptol_ss ()) {{ \v k w -> newA v (k + w) == fipsA v k w }});
+newE_fips <- step "a round's new e" (w4_unint_z3 []) (rewrite (cryptol_ss ()) {{ \v k w -> newE v (k + w) == fipsE v k w }});
+sched_fips <- step "a schedule step" (w4_unint_z3 []) (rewrite (cryptol_ss ()) {{ \a b c d -> schedImpl a b c d == schedFips a b c d }});
+impl_is_fips <- step "SHA512Impl's compression is FIPS 180-4's" (do {
+    goal_eval_unint ["newA", "newE", "schedImpl", "fipsA", "fipsE", "schedFips"];
+    simplify (addsimps [newA_fips, newE_fips, sched_fips] empty_ss);
+    w4_unint_z3 ["fipsA", "fipsE", "schedFips"];
+  }) {{ \H blk -> compressImpl H blk == compress H blk }};
+// The copy's variable update on a tuple of any form (after evaluation the
+// tuple is projections), and its schedule step.
+vu <- step "the copy's variable update" z3
+  {{ \(t : C::LetterVars) k w -> C::variableUpdate t k w == (fipsA [t.0, t.1, t.2, t.3, t.4, t.5, t.6, t.7] k w, t.0, t.1, t.2, fipsE [t.0, t.1, t.2, t.3, t.4, t.5, t.6, t.7] k w, t.4, t.5, t.6) }};
+sch <- step "the copy's schedule step" z3 {{ \a b c d -> schedFips a b c d == C::sigma1 d + c + C::sigma0 b + a }};
+fips_is_copy <- step "FIPS 180-4's compression is a block of the copy" (do {
+    goal_eval_unint ["fipsA", "fipsE", "schedFips", "C::variableUpdate", "C::sigma0", "C::sigma1"];
+    simplify (addsimps [vu, sch] empty_ss);
+    w4_unint_z3 ["fipsA", "fipsE", "C::sigma0", "C::sigma1"];
+  }) {{ \H blk -> compress H blk == C::blockCopy H (join blk) }};
+
+/* -- whole messages --------------------------------------------------------------- */
+
+// For an n-byte message and one of the four: the copy's two forms agree
+// and it is cryptol-specs' (evaluation), and the goose-crypto form is the
+// copy's hash (the blocks rewritten; the copy's hash by blocks enters as a
+// hypothesis, since its type arguments come wrapped in coercions that stop
+// the rewriter). h0 is the initial value, d the digest's bits, impl and
+// spec the two forms at n bytes, names their names, isSpec the theorem.
+let hash_at what h0 d impl spec iname sname isspec isname n = do {
+    hb <- step (str_concat what (str_concat ": the copy's hash by blocks, bytes: " (show n))) (w4_unint_yices [])
+      {{ \(m : [n][8]) -> C::hash`{d} h0 (join m) == C::hashBlocks`{d} h0 (join m) }};
+    cs <- step "  the copy is cryptol-specs'" (do { unfolding [sname]; w4_unint_yices []; })
+      {{ \(m : [n][8]) -> hashBytes`{d / 8} h0 m == spec m }};
+    hc <- step "  goose-crypto's form is the copy's" (do {
+        m <- goal_intro "m";
+        goal_insert_and_specialize hb [m];
+        unfolding [iname, "hashFullI", "hashBytes", "hashBlocks", "compressBlocksImpl", "padMsg", "pad", "parse"];
+        goal_eval_unint ["compressImpl", "blockCopy", "hash"];
+        simplify (addsimps [impl_is_fips] empty_ss);
+        simplify (addsimps [fips_is_copy] empty_ss);
+        w4_unint_z3 ["blockCopy", "hash"];
+      }) {{ \(m : [n][8]) -> impl m == hashBytes`{d / 8} h0 m }};
+    step "  goose-crypto's form is cryptol-specs'" (do {
+        unfolding [isname];
+        simplify (addsimps [hc, cs] empty_ss);
+        w4_unint_z3 [sname];
+      }) {{ \(m : [n][8]) -> isspec m }};
+};
+// The empty message is a constant: evaluated whole.
+let hash_at_0 what isspec isname sname = step (str_concat what ": bytes: 0") (do { unfolding [isname, sname]; w4_unint_yices []; })
+  {{ \(m : [0][8]) -> isspec m }};
+let all_at what h0 d impl spec iname sname isspec isname ls = for ls (\n ->
+    if eval_bool {{ `n == (0 : [16]) }}
+    then hash_at_0 what (isspec n) isname sname
+    else hash_at what h0 d (impl n) (spec n) iname sname (isspec n) isname n);
+
+// The lengths: proofs/sha512_hash.saw's, and the HMACs' inner and outer
+// messages and long keys below. SHA-512's include Ed25519's: a 32-byte
+// seed, prefix || M and R || A || M (32 and 64 bytes before M).
+let l512c = {{ [0, 1, 32, 33, 34, 64, 65, 66, 96, 111, 112, 127, 128, 129, 160, 178, 192, 200, 213, 228, 239, 240, 256, 383] : [24][16] }};
+let l384c = {{ [0, 1, 111, 112, 128, 129, 160, 176, 178, 200, 228, 240, 255, 256] : [14][16] }};
+let lshortc = {{ [0, 1, 111, 112, 128, 240] : [6][16] }};
+let ints t = for (eval_list t) (\x -> return (eval_int x));
+l512 <- ints l512c;
+l384 <- ints l384c;
+lshort <- ints lshortc;
+h512 <- all_at "SHA-512" {{ H0_512 }} 512 (\n -> {{ hash512I`{n} }}) (\n -> {{ specHash512`{n} }}) "hash512I" "specHash512"
+                (\n -> {{ hash512IsSpec`{n} }}) "hash512IsSpec" l512;
+h384 <- all_at "SHA-384" {{ H0_384 }} 384 (\n -> {{ hash384I`{n} }}) (\n -> {{ specHash384`{n} }}) "hash384I" "specHash384"
+                (\n -> {{ hash384IsSpec`{n} }}) "hash384IsSpec" l384;
+all_at "SHA-512/256" {{ H0_512_256 }} 256 (\n -> {{ hash512_256I`{n} }}) (\n -> {{ specHash512_256`{n} }}) "hash512_256I" "specHash512_256"
+       (\n -> {{ hash512_256IsSpec`{n} }}) "hash512_256IsSpec" lshort;
+all_at "SHA-512/224" {{ H0_512_224 }} 224 (\n -> {{ hash512_224I`{n} }}) (\n -> {{ specHash512_224`{n} }}) "hash512_224I" "specHash512_224"
+       (\n -> {{ hash512_224IsSpec`{n} }}) "hash512_224IsSpec" lshort;
+let idx lc n = eval_int {{ sum [ if l == (`n : [16]) then i else 0 | l <- lc | i <- [0 ...] : [inf][8] ] }};
+let rule512 n = nth h512 (idx l512c n);
+let rule384 n = nth h384 (idx l384c n);
+
+/* -- HMAC ------------------------------------------------------------------------ */
+
+// cryptol-specs' HMAC is HMAC written over its SHA-2 hash (evaluation); the
+// goose-crypto form is the same with each hash replaced by the theorems
+// above, instantiated at HMAC's inner and outer messages (the goal
+// beta-reduced, so that the solver sees the instances' terms as the
+// goal's). hl is the digest's bytes.
+let hmac512_at k n = do {
+    bridge <- step (str_concat "cryptol-specs' HMAC-SHA-512 over its SHA-512, key bytes: " (show k)) (do { unfolding ["specHmac512", "hmac512ByHash", "specHash512"]; w4_unint_yices []; })
+      {{ \(key : [k][8]) (msg : [n][8]) -> specHmac512 key msg == hmac512ByHash key msg }};
+    step (str_concat "  hmac512I is cryptol-specs', message bytes: " (show n)) (do {
+        key <- goal_intro "key";
+        msg <- goal_intro "msg";
+        let inner = {{ ((key # (zero : [128 - k][8])) ^ (repeat 0x36 : [128][8])) # msg }};
+        goal_insert_and_specialize (rule512 (eval_int {{ 128 + `n : [16] }})) [inner];
+        goal_insert_and_specialize (rule512 192) [{{ ((key # (zero : [128 - k][8])) ^ (repeat 0x5c : [128][8])) # hash512I inner }}];
+        goal_insert_and_specialize bridge [key, msg];
+        unfolding ["hmac512IsSpec", "hmac512I", "hmac512ByHash", "hash512IsSpec"];
+        simplify (cryptol_ss ());
+        beta_reduce_goal;
+        w4_unint_z3 ["hash512I", "specHash512", "specHmac512"];
+      }) {{ \(key : [k][8]) (msg : [n][8]) -> hmac512IsSpec key msg }};
+};
+let hmac512_long_at k n = do {
+    bridge <- step (str_concat "cryptol-specs' HMAC-SHA-512 over its SHA-512, key bytes: " (show k)) (do { unfolding ["specHmac512Long", "hmac512ByHashLong", "hmac512ByHash", "specHash512"]; w4_unint_yices []; })
+      {{ \(key : [k][8]) (msg : [n][8]) -> specHmac512Long key msg == hmac512ByHashLong key msg }};
+    step (str_concat "  hmac512I is cryptol-specs', message bytes: " (show n)) (do {
+        key <- goal_intro "key";
+        msg <- goal_intro "msg";
+        let kp = {{ hash512I key # (zero : [64][8]) }};
+        let inner = {{ (kp ^ (repeat 0x36 : [128][8])) # msg }};
+        goal_insert_and_specialize (rule512 k) [key];
+        goal_insert_and_specialize (rule512 (eval_int {{ 128 + `n : [16] }})) [inner];
+        goal_insert_and_specialize (rule512 192) [{{ (kp ^ (repeat 0x5c : [128][8])) # hash512I inner }}];
+        goal_insert_and_specialize bridge [key, msg];
+        unfolding ["hmac512LongIsSpec", "hmac512LongI", "hmac512I", "hmac512ByHashLong", "hmac512ByHash", "hash512IsSpec"];
+        simplify (cryptol_ss ());
+        beta_reduce_goal;
+        w4_unint_z3 ["hash512I", "specHash512", "specHmac512Long"];
+      }) {{ \(key : [k][8]) (msg : [n][8]) -> hmac512LongIsSpec key msg }};
+};
+let hmac384_at k n = do {
+    bridge <- step (str_concat "cryptol-specs' HMAC-SHA-384 over its SHA-384, key bytes: " (show k)) (do { unfolding ["specHmac384", "hmac384ByHash", "specHash384"]; w4_unint_yices []; })
+      {{ \(key : [k][8]) (msg : [n][8]) -> specHmac384 key msg == hmac384ByHash key msg }};
+    step (str_concat "  hmac384I is cryptol-specs', message bytes: " (show n)) (do {
+        key <- goal_intro "key";
+        msg <- goal_intro "msg";
+        let inner = {{ ((key # (zero : [128 - k][8])) ^ (repeat 0x36 : [128][8])) # msg }};
+        goal_insert_and_specialize (rule384 (eval_int {{ 128 + `n : [16] }})) [inner];
+        goal_insert_and_specialize (rule384 176) [{{ ((key # (zero : [128 - k][8])) ^ (repeat 0x5c : [128][8])) # hash384I inner }}];
+        goal_insert_and_specialize bridge [key, msg];
+        unfolding ["hmac384IsSpec", "hmac384I", "hmac384ByHash", "hash384IsSpec"];
+        simplify (cryptol_ss ());
+        beta_reduce_goal;
+        w4_unint_z3 ["hash384I", "specHash384", "specHmac384"];
+      }) {{ \(key : [k][8]) (msg : [n][8]) -> hmac384IsSpec key msg }};
+};
+let hmac384_long_at k n = do {
+    bridge <- step (str_concat "cryptol-specs' HMAC-SHA-384 over its SHA-384, key bytes: " (show k)) (do { unfolding ["specHmac384Long", "hmac384ByHashLong", "hmac384ByHash", "specHash384"]; w4_unint_yices []; })
+      {{ \(key : [k][8]) (msg : [n][8]) -> specHmac384Long key msg == hmac384ByHashLong key msg }};
+    step (str_concat "  hmac384I is cryptol-specs', message bytes: " (show n)) (do {
+        key <- goal_intro "key";
+        msg <- goal_intro "msg";
+        let kp = {{ hash384I key # (zero : [80][8]) }};
+        let inner = {{ (kp ^ (repeat 0x36 : [128][8])) # msg }};
+        goal_insert_and_specialize (rule384 k) [key];
+        goal_insert_and_specialize (rule384 (eval_int {{ 128 + `n : [16] }})) [inner];
+        goal_insert_and_specialize (rule384 176) [{{ (kp ^ (repeat 0x5c : [128][8])) # hash384I inner }}];
+        goal_insert_and_specialize bridge [key, msg];
+        unfolding ["hmac384LongIsSpec", "hmac384LongI", "hmac384I", "hmac384ByHashLong", "hmac384ByHash", "hash384IsSpec"];
+        simplify (cryptol_ss ());
+        beta_reduce_goal;
+        w4_unint_z3 ["hash384I", "specHash384", "specHmac384Long"];
+      }) {{ \(key : [k][8]) (msg : [n][8]) -> hmac384LongIsSpec key msg }};
+};
+for [(64, 0), (64, 50), (128, 100), (20, 128)] (\(k, n) -> hmac512_at k n);
+hmac512_long_at 200 32;
+for [(48, 0), (48, 50), (128, 100), (20, 128)] (\(k, n) -> hmac384_at k n);
+hmac384_long_at 200 32;
+print "Proved: hash512I, hash384I, hash512_256I, hash512_224I, hmac512I and hmac384I are cryptol-specs' at the lengths proved in C";

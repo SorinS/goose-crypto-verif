@@ -22,6 +22,13 @@ optimizer and goose's C generation.
 | SHA-256 compression | `sha256` | FIPS 180-4 | rotation counts as goose-crypto passes them | 2026-12-05, macOS arm64, 7 s |
 | SHA-256, HMAC-SHA-256 (C) | `sha256_hash` | their Cryptol forms | | 2026-12-05, macOS arm64, 16 s |
 | SHA-256, HMAC-SHA-256 (Cryptol level) | `sha256_hash_fips` | cryptol-specs | | 2026-12-05, macOS arm64, 33 s |
+| SHA-512 compression (SHA-384's, SHA-512/224's and SHA-512/256's too) | `sha512` | FIPS 180-4 | rotation counts as goose-crypto passes them | 2026-12-06, macOS arm64, 29 s |
+| SHA-512, SHA-384, SHA-512/224, SHA-512/256, HMAC-SHA-512, HMAC-SHA-384 (C) | `sha512_hash` | their Cryptol forms | CPU without SHA-512 instructions or AVX2 (as SHA-256's) | 2026-12-06, macOS arm64, 1 min 54 s |
+| SHA-512 family, HMAC-SHA-512/384 (Cryptol level) | `sha512_hash_fips` | cryptol-specs | | 2026-12-06, macOS arm64, 4 min 2 s |
+| SHA-512 at every length 0 to 511 bytes (Cryptol level; for Ed25519 to cite) | `sha512_hash_lengths` | cryptol-specs | | 2026-12-06, Linux x86-64, 29 min |
+| SHA-1 compression | `sha1` | FIPS 180-4 | CPU without SHA-1 instructions or AVX2; proved on goose's -O0 bitcode (`sha1h.bc`), trusting goose's inliner | 2026-12-06, macOS arm64, 4 s |
+| SHA-1, HMAC-SHA-1 (C) | `sha1_hash` | their Cryptol forms | as above | 2026-12-06, macOS arm64, 11 s |
+| SHA-1, HMAC-SHA-1 (Cryptol level) | `sha1_hash_fips` | cryptol-specs | | 2026-12-06, macOS arm64, 27 s |
 | Keccak-f[1600] | `keccak` | FIPS 202 | | 2026-12-05, macOS arm64, 52 s |
 | SHA3-256/512, SHAKE256 at ML-KEM's lengths (Cryptol level) | `sha3` | cryptol-specs | | 2026-12-06, Linux x86-64, 19 min |
 | SHA3-256/512, SHAKE256 at ML-KEM's lengths (C) | `mlkem_hash` | their Cryptol forms | | 2026-12-06, Linux x86-64, 8 min |
@@ -53,9 +60,16 @@ bold in the Assumes column: `mulInt` and `recip 128 == 3303`.
   `aeadDecryptImpl`, not compared with an RFC 8439 decryption, which
   cryptol-specs does not have. Its tag is the proved Poly1305 and its
   plaintext the proved ChaCha20.
-- **SHA-256 over four blocks at once** (`sha256_blocks4`), **ChaCha20's
-  SIMD kernels** and the other **C-shim kernels** (AES, GCM, CLMUL, the
-  SHA instructions): not proved; the scalar paths they replace are.
+- **SHA-256 and SHA-512 over four blocks at once** (`sha256_blocks4`,
+  `sha512_blocks4`: x86-64's path for an update of four blocks or more),
+  **ChaCha20's SIMD kernels** and the other **C-shim kernels** (AES, GCM,
+  CLMUL, the SHA-1, SHA-256 and SHA-512 instructions and their AVX2
+  kernels): not proved; the scalar paths they replace are.
+- **The SHA-2 hashes, SHA-1 and their HMACs** are proved at the lengths
+  listed in the README (the C at 6 to 20 lengths each, every SHA-512
+  length up to 511 bytes at the Cryptol level), not at all lengths; and
+  `hmac_sha512_3` (`hmac_sha384_48`, `hmac_sha512_64`, HKDF's `_into`
+  paths) and SHA-224 not at all.
 
 ## Not verified yet
 
@@ -65,13 +79,12 @@ the Linux box as they are written):
 | Primitive | goose-crypto | Notes |
 |---|---|---|
 | X25519 | `x25519` | the field arithmetic and the inversion's chain are proved (above); next the chain as z^(p−2) (exponent laws), the ladder step, and `x25519` against RFC 7748 (cryptol-specs' `Common::EC::Curve25519`) |
-| Ed25519 | `ed25519` | shares X25519's field |
+| Ed25519 | `ed25519` | shares X25519's field; its SHA-512 is proved (`sha512_hash`'s `sha512_blocks` override, `sha512_hash_lengths`'s `hash512IsSpec` for messages up to 447 bytes) |
 | P-256, P-384 (ECDH, ECDSA) | `ec`, `p256_table`, `mont` | Montgomery field arithmetic first |
 | RSA | `rsa`, `mont` | Montgomery multiplication and exponentiation |
 | Finite-field DH | `ffdh` | over the same modular arithmetic as RSA |
 | P-521, secp256k1, X448, Ed448 | `ec`, `x448`, `ed448` | after P-256 and Curve25519 |
 | AES, AES-GCM, CTR, CBC | `aes`, `gcm`, `modes` | cryptol-specs has AES; GCM to write |
-| SHA-1, SHA-512, HMAC-SHA-512 | `sha1`, `sha512`, `hmac` | as SHA-256 was done |
 | SHA-3 and SHAKE at every length | `sha3` | proved today at ML-KEM's lengths only |
 | ML-DSA, SLH-DSA | `mldsa`, `slhdsa` | after ML-KEM |
 | HKDF, PBKDF2, scrypt, Argon2, bcrypt | `kdf`, `argon2`, `bcrypt` | over the proved hashes |

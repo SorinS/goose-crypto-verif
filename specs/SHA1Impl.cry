@@ -1,0 +1,68 @@
+/*
+ * goose-crypto's SHA-1 compression (bignum/sha1.goose, sha1_blocks's
+ * software path) in the pieces the Goose code has, each written the way the
+ * Goose code computes it: the rounds of each group of twenty one function
+ * (sha1_ch, sha1_par, sha1_maj) with K[t] + W[t] added first, Ch and Maj
+ * in reduced forms, the additions grouped as goose-crypto groups them,
+ * rotations as goose's runtime writes them (a shift pair under a mask), the
+ * schedule a window of sixteen words updated in place (sha1_sched).
+ *
+ * Each piece is the specification of one C function, proved with the pieces
+ * below it standing in for its calls (proofs/sha1.saw). That the whole is
+ * FIPS 180-4's compression is proved there too, a round and a schedule step
+ * at a time.
+ */
+module SHA1Impl where
+
+import SHA1Compress (State, Block, Kt)
+
+// gs_rotl32: (x << s) | (x >> (-s & 31)), s = n & 31.
+rotl : [32] -> [64] -> [32]
+rotl x n = (x << s) || (x >> ((0 - s) && 31)) where s = drop n && 31 : [32]
+
+/* -- sha1_ch, sha1_par, sha1_maj ------------------------------------------ */
+
+// The new e of a round (the next round's a, the names rotating), with
+// kw = K[t] + W[t]; b becomes rotl(b, 30).
+chE : [32] -> [32] -> [32] -> [32] -> [32] -> [32] -> [32]
+chE a b c d e kw = (e + kw + (d ^ (b && (c ^ d)))) + rotl a 5
+
+parE : [32] -> [32] -> [32] -> [32] -> [32] -> [32] -> [32]
+parE a b c d e kw = (e + kw + ((b ^ c) ^ d)) + rotl a 5
+
+majE : [32] -> [32] -> [32] -> [32] -> [32] -> [32] -> [32]
+majE a b c d e kw = (e + kw + (b && c) + (d && (b ^ c))) + rotl a 5
+
+rot30 : [32] -> [32]
+rot30 b = rotl b 30
+
+/* -- sha1_sched ------------------------------------------------------------ */
+
+// W[t] from W[t - 16], W[t - 14], W[t - 8] and W[t - 3], as
+// `w0 = rotl(w13 ^ w8 ^ w2 ^ w0, 1)`.
+schedImpl : [32] -> [32] -> [32] -> [32] -> [32]
+schedImpl w16 w14 w8 w3 = rotl (((w3 ^ w8) ^ w14) ^ w16) 1
+
+/* -- sha1_blocks ----------------------------------------------------------- */
+
+// Round t on the state as a vector: the new a, then a, rotl(b, 30), c, d.
+stepImpl : [8] -> State -> [32] -> State
+stepImpl t [a, b, c, d, e] kw = [n, a, rot30 b, c, d] where
+    n = if t < 20 then chE a b c d e kw else if t < 40 then parE a b c d e kw
+        else if t < 60 then majE a b c d e kw else parE a b c d e kw
+
+// The schedule: the window's words in the order the C computes them.
+scheduleImpl : Block -> [80][32]
+scheduleImpl blk = take W where
+    W : [inf][32]
+    W = (split (join blk) : [16][32]) #
+        [ schedImpl w16 w14 w8 w3
+        | w16 <- W | w14 <- drop`{2} W | w8 <- drop`{8} W | w3 <- drop`{13} W ]
+
+// One block, as sha1_blocks computes it: 80 rounds, kw = K[t] + W[t].
+compressImpl : State -> Block -> State
+compressImpl H blk = zipWith (+) H (vs ! 0) where
+    vs = [H] # [ stepImpl t v (Kt t + w) | v <- vs | t <- [0 .. 79] | w <- scheduleImpl blk ]
+
+compressBlocksImpl : {n} (fin n) => State -> [n]Block -> State
+compressBlocksImpl H blks = foldl compressImpl H blks

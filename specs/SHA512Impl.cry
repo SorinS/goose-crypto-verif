@@ -1,0 +1,99 @@
+/*
+ * goose-crypto's SHA-512 compression (bignum/sha512.goose, sha512_blocks1
+ * with constant rotation counts) in the pieces the Goose code has, each
+ * written the way the Goose code computes it: as SHA256Impl.cry on 64-bit
+ * words, 80 rounds. Ch and Maj in their reduced forms, K[t] + W[t] added
+ * before the round, the additions grouped as goose-crypto groups them,
+ * rotations as goose's runtime writes them (a shift pair under a mask), the
+ * schedule a window of sixteen words updated in place.
+ *
+ * Each piece is the specification of one C function, proved with the pieces
+ * below it standing in for its calls (proofs/sha512.saw). That the whole is
+ * FIPS 180-4's compression is proved there too, a round and a schedule step
+ * at a time.
+ */
+module SHA512Impl where
+
+import SHA512Compress (K, State, Block)
+
+// gs_rotr64: (x >> s) | (x << (-s & 63)), s = n & 63 (the count a u32).
+rotr : [64] -> [32] -> [64]
+rotr x n = (x >> s) || (x << ((0 - s) && 63)) where s = n && 63
+
+S0 x = (rotr x 28 ^ rotr x 34) ^ rotr x 39
+S1 x = (rotr x 14 ^ rotr x 18) ^ rotr x 41
+s0 x = (rotr x 1 ^ rotr x 8) ^ (x >> 7)
+s1 x = (rotr x 19 ^ rotr x 61) ^ (x >> 6)
+
+/* -- sha512_round ---------------------------------------------------------- */
+
+// The round's two new words, with kw = K[t] + W[t]: the new a (sha512_round
+// writes it to h, the names rotating) and the new e (written to d). Maj's
+// b ^ c is the last round's a ^ b, which the C carries in xbc; given that it
+// is b ^ c, these are what the C computes.
+newA : State -> [64] -> [64]
+newA [a, b, c, d, e, f, g, h] kw = (t + S1 e) + (S0 a + (b ^ ((a ^ b) && (b ^ c)))) where
+    t = (h + kw) + (g ^ (e && (f ^ g)))
+
+newE : State -> [64] -> [64]
+newE [a, b, c, d, e, f, g, h] kw = (d + t) + S1 e where
+    t = (h + kw) + (g ^ (e && (f ^ g)))
+
+// A round on the state as a vector.
+stepImpl : State -> [64] -> State
+stepImpl v kw = [newA v kw, v @ 0, v @ 1, v @ 2, newE v kw, v @ 4, v @ 5, v @ 6]
+
+/* -- sha512_8 and sha512_16 ------------------------------------------------ */
+
+// Eight rounds. The C names the variables in rotated order each round, so
+// after eight they are back in place.
+eight : State -> [8][64] -> State
+eight v kws = foldl stepImpl v kws
+
+// What the C leaves in x1 and x0 after the rounds: the last round's a ^ b,
+// and the one before's; in the state after them, words 1 ^ 2 and 2 ^ 3.
+xLast : State -> [64]
+xLast v = v @ 1 ^ v @ 2
+
+xBefore : State -> [64]
+xBefore v = v @ 2 ^ v @ 3
+
+// Sixteen rounds, kws[i] = K[t + i] + W[t + i].
+sixteen : State -> [16][64] -> State
+sixteen v kws = eight (eight v (take kws)) (drop kws)
+
+/* -- sha512_sched ---------------------------------------------------------- */
+
+// W[t] from W[t - 16], W[t - 15], W[t - 7] and W[t - 2], grouped as
+// `w0 += sha512_s0(w1) + w9 + sha512_s1(w14)`.
+schedImpl : [64] -> [64] -> [64] -> [64] -> [64]
+schedImpl w16 w15 w7 w2 = w16 + ((s0 w15 + w7) + s1 w2)
+
+// The next sixteen words in the window, in the C's order: word i is
+// replaced in turn, from the window as the replacements so far left it.
+window : [16][64] -> [16][64]
+window ws = foldl next ws [0 .. 15] where
+    next : [16][64] -> [4] -> [16][64]
+    next w i = update w i (schedImpl (w @ i) (w @ (i + 1)) (w @ (i + 9)) (w @ (i + 14)))
+
+/* -- sha512_blocks1 -------------------------------------------------------- */
+
+kws16 : [16][64] -> [16][64] -> [16][64]
+kws16 ks ws = [ k + w | k <- ks | w <- ws ]
+
+// One block, as sha512_blocks1 computes it.
+compressImpl : State -> Block -> State
+compressImpl H blk = zipWith (+) H v5 where
+    w1 = split (join blk) : [16][64]
+    v1 = sixteen H (kws16 (K @@ [0 .. 15]) w1)
+    w2 = window w1
+    v2 = sixteen v1 (kws16 (K @@ [16 .. 31]) w2)
+    w3 = window w2
+    v3 = sixteen v2 (kws16 (K @@ [32 .. 47]) w3)
+    w4 = window w3
+    v4 = sixteen v3 (kws16 (K @@ [48 .. 63]) w4)
+    w5 = window w4
+    v5 = sixteen v4 (kws16 (K @@ [64 .. 79]) w5)
+
+compressBlocksImpl : {n} (fin n) => State -> [n]Block -> State
+compressBlocksImpl H blks = foldl compressImpl H blks
