@@ -60,3 +60,22 @@ export "verif_to_jac" fn to_jac(k: const bignum::FCurve<u64[4]>&, p: const bignu
 export "verif_from_jac" fn from_jac(k: const bignum::FCurve<u64[4]>&, p: const bignum::FPoint<u64[4]>&, r: bignum::FPoint<u64[4]>&) {
     r = bignum::fx_from_jac(k, p);
 }
+
+// The scalar multiplications on P-256's path (k with P-256's a = -3 and
+// bits = 256, scalars as eight 32-bit limbs): k p in constant time by
+// signed 5-bit windows (fx_mul_jac, over fx_jdbl, fx_jadd and
+// fx_jadd_complete); k G from the precomputed table P256_G_TABLE by
+// signed 6-bit windows (fx_mul_base_p256, over fx_jmadd; n is the
+// group's order); and u1 G + u2 q in variable time for ECDSA
+// verification (fx_mul2_jac_vartime, over fx_jdbl, fx_jadd_vartime and
+// fx_jmadd_vartime, tab the comb's table of G's multiples).
+export "verif_mul_jac" fn mul_jac(k: const bignum::FCurve<u64[4]>&, s: const u32[8]&, p: const bignum::FPoint<u64[4]>&, r: bignum::FPoint<u64[4]>&) {
+    r = bignum::fx_mul_jac(k, s[..], p);
+}
+export "verif_mul_base" fn mul_base(k: const bignum::FCurve<u64[4]>&, n: const u32[8]&, s: const u32[8]&, r: bignum::FPoint<u64[4]>&) {
+    r = bignum::fx_mul_base_p256(k, n[..], s[..]);
+}
+export "verif_mul2" fn mul2(k: const bignum::FCurve<u64[4]>&, tab: const bignum::FPoint<u64[4]>[16]&, u1: const u32[8]&,
+                            q: const bignum::FPoint<u64[4]>&, u2: const u32[8]&, r: bignum::FPoint<u64[4]>&) {
+    r = bignum::fx_mul2_jac_vartime(k, tab, u1[..], q, u2[..]);
+}

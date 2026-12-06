@@ -158,14 +158,14 @@ let jmadd_hr_spec = do {
     llvm_execute_func [out, k, pp, z1z1p, hp, r1p];
     llvm_points_to out (pt_val {{ jmaddHrL p z1z1 h r1 }});
 };
-jdbl <- cstep "fx_jdbl" (llvm_verify m "bignum_fx_jdbl_g6" fops true (pt1_spec {{ jdblL }}) (p_tac []));
-jhr <- cstep "fx_jadd_hr" (llvm_verify m "bignum_fx_jadd_hr_g6" fops true jadd_hr_spec (p_tac []));
-jadd <- cstep "fx_jadd" (llvm_verify m "bignum_fx_jadd_g6" (concat [jhr, barrier] fops) true (pt2_spec {{ jaddL }}) (p_tac ["jaddHrL"]));
-jcomp <- cstep "fx_jadd_complete" (llvm_verify m "bignum_fx_jadd_complete_g6" (concat [jadd, jdbl, barrier] fops) true (pt2_spec {{ jaddCompleteL }}) (p_tac ["jaddL", "jdblL"]));
-jmhr <- cstep "fx_jmadd_hr" (llvm_verify m "bignum_fx_jmadd_hr_g6" fops true jmadd_hr_spec (p_tac []));
-jmadd <- cstep "fx_jmadd" (llvm_verify m "bignum_fx_jmadd_g6" (concat [jmhr, barrier] fops) true (pt2_spec {{ jmaddL }}) (p_tac ["jmaddHrL"]));
+jdbl <- cstep "fx_jdbl" (llvm_verify m "bignum_fx_jdbl_g6_176" fops true (pt1_spec {{ jdblL }}) (p_tac []));
+jhr <- cstep "fx_jadd_hr" (llvm_verify m "bignum_fx_jadd_hr_g6_211" fops true jadd_hr_spec (p_tac []));
+jadd <- cstep "fx_jadd" (llvm_verify m "bignum_fx_jadd_g6_206" (concat [jhr, barrier] fops) true (pt2_spec {{ jaddL }}) (p_tac ["jaddHrL"]));
+jcomp <- cstep "fx_jadd_complete" (llvm_verify m "bignum_fx_jadd_complete_g6_230" (concat [jadd, jdbl, barrier] fops) true (pt2_spec {{ jaddCompleteL }}) (p_tac ["jaddL", "jdblL"]));
+jmhr <- cstep "fx_jmadd_hr" (llvm_verify m "bignum_fx_jmadd_hr_g6_238" fops true jmadd_hr_spec (p_tac []));
+jmadd <- cstep "fx_jmadd" (llvm_verify m "bignum_fx_jmadd_g6_235" (concat [jmhr, barrier] fops) true (pt2_spec {{ jmaddL }}) (p_tac ["jmaddHrL"]));
 tojac <- cstep "fx_to_jac" (llvm_verify m "bignum_fx_to_jac_g6" fops true (pt1_spec {{ toJacL }}) (p_tac []));
-fromjac <- cstep "fx_from_jac" (llvm_verify m "bignum_fx_from_jac_g6" fops true (pt1_spec {{ fromJacL }}) (p_tac []));
+fromjac <- cstep "fx_from_jac" (llvm_verify m "bignum_fx_from_jac_g6_245" fops true (pt1_spec {{ fromJacL }}) (p_tac []));
 
 /* -- part 2: in Z p --------------------------------------------------------------- */
 
