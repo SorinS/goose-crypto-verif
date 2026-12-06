@@ -35,10 +35,14 @@ st8 <- store64_i 8;
 lw1 <- loop_windows 8 1;
 ew1 <- exp_windows_bv 1;
 pw1 <- pow_windows 1;
-me8_1 <- mod_exp_i 8 1 mu8 ld8 st8 tb8 r8 vr8 vo8 lw1 ew1 pw1;
+su8 <- setup_i 8 mu8 ld8 tb8 vo8;
+fi8 <- finish_i 8 mu8 vr8 vo8;
+ws1 <- windows_small 1;
+me8_1 <- mod_exp_i 8 1 su8 fi8 ld8 st8 r8 lw1 ew1 pw1 ws1;
 lw16 <- loop_windows 8 16;
 ew16 <- exp_windows_bv 16;
 pw16 <- pow_windows 16;
-me8_16 <- mod_exp_i 8 16 mu8 ld8 st8 tb8 r128 vr8 vo8 lw16 ew16 pw16;
+ws16 <- windows_small 16;
+me8_16 <- mod_exp_i 8 16 su8 fi8 ld8 st8 r128 lw16 ew16 pw16 ws16;
 
 print "Proved: the C of mont_modexp64 at 8 limbs, exponents of 1 and 16 limbs, computes MontExp.cry's modExp64, which is x^e mod m (MontExpProof.cry's modExpI against powMod), given mulInt (through mont_rsa.saw's cited theorems) and ct_barrier_u32";

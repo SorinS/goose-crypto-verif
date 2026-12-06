@@ -325,6 +325,9 @@ mulq_def <- step "mulq is the product" (do { unfolding ["mulq"]; w4_unint_z3 [];
 xpw0 <- step "x^0" (do { unfolding ["xpw", "yb"]; w4_unint_z3 []; }) {{ \x -> xpw x 0 == 1 }};
 let exp_windows_bv l = step (str_concat "the C's windows are e's, exponent limbs: " (show l)) (w4_unint_bitwuzla [])
     {{ \(e : [l][32]) -> expWindowsBV e }};
+let windows_small l = step (str_concat "the windows are below 16, exponent limbs: " (show l)) (do {
+    unfolding ["windowVals"]; w4_unint_z3 [];
+  }) {{ \(e : [l][32]) -> all (\v -> v < 16) (windowVals e) }};
 let pow_windows l = step (str_concat "x^e mod m a window at a time, exponent limbs: " (show l)) (do {
     unfolding ["powWindows", "powMod", "specV", "spec4", "windowVals"];
     w4_unint_z3 ["bitStep", "modI"];
@@ -334,52 +337,85 @@ let loop_windows n l = step (str_concat (str_concat "the C's loop a window at a 
     w4_unint_z3 ["windowV", "expWindow"];
   }) {{ \(tab : [16][n][64]) mm m0i (e : [l][32]) acc -> loopWindows tab mm m0i e acc }};
 
-// mont_modexp64 at n limbs and an exponent of l limbs: x^e mod m.
-let mod_exp_i n l mum ld st tb run vr vone lw ew pw = step (str_concat (str_concat "mont_modexp64 is x^e mod m, limbs: " (show n)) (str_concat ", exponent limbs: " (show l))) (do {
-    x <- goal_intro "x"; e <- goal_intro "e"; m32 <- goal_intro "m"; r2 <- goal_intro "r2";
+// Before the loop: -1/m, R ri = 1 mod m (ri the Montgomery product of 1
+// and 1), the table, and R representing 1.
+let setup_i n mum ld tb vone = step (str_concat "before the loop, limbs: " (show n)) (do {
+    x <- goal_intro "x"; m32 <- goal_intro "m"; r2 <- goal_intro "r2";
     let mm = {{ load64`{n} m32 }};
-    let xx = {{ load64`{n} x }};
-    let rr = {{ load64`{n} r2 }};
     let m0i = {{ m0i64 (m32 @ 0) (m32 @ 1) }};
     let one = one_t n;
     let M = {{ valN (load64`{n} m32) }};
     let R = {{ 2 ^^ (64 * `n) : Integer }};
-    let ri = {{ valN (montMul64 ([1] # zero : [n][64]) ([1] # zero) (load64`{n} m32) (m0i64 (m32 @ 0) (m32 @ 1))) }};
-    let tab = {{ expTable (load64`{n} x) (load64`{n} r2) (load64`{n} m32) (m0i64 (m32 @ 0) (m32 @ 1)) }};
-    let acc0 = {{ expTable (load64`{n} x) (load64`{n} r2) (load64`{n} m32) (m0i64 (m32 @ 0) (m32 @ 1)) @ 0 }};
-    let vs = {{ windowVals e }};
-    let s0 = {{ modI 1 (valN (load64`{n} m32)) }};
-    let accF = {{ loopV (expTable (load64`{n} x) (load64`{n} r2) (load64`{n} m32) (m0i64 (m32 @ 0) (m32 @ 1))) (load64`{n} m32) (m0i64 (m32 @ 0) (m32 @ 1))
-                        (expTable (load64`{n} x) (load64`{n} r2) (load64`{n} m32) (m0i64 (m32 @ 0) (m32 @ 1)) @ 0) (windowVals e) }};
-    let S = {{ specV (valN (load64`{n} x)) (valN (load64`{n} m32)) (modI 1 (valN (load64`{n} m32))) (windowVals e) }};
-    let out = {{ montMul64 (loopV (expTable (load64`{n} x) (load64`{n} r2) (load64`{n} m32) (m0i64 (m32 @ 0) (m32 @ 1))) (load64`{n} m32) (m0i64 (m32 @ 0) (m32 @ 1))
-                        (expTable (load64`{n} x) (load64`{n} r2) (load64`{n} m32) (m0i64 (m32 @ 0) (m32 @ 1)) @ 0) (windowVals e)) ([1] # zero) (load64`{n} m32) (m0i64 (m32 @ 0) (m32 @ 1)) }};
-    let va t = {{ valN t }};
+    let ri = {{ expRi`{n} m32 }};
     for [m32, x, r2] (\v -> goal_insert_and_specialize ld [v]);
     goal_insert_and_specialize m0i_ok [{{ m32 @ 0 }}, {{ m32 @ 1 }}];
     goal_insert_and_specialize mulq_def [m0i, {{ (load64`{n} m32) @ 0 }}];
     goal_insert vone;
     goal_insert_and_specialize mum [one, one, mm, m0i];
-    goal_insert_and_specialize tb [xx, rr, mm, m0i, ri];
+    goal_insert_and_specialize tb [{{ load64`{n} x }}, {{ load64`{n} r2 }}, mm, m0i, ri];
     goal_insert_and_specialize xpw0 [{{ valN (load64`{n} x) }}];
     goal_insert_and_specialize div_mod [{{ 1 : Integer }}, M];
     goal_insert_and_specialize mod_idem [{{ 1 : Integer }}, M];
-    goal_insert_and_specialize mod_cong [s0, {{ 1 : Integer }}, R, M];
-    goal_insert_and_specialize run [tab, mm, m0i, {{ valN (load64`{n} x) }}, ri, acc0, s0, vs];
+    goal_insert_and_specialize mod_cong [{{ modI 1 (valN (load64`{n} m32)) }}, {{ 1 : Integer }}, R, M];
+    unfolding ["setupI", "modExpPre", "expRi", "load64I", "m0iOK", "montMulMod", "montPre", "tableI", "ctx", "inv", "tabOK",
+               "rep", "modCong", "modIdem", "divMod"];
+    beta_reduce_goal;
+    unint_z3 ["valN", "val32", "ti", "modI", "montMul64", "expTable", "xpw", "m0i64", "mulq"];
+  }) {{ \(x : [2 * n][32]) m r2 -> setupI`{n} x m r2 }};
+
+// (load64 is left interpreted: kept opaque, a function from 32-bit to 64-bit
+// limbs, What4 and SBV both gave spurious counterexamples.)
+
+// After the loop: out R = acc mod m and acc represents s, so out is s.
+let finish_i n mum vr vone = step (str_concat "after the loop, limbs: " (show n)) (do {
+    acc <- goal_intro "acc"; mm <- goal_intro "m"; m0i <- goal_intro "m0i"; ri <- goal_intro "ri"; s <- goal_intro "s";
+    let one = one_t n;
+    let M = {{ valN mm }};
+    let R = {{ 2 ^^ (64 * `n) : Integer }};
+    let out = {{ montMul64 acc ([1] # zero) mm m0i }};
+    goal_insert vone;
+    goal_insert_and_specialize mum [acc, one, mm, m0i];
+    goal_insert_and_specialize step_a [{{ valN (montMul64 acc ([1] # zero) mm m0i) }}, {{ valN acc }}, {{ valN ([1] # zero : [n][64]) }}, s, ri, M, R, ri];
+    goal_insert_and_specialize mod_cong [{{ 2 ^^ (64 * `n) * ri : Integer }}, {{ 1 : Integer }}, s, M];
+    goal_insert_and_specialize vr [out];
+    goal_insert_and_specialize mod_reduced [{{ valN (montMul64 acc ([1] # zero) mm m0i) }}, M];
+    goal_insert_and_specialize mod_reduced [s, M];
+    unfolding ["finishI", "montMulMod", "montPre", "inv", "stepA", "rep", "modCong", "modReduced", "valRange"];
+    beta_reduce_goal;
+    w4_unint_z3 ["valN", "modI", "montMul64"];
+  }) {{ \(acc : [n][64]) mm m0i ri s -> finishI acc mm m0i ri s }};
+
+// mont_modexp64 at n limbs and an exponent of l limbs: x^e mod m, from the
+// parts, matching terms.
+let mod_exp_i n l setup finish ld st run lw ew pw ws = step (str_concat (str_concat "mont_modexp64 is x^e mod m, limbs: " (show n)) (str_concat ", exponent limbs: " (show l))) (do {
+    x <- goal_intro "x"; e <- goal_intro "e"; m32 <- goal_intro "m"; r2 <- goal_intro "r2";
+    let mm = {{ load64`{n} m32 }};
+    let m0i = {{ m0i64 (m32 @ 0) (m32 @ 1) }};
+    let X = {{ valN (load64`{n} x) }};
+    let M = {{ valN (load64`{n} m32) }};
+    let ri = {{ expRi`{n} m32 }};
+    let tab = {{ expTable (load64`{n} x) (load64`{n} r2) (load64`{n} m32) (m0i64 (m32 @ 0) (m32 @ 1)) }};
+    let acc0 = {{ expTable (load64`{n} x) (load64`{n} r2) (load64`{n} m32) (m0i64 (m32 @ 0) (m32 @ 1)) @ 0 }};
+    let s0 = {{ modI 1 (valN (load64`{n} m32)) }};
+    let vs = {{ windowVals e }};
+    let accF = {{ loopV (expTable (load64`{n} x) (load64`{n} r2) (load64`{n} m32) (m0i64 (m32 @ 0) (m32 @ 1))) (load64`{n} m32) (m0i64 (m32 @ 0) (m32 @ 1))
+                        (expTable (load64`{n} x) (load64`{n} r2) (load64`{n} m32) (m0i64 (m32 @ 0) (m32 @ 1)) @ 0) (windowVals e) }};
+    let S = {{ specV (valN (load64`{n} x)) (valN (load64`{n} m32)) (modI 1 (valN (load64`{n} m32))) (windowVals e) }};
+    let out = {{ montMul64 (loopV (expTable (load64`{n} x) (load64`{n} r2) (load64`{n} m32) (m0i64 (m32 @ 0) (m32 @ 1))) (load64`{n} m32) (m0i64 (m32 @ 0) (m32 @ 1))
+                        (expTable (load64`{n} x) (load64`{n} r2) (load64`{n} m32) (m0i64 (m32 @ 0) (m32 @ 1)) @ 0) (windowVals e)) ([1] # zero) (load64`{n} m32) (m0i64 (m32 @ 0) (m32 @ 1)) }};
+    for [m32, x] (\v -> goal_insert_and_specialize ld [v]);
+    goal_insert_and_specialize setup [x, m32, r2];
+    goal_insert_and_specialize run [tab, mm, m0i, X, ri, acc0, s0, vs];
+    goal_insert_and_specialize finish [accF, mm, m0i, ri, S];
     goal_insert_and_specialize lw [tab, mm, m0i, e, acc0];
     goal_insert_and_specialize ew [e];
-    goal_insert_and_specialize pw [{{ valN (load64`{n} x) }}, e, M];
-    goal_insert_and_specialize mum [accF, one, mm, m0i];
-    goal_insert_and_specialize step_a [va out, va accF, va one, S, ri, M, R, ri];
-    goal_insert_and_specialize mod_cong [{{ 2 ^^ (64 * `n) * valN (montMul64 ([1] # zero : [n][64]) ([1] # zero) (load64`{n} m32) (m0i64 (m32 @ 0) (m32 @ 1))) }}, {{ 1 : Integer }}, S, M];
-    goal_insert_and_specialize vr [out];
-    goal_insert_and_specialize mod_reduced [va out, M];
-    goal_insert_and_specialize mod_reduced [S, M];
+    goal_insert_and_specialize pw [X, e, M];
     goal_insert_and_specialize st [out];
-    unfolding ["modExpI", "modExp64", "load64I", "store64I", "m0iOK", "montMulMod", "montPre", "tableI", "runI", "ctx", "inv",
-               "loopWindows", "expWindowsBV", "powWindows", "stepA", "rep", "modCong", "modIdem", "modReduced", "divMod", "valRange"];
+    goal_insert_and_specialize ws [e];
+    unfolding ["modExpI", "modExp64", "setupI", "modExpPre", "runI", "finishI", "ctx", "load64I", "store64I",
+               "loopWindows", "expWindowsBV", "powWindows"];
     beta_reduce_goal;
-    unint_z3 ["valN", "val32", "ti", "modI", "montMul64", "montSqr64", "windowV", "loopV", "specV", "powMod", "expTable", "load64", "store64",
-              "tabOK", "xpw", "expWindow", "m0i64", "mulq", "windowVals"];
+    w4_unint_z3 ["valN", "val32", "ti", "modI", "montMul64", "montSqr64", "windowV", "loopV", "specV", "powMod", "expTable",
+                 "tabOK", "inv", "expWindow", "m0i64", "mulq", "expRi", "windowVals"];
   }) {{ \(x : [2 * n][32]) (e : [l][32]) m r2 -> modExpI`{n, l} x e m r2 }};
 

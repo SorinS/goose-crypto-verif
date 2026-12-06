@@ -187,3 +187,26 @@ tableI xx rr mm m0i ri = (m0i * (mm @ 0) == 0 - 1 /\ modI (2 ^^ (64 * `N) * ri) 
 modExpI : {N, L} (fin N, N >= 1, 64 >= width N, fin L, L >= 1) => [2 * N][32] -> [L][32] -> [2 * N][32] -> [2 * N][32] -> Bit
 modExpI x e m r2 = (m @ 0 @ 31 /\ 1 < val32 m /\ val32 x < val32 m /\ val32 r2 == modI (2 ^^ (64 * `N) * 2 ^^ (64 * `N)) (val32 m))
     ==> val32 (modExp64`{N, L} x e m r2) == powMod (val32 x) e (val32 m)
+
+// The whole in three parts. Before the loop: the context and the
+// invariant for the table's R, which represents 1 (modI 1 m).
+modExpPre : {N} (fin N, N >= 1) => [2 * N][32] -> [2 * N][32] -> [2 * N][32] -> Bit
+modExpPre x m r2 = m @ 0 @ 31 /\ 1 < val32 m /\ val32 x < val32 m /\ val32 r2 == modI (2 ^^ (64 * `N) * 2 ^^ (64 * `N)) (val32 m)
+
+expRi : {N} (fin N, N >= 1, 64 >= width N) => [2 * N][32] -> Integer
+expRi m = valN (montMul64 ([1] # zero : [N][64]) ([1] # zero) (load64`{N} m) (m0i64 (m @ 0) (m @ 1)))
+
+setupI : {N} (fin N, N >= 1, 64 >= width N) => [2 * N][32] -> [2 * N][32] -> [2 * N][32] -> Bit
+setupI x m r2 = modExpPre`{N} x m r2 ==>
+    (ctx tab mm m0i (valN xx) (expRi`{N} m) /\ inv (tab @ 0) (modI 1 (valN mm)) (valN mm) (2 ^^ (64 * `N)))
+  where
+    mm = load64`{N} m
+    xx = load64`{N} x
+    m0i = m0i64 (m @ 0) (m @ 1)
+    tab = expTable xx (load64`{N} r2) mm m0i
+
+// After the loop: the product by 1 is the value represented.
+finishI : {N} (fin N, N >= 1, 64 >= width N) => [N][64] -> [N][64] -> [64] -> Integer -> Integer -> Bit
+finishI acc m m0i ri s = (m0i * (m @ 0) == 0 - 1 /\ modI (2 ^^ (64 * `N) * ri) (valN m) == modI 1 (valN m) /\ 1 < valN m
+                          /\ inv acc s (valN m) (2 ^^ (64 * `N)))
+    ==> valN (montMul64 acc ([1] # zero) m m0i) == s

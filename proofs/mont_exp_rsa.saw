@@ -53,7 +53,10 @@ let exp_math n l = do {
     lw <- loop_windows n l;
     ew <- exp_windows_bv l;
     pw <- pow_windows l;
-    mod_exp_i n l mu ld st tb r vr vo lw ew pw;
+    su <- setup_i n mu ld tb vo;
+    fi <- finish_i n mu vr vo;
+    ws <- windows_small l;
+    mod_exp_i n l su fi ld st r lw ew pw ws;
 };
 let exp_c n l mul_name sqr_name exp_name = do {
     ovs <- cite_mont n mul_name sqr_name;
