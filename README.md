@@ -89,7 +89,8 @@ fact, the integer value of a 64 x 64 product):
     window, Booth's recodings exact, and where p = q can and cannot occur.
     `P256Table.cry`: goose-crypto's P256_G_TABLE written out from the
     source by `scripts/p256_table.py`; `P256TableCheck.cry` checks each
-    of its 1376 entries against cryptol-specs' P-256.
+    of its 1376 entries against cryptol-specs' P-256 (about 45 s, from
+    specs/: `CRYPTOLPATH=.:cryptol-specs cryptol -b P256TableCheck.icry`).
   - `MLKEMPoly.cry`: FIPS 203's encodings and compression, and bit-vector
     forms of them, each proved equal to its FIPS function.
   - `MLKEMNTT.cry`: FIPS 203's NTT, NTT^-1 and MultiplyNTTs, and the i16,
