@@ -1,0 +1,383 @@
+// P-256's point formulas (goose-crypto's bignum/ec.goose, its
+// fixed-width engine at T = u64[4] on a curve with a = -3), in two parts:
+//
+//   1. the C computes specs/P256Point.cry's limb forms: fx_jdbl, fx_jadd
+//      (with fx_jadd_hr), fx_jadd_complete, fx_jmadd (with fx_jmadd_hr),
+//      fx_to_jac and fx_from_jac, over the field operations fxm, fxq, fxa,
+//      fxs as overrides (proved here over proofs/p256_field.saw's);
+//   2. the limb forms, on canonical limbs, are the formulas' Z p forms on
+//      the elements the limbs stand for (P256Point.cry's jdblZ, jaddZ,
+//      jmaddZ, toJacZ, fromJacZ), with the selections around the point at
+//      infinity.
+//
+// On P-256 (a = -3) these are the formulas the engine runs: k p by
+// fx_mul_jac (fx_jdbl, fx_jadd, fx_jadd_complete), k G by
+// fx_mul_base_p256 (fx_jmadd), u1 G + u2 q by fx_mul2_jac_vartime
+// (fx_jdbl and the _vartime additions, not proved here); the complete
+// projective formulas (fx_add_m3, fx_dbl_m3) are for the curves with
+// another a and are not on P-256's path.
+//
+// ASSUMED: ct_barrier_u32 returns its input. It is an empty inline asm (an
+// optimization barrier for the constant-time masks), which SAW cannot
+// execute.
+//
+// Build: GOOSE_FLAGS="--no-inline-fns -O0" scripts/bitcode.sh p256
+
+include "p256_field.saw";
+import "../specs/P256Point.cry";
+import "../specs/P256Trace.cry";
+import "../specs/P256Group.cry";
+
+/* -- part 1: the C ---------------------------------------------------------------- */
+
+let fcurve_t = llvm_alias "struct.bignum_FCurve_g6_a4_u64";
+let fpoint_t = llvm_alias "struct.bignum_FPoint_g6_a4_u64";
+let pt_val p = llvm_struct_value [arr_val {{ p.0 }}, arr_val {{ p.1 }}, arr_val {{ p.2 }}];
+
+// The curve as the field operations read it (fxm and fxq read p, p0i and
+// special, fxa and fxs p): P-256's p, the special flag set.
+let k_field = do {
+    k <- llvm_alloc_readonly_aligned 1 fcurve_t;
+    llvm_points_to (llvm_field k "p_g") (arr_val {{ pLimbs }});
+    p0i <- llvm_fresh_var "p0i" i64;
+    llvm_points_to (llvm_field k "p0i_g") (llvm_term p0i);
+    llvm_points_to (llvm_field k "special_g") (llvm_term {{ 1 : [8] }});
+    return k;
+};
+// The whole curve, its other fields anything.
+let k_full = do {
+    k <- llvm_alloc_readonly_aligned 1 fcurve_t;
+    p0i <- llvm_fresh_var "p0i" i64;
+    a <- llvm_fresh_var "a" (llvm_array 4 i64);
+    b <- llvm_fresh_var "b" (llvm_array 4 i64);
+    b3 <- llvm_fresh_var "b3" (llvm_array 4 i64);
+    one <- llvm_fresh_var "one" (llvm_array 4 i64);
+    m3 <- llvm_fresh_var "m3" i8;
+    bits <- llvm_fresh_var "bits" i64;
+    llvm_points_to k (llvm_packed_struct_value [arr_val {{ pLimbs }}, llvm_term p0i, arr_val a, arr_val b, arr_val b3,
+                                                arr_val one, llvm_term m3, llvm_term {{ 1 : [8] }}, llvm_term bits]);
+    return k;
+};
+let pt_in name = do {
+    x <- llvm_fresh_var (str_concat name ".x") (llvm_array 4 i64);
+    y <- llvm_fresh_var (str_concat name ".y") (llvm_array 4 i64);
+    z <- llvm_fresh_var (str_concat name ".z") (llvm_array 4 i64);
+    p <- llvm_alloc_readonly_aligned 1 fpoint_t;
+    // the fresh values directly behind the pointer, so that an override
+    // can bind them
+    llvm_points_to p (llvm_struct_value [arr_val x, arr_val y, arr_val z]);
+    return ({{ (x, y, z) }}, p);
+};
+
+let barrier_spec = do {
+    v <- llvm_fresh_var "v" i32;
+    llvm_execute_func [llvm_term v];
+    llvm_return (llvm_term v);
+};
+barrier <- llvm_unsafe_assume_spec m "bignum_ct_barrier_u32_g6" barrier_spec;
+
+// fx_add_mod with a and b the same limbs (fxa(k, x, x)).
+let add_alias_spec = do {
+    r <- arr_out 4;
+    (a, ap) <- arr_in 4 "a";
+    (p, pp) <- arr_in 4 "p";
+    llvm_execute_func [r, ap, ap, pp];
+    llvm_points_to r (arr_val {{ fxAdd a a p }});
+};
+fadd2 <- cstep "fx_add_mod, a = b" (llvm_verify m "bignum_fx_add_mod_g6_139" [ac, csub] true add_alias_spec (c_tac ["condSub"]));
+
+// fxm, fxq, fxa, fxs: the field operations with the curve's p.
+let fop2_spec f = do {
+    r <- arr_out 4;
+    k <- k_field;
+    (a, ap) <- arr_in 4 "a";
+    (b, bp) <- arr_in 4 "b";
+    llvm_execute_func [r, k, ap, bp];
+    llvm_points_to r (arr_val {{ f a b }});
+};
+let fop2_alias_spec f = do {
+    r <- arr_out 4;
+    k <- k_field;
+    (a, ap) <- arr_in 4 "a";
+    llvm_execute_func [r, k, ap, ap];
+    llvm_points_to r (arr_val {{ f a a }});
+};
+let fsqr_spec = do {
+    r <- arr_out 4;
+    k <- k_field;
+    (a, ap) <- arr_in 4 "a";
+    llvm_execute_func [r, k, ap];
+    llvm_points_to r (arr_val {{ fSqr a }});
+};
+let f_tac = c_tac ["p256Mul", "p256Sqr", "fxAdd", "fxSub"];
+fxm <- cstep "fxm" (llvm_verify m "bignum_fxm_g6_182" [fxmont] true (fop2_spec {{ fMul }}) f_tac);
+fxq <- cstep "fxq" (llvm_verify m "bignum_fxq_g6_177" [fxsqr] true fsqr_spec f_tac);
+fxa <- cstep "fxa" (llvm_verify m "bignum_fxa_g6_188" [fadd] true (fop2_spec {{ fAdd }}) f_tac);
+fxa2 <- cstep "fxa, a = b" (llvm_verify m "bignum_fxa_g6_188" [fadd2] true (fop2_alias_spec {{ fAdd }}) f_tac);
+fxs <- cstep "fxs" (llvm_verify m "bignum_fxs_g6_186" [fsub] true (fop2_spec {{ fSub }}) f_tac);
+
+let fops = [fxm, fxq, fxa, fxa2, fxs];
+let p_tac fs = w4_unint_z3 (concat ["fMul", "fSqr", "fAdd", "fSub"] fs);
+
+let pt1_spec f = do {
+    out <- llvm_alloc_aligned 1 fpoint_t;
+    k <- k_full;
+    (p, pp) <- pt_in "p";
+    llvm_execute_func [out, k, pp];
+    llvm_points_to out (pt_val {{ f p }});
+};
+let pt2_spec f = do {
+    out <- llvm_alloc_aligned 1 fpoint_t;
+    k <- k_full;
+    (p, pp) <- pt_in "p";
+    (q, qp) <- pt_in "q";
+    llvm_execute_func [out, k, pp, qp];
+    llvm_points_to out (pt_val {{ f p q }});
+};
+let jadd_hr_spec = do {
+    out <- llvm_alloc_aligned 1 fpoint_t;
+    k <- k_full;
+    (p, pp) <- pt_in "p";
+    (q, qp) <- pt_in "q";
+    (z1z1, z1z1p) <- arr_in 4 "z1z1";
+    (z2z2, z2z2p) <- arr_in 4 "z2z2";
+    (u1, u1p) <- arr_in 4 "u1";
+    (s1, s1p) <- arr_in 4 "s1";
+    (h, hp) <- arr_in 4 "h";
+    (r1, r1p) <- arr_in 4 "r1";
+    llvm_execute_func [out, k, pp, qp, z1z1p, z2z2p, u1p, s1p, hp, r1p];
+    llvm_points_to out (pt_val {{ jaddHrL p q z1z1 z2z2 u1 s1 h r1 }});
+};
+let jmadd_hr_spec = do {
+    out <- llvm_alloc_aligned 1 fpoint_t;
+    k <- k_full;
+    (p, pp) <- pt_in "p";
+    (z1z1, z1z1p) <- arr_in 4 "z1z1";
+    (h, hp) <- arr_in 4 "h";
+    (r1, r1p) <- arr_in 4 "r1";
+    llvm_execute_func [out, k, pp, z1z1p, hp, r1p];
+    llvm_points_to out (pt_val {{ jmaddHrL p z1z1 h r1 }});
+};
+jdbl <- cstep "fx_jdbl" (llvm_verify m "bignum_fx_jdbl_g6" fops true (pt1_spec {{ jdblL }}) (p_tac []));
+jhr <- cstep "fx_jadd_hr" (llvm_verify m "bignum_fx_jadd_hr_g6" fops true jadd_hr_spec (p_tac []));
+jadd <- cstep "fx_jadd" (llvm_verify m "bignum_fx_jadd_g6" (concat [jhr, barrier] fops) true (pt2_spec {{ jaddL }}) (p_tac ["jaddHrL"]));
+jcomp <- cstep "fx_jadd_complete" (llvm_verify m "bignum_fx_jadd_complete_g6" (concat [jadd, jdbl, barrier] fops) true (pt2_spec {{ jaddCompleteL }}) (p_tac ["jaddL", "jdblL"]));
+jmhr <- cstep "fx_jmadd_hr" (llvm_verify m "bignum_fx_jmadd_hr_g6" fops true jmadd_hr_spec (p_tac []));
+jmadd <- cstep "fx_jmadd" (llvm_verify m "bignum_fx_jmadd_g6" (concat [jmhr, barrier] fops) true (pt2_spec {{ jmaddL }}) (p_tac ["jmaddHrL"]));
+tojac <- cstep "fx_to_jac" (llvm_verify m "bignum_fx_to_jac_g6" fops true (pt1_spec {{ toJacL }}) (p_tac []));
+fromjac <- cstep "fx_from_jac" (llvm_verify m "bignum_fx_from_jac_g6" fops true (pt1_spec {{ fromJacL }}) (p_tac []));
+
+/* -- part 2: in Z p --------------------------------------------------------------- */
+
+// The field theorems with the operations named as the formulas use them.
+let f_zp name stmt lemma args = step name (do {
+    xs <- for args (\n -> goal_intro n);
+    goal_insert_and_specialize lemma xs;
+    unfolding ["mulF", "sqrF", "addF", "subF", "fMul", "fSqr", "fAdd", "fSub", "zmul", "zsq", "zadd", "zsub", "mulMv", "sqrMv", "addMv", "subMv"];
+    w4_unint_z3 ["mv", "canon", "p256Mul", "p256Sqr", "fxAdd", "fxSub"];
+  }) stmt;
+mul_f <- f_zp "fxm in Z p" {{ \a b -> mulF a b }} mul_mv ["a", "b"];
+sqr_f <- f_zp "fxq in Z p" {{ \a -> sqrF a }} sqr_mv ["a"];
+add_f <- f_zp "fxa in Z p" {{ \a b -> addF a b }} add_mv ["a", "b"];
+sub_f <- f_zp "fxs in Z p" {{ \a b -> subF a b }} sub_mv ["a", "b"];
+
+// A formula a value at a time (P256Trace.cry): each intermediate's field
+// theorem at its arguments, with the theorems of the values it is made
+// of, so that each goal holds a few values in Z p (the solvers slow down
+// with many: a whole formula at once does not finish).
+let pt_unint = ["fMul", "fSqr", "fAdd", "fSub", "zmul", "zsq", "zadd", "zsub", "mv", "canon"];
+let tr_tac nm = do {
+    unfolding [str_concat nm "At", str_concat nm "Tr", str_concat nm "TrZ", "ptZ", "ptCanon", "mulF", "sqrF", "addF", "subF"];
+    w4_unint_z3 pt_unint;
+};
+include "p256_trace.saw";
+
+// The traces are the formulas.
+let out_tac fs = do { unfolding fs; w4_unint_z3 ["fMul", "fSqr", "fAdd", "fSub", "zmul", "zsq", "zadd", "zsub"]; };
+jdbl_out <- step "fx_jdbl's trace" (out_tac ["jdblOut", "jdblL", "jdblTr"]) {{ \p -> jdblOut p }};
+jdbl_out_z <- step "jdblZ's trace" (out_tac ["jdblOutZ", "jdblZ", "jdblTrZ"]) {{ \p -> jdblOutZ p }};
+jadd_out <- step "fx_jadd's formula's trace" (out_tac ["jaddOut", "jaddPre", "jaddHrL", "jaddTr"]) {{ \p q -> jaddOut p q }};
+jadd_out_z <- step "jaddZ's trace" (out_tac ["jaddOutZ", "jaddZ", "jaddPreZ", "jaddHrZ", "jaddTrZ"]) {{ \p q -> jaddOutZ p q }};
+jmadd_out <- step "fx_jmadd's formula's trace" (out_tac ["jmaddOut", "jmaddHrL", "jmaddTr"]) {{ \p q -> jmaddOut p q }};
+jmadd_out_z <- step "jmaddZ's trace" (out_tac ["jmaddOutZ", "jmaddZ", "jmaddHrZ", "jmaddTrZ"]) {{ \p q -> jmaddOutZ p q }};
+
+let fin_unint = concat pt_unint ["jdblL", "jdblZ", "jdblTr", "jdblTrZ", "jaddPre", "jaddHrL", "jaddZ", "jaddTr", "jaddTrZ", "jmaddHrL", "jmaddZ", "jmaddTr", "jmaddTrZ"];
+jdbl_zp <- step "fx_jdbl in Z p" (do {
+    p <- goal_intro "p";
+    for [jdbl_at12, jdbl_at23, jdbl_at16, jdbl_out] (\t -> goal_insert_and_specialize t [p]);
+    goal_insert_and_specialize jdbl_out_z [{{ ptZ p }}];
+    unfolding ["jdblZp", "jdblAt", "jdblOut", "jdblOutZ", "ptZ", "ptCanon"];
+    w4_unint_z3 fin_unint;
+  }) {{ \p -> jdblZp p }};
+jadd_hr_zp <- step "fx_jadd's formula in Z p" (do {
+    p <- goal_intro "p"; q <- goal_intro "q";
+    for [jadd_at28, jadd_at23, jadd_at18, jadd_out] (\t -> goal_insert_and_specialize t [p, q]);
+    goal_insert_and_specialize jadd_out_z [{{ ptZ p }}, {{ ptZ q }}];
+    unfolding ["jaddHrZp", "jaddAt", "jaddOut", "jaddOutZ", "ptZ", "ptCanon"];
+    w4_unint_z3 fin_unint;
+  }) {{ \p q -> jaddHrZp p q }};
+jmadd_hr_zp <- step "fx_jmadd's formula in Z p" (do {
+    p <- goal_intro "p"; q <- goal_intro "q";
+    for [jmadd_at24, jmadd_at20, jmadd_at15, jmadd_out] (\t -> goal_insert_and_specialize t [p, q]);
+    goal_insert_and_specialize jmadd_out_z [{{ ptZ p }}, {{ (mv q.0, mv q.1) }}];
+    unfolding ["jmaddHrZp", "jmaddAt", "jmaddOut", "jmaddOutZ", "ptZ", "ptCanon"];
+    w4_unint_z3 fin_unint;
+  }) {{ \p q -> jmaddHrZp p q }};
+to_jac_zp <- step "fx_to_jac in Z p" (do {
+    p <- goal_intro "p";
+    let x = {{ p.0 }};
+    let y = {{ p.1 }};
+    let z = {{ p.2 }};
+    let xz = {{ fMul x z }};
+    goal_insert_and_specialize mul_f [x, z];
+    let zz = {{ fSqr z }};
+    goal_insert_and_specialize sqr_f [z];
+    let yzz = {{ fMul y zz }};
+    goal_insert_and_specialize mul_f [y, zz];
+    unfolding ["toJacZp", "toJacL", "toJacZ", "ptZ", "ptCanon", "mulF", "sqrF", "addF", "subF"];
+    w4_unint_z3 pt_unint;
+  }) {{ \p -> toJacZp p }};
+from_jac_zp <- step "fx_from_jac in Z p" (do {
+    p <- goal_intro "p";
+    let x = {{ p.0 }};
+    let y = {{ p.1 }};
+    let z = {{ p.2 }};
+    let xz = {{ fMul x z }};
+    goal_insert_and_specialize mul_f [x, z];
+    let zz = {{ fSqr z }};
+    goal_insert_and_specialize sqr_f [z];
+    let zzz = {{ fMul zz z }};
+    goal_insert_and_specialize mul_f [zz, z];
+    unfolding ["fromJacZp", "fromJacL", "fromJacZ", "ptZ", "ptCanon", "mulF", "sqrF", "addF", "subF"];
+    w4_unint_z3 pt_unint;
+  }) {{ \p -> fromJacZp p }};
+
+// The selections around infinity, in limbs.
+is_zero_ok <- step "fx_is_zero" (w4_unint_bitwuzla []) {{ \a -> isZeroOK a }};
+select_ok <- step "fx_select" (w4_unint_bitwuzla []) {{ \d s -> selectOK d s }};
+jadd_sel <- step "fx_jadd's selections" (do {
+    p <- goal_intro "p"; q <- goal_intro "q";
+    let pre = {{ jaddPre p q }};
+    let out = {{ jaddHrL p q pre.0 pre.1 pre.2 pre.3 pre.4 pre.5 }};
+    goal_insert_and_specialize is_zero_ok [{{ p.2 }}];
+    goal_insert_and_specialize is_zero_ok [{{ q.2 }}];
+    goal_insert_and_specialize select_ok [out, q];
+    goal_insert_and_specialize select_ok [{{ selectL out q (maskL (isZeroL p.2)) }}, p];
+    unfolding ["jaddSel", "jaddL", "isZeroOK", "selectOK"];
+    w4_unint_z3 ["jaddHrL", "jaddPre", "selectL", "isZeroL"];
+  }) {{ \p q -> jaddSel p q }};
+jmadd_sel <- step "fx_jmadd's selection" (do {
+    p <- goal_intro "p"; q <- goal_intro "q";
+    goal_insert_and_specialize is_zero_ok [{{ p.2 }}];
+    let z1z1 = {{ fSqr p.2 }};
+    let out = {{ jmaddHrL p (fSqr p.2) (fSub (fMul q.0 (fSqr p.2)) p.0) (fSub (fMul q.1 (fMul p.2 (fSqr p.2))) p.1) }};
+    goal_insert_and_specialize select_ok [out, q];
+    unfolding ["jmaddSel", "jmaddL", "isZeroOK", "selectOK"];
+    w4_unint_z3 ["jmaddHrL", "fSqr", "fMul", "fSub", "selectL", "isZeroL"];
+  }) {{ \p q -> jmaddSel p q }};
+jcomp_sel <- step "fx_jadd_complete's selection" (do {
+    p <- goal_intro "p"; q <- goal_intro "q";
+    let pre = {{ jaddPre p q }};
+    goal_insert_and_specialize is_zero_ok [{{ p.2 }}];
+    goal_insert_and_specialize is_zero_ok [{{ q.2 }}];
+    goal_insert_and_specialize is_zero_ok [{{ pre.4 }}];
+    goal_insert_and_specialize is_zero_ok [{{ pre.5 }}];
+    goal_insert_and_specialize select_ok [{{ jaddL p q }}, {{ jdblL p }}];
+    unfolding ["jaddCompleteSel", "jaddCompleteL", "isZeroOK", "selectOK"];
+    w4_unint_z3 ["jaddL", "jdblL", "jaddPre", "selectL", "isZeroL"];
+  }) {{ \p q -> jaddCompleteSel p q }};
+
+// A canonical element is 0 exactly when its limbs are.
+z_back <- step "R^-1 R" (do { unfolding ["zBack", "zr"]; w4_unint_z3 []; }) {{ \x -> zBack x }};
+zr_zero <- step "R^-1 0" (do { unfolding ["zrZero", "zr"]; w4_unint_z3 []; }) {{ zrZero }};
+ti_zero <- step "a limb of value 0" (unint_z3 []) {{ \x -> tiZero x }};
+fz_zero <- step "a value in Z p, 0" (do { unfolding ["fzZero", "fz"]; w4_unint_z3 ["val"]; }) {{ \f -> fzZero f }};
+zero_mv <- step "0's limbs, 0" (do {
+    f <- goal_intro "f";
+    goal_insert zr_zero;
+    goal_insert consts;
+    unfolding ["zeroMv", "mv", "fz", "val", "zrZero", "constTi"];
+    w4_unint_z3 ["ti", "zr"];
+  }) {{ \f -> zeroMv f }};
+mv_zero_fz <- step "0 in Montgomery form, 0" (do {
+    f <- goal_intro "f";
+    goal_insert_and_specialize z_back [{{ fz f }}];
+    unfolding ["mvZeroFz", "mv", "zBack"];
+    w4_unint_z3 ["fz", "zr"];
+  }) {{ \f -> mvZeroFz f }};
+fz_zero_limbs <- step "0 in Z p, 0's limbs" (do {
+    f <- goal_intro "f";
+    goal_insert_and_specialize fz_zero [f];
+    goal_insert_and_specialize vr4 [f];
+    for (eval_list {{ [0 .. 3] : [4][8] }}) (\i -> do {
+        goal_insert_and_specialize ti_zero [{{ f @ i }}];
+        goal_insert_and_specialize r64 [{{ f @ i }}];
+    });
+    unfolding ["fzZeroLimbs", "canon", "fzZero", "tiZero", "rangeB"];
+    unfolding ["val"];
+    w4_unint_z3 ["ti", "fz"];
+  }) {{ \f -> fzZeroLimbs f }};
+canon_zero <- step "a canonical 0" (do {
+    f <- goal_intro "f";
+    goal_insert_and_specialize zero_mv [f];
+    goal_insert_and_specialize mv_zero_fz [f];
+    goal_insert_and_specialize fz_zero_limbs [f];
+    unfolding ["canonZero", "zeroMv", "mvZeroFz", "fzZeroLimbs"];
+    w4_unint_z3 ["mv", "fz", "canon"];
+  }) {{ \f -> canonZero f }};
+
+// fx_jadd and fx_jmadd on the elements, with the selections.
+jadd_zp <- step "fx_jadd in Z p" (do {
+    p <- goal_intro "p"; q <- goal_intro "q";
+    goal_insert_and_specialize jadd_sel [p, q];
+    goal_insert_and_specialize jadd_hr_zp [p, q];
+    goal_insert_and_specialize canon_zero [{{ p.2 }}];
+    goal_insert_and_specialize canon_zero [{{ q.2 }}];
+    unfolding ["jaddZp", "jaddSel", "jaddHrZp", "canonZero", "ptCanon"];
+    w4_unint_z3 ["jaddL", "jaddPre", "jaddHrL", "jaddZ", "ptZ", "mv", "canon"];
+  }) {{ \p q -> jaddZp p q }};
+jmadd_zp <- step "fx_jmadd in Z p" (do {
+    p <- goal_intro "p"; q <- goal_intro "q";
+    goal_insert_and_specialize jmadd_sel [p, q];
+    goal_insert_and_specialize jmadd_hr_zp [p, q];
+    goal_insert_and_specialize canon_zero [{{ p.2 }}];
+    unfolding ["jmaddZp", "jmaddSel", "jmaddHrZp", "canonZero", "ptCanon"];
+    w4_unint_z3 ["jmaddL", "jmaddHrL", "fSqr", "fSub", "fMul", "jmaddZ", "ptZ", "mv", "canon"];
+  }) {{ \p q -> jmaddZp p q }};
+
+/* -- part 3: the group law ---------------------------------------------------------- */
+
+// The formulas' Z p forms against the law, division-free (P256Group.cry):
+// polynomial identities, which cvc5 proves directly (z3 does not finish
+// the addition's).
+let law_unfold = ["jdblLaw", "jaddLaw", "jmaddLaw", "toJacLaw", "fromJacLaw", "proj", "cube", "jdblZ", "jaddZ", "jaddPreZ", "jaddHrZ", "jmaddZ", "jmaddHrZ", "toJacZ", "fromJacZ", "dblNum", "addNum", "jac", "zmul", "zsq", "zadd", "zsub"];
+let law_tac = do { unfolding law_unfold; w4_unint_cvc5 []; };
+jdbl_law <- step "dbl-2001-b doubles" law_tac {{ \x y z -> jdblLaw x y z }};
+jadd_law <- step "add-2007-bl adds" law_tac {{ \x1 y1 z1 x2 y2 z2 -> jaddLaw x1 y1 z1 x2 y2 z2 }};
+jmadd_law <- step "madd-2007-bl adds" law_tac {{ \x1 y1 z1 x2 y2 -> jmaddLaw x1 y1 z1 x2 y2 }};
+to_jac_law <- step "to Jacobian" law_tac {{ \x y z -> toJacLaw x y z }};
+from_jac_law <- step "from Jacobian" law_tac {{ \x y z -> fromJacLaw x y z }};
+
+// And on limbs: the C's formulas compute the formulas at the point (the
+// laws above then say what that is), by equal arguments.
+let full_unint = ["jdblL", "jaddL", "jmaddL", "toJacL", "fromJacL", "jdblZ", "jaddZ", "jmaddZ", "toJacZ", "fromJacZ", "mv", "ptCanon", "jac", "proj", "cube"];
+let full_tac = do { unfolding ["jdblFull", "jaddFull", "jmaddFull", "toJacFull", "fromJacFull", "jdblZp", "jaddZp", "jmaddZp", "toJacZp", "fromJacZp", "toJacLaw", "fromJacLaw", "jacZ", "ptZ"];
+                    w4_unint_z3 full_unint; };
+jdbl_full <- step "fx_jdbl at a point" (do { p <- goal_intro "p";
+    goal_insert_and_specialize jdbl_zp [p]; full_tac; }) {{ \p x y z -> jdblFull p x y z }};
+jac_z <- step "a Jacobian point's z" (do { unfolding ["jacZ", "jac"]; w4_unint_z3 []; }) {{ \p z -> jacZ p z }};
+jadd_full <- step "fx_jadd at two points" (do { p <- goal_intro "p"; q <- goal_intro "q";
+    x1 <- goal_intro "x1"; y1 <- goal_intro "y1"; z1 <- goal_intro "z1"; x2 <- goal_intro "x2"; y2 <- goal_intro "y2"; z2 <- goal_intro "z2";
+    goal_insert_and_specialize jac_z [{{ (x1, y1) }}, z1];
+    goal_insert_and_specialize jac_z [{{ (x2, y2) }}, z2];
+    goal_insert_and_specialize jadd_zp [p, q]; full_tac; }) {{ \p q x1 y1 z1 x2 y2 z2 -> jaddFull p q x1 y1 z1 x2 y2 z2 }};
+jmadd_full <- step "fx_jmadd at two points" (do { p <- goal_intro "p"; q <- goal_intro "q";
+    x1 <- goal_intro "x1"; y1 <- goal_intro "y1"; z1 <- goal_intro "z1";
+    goal_insert_and_specialize jac_z [{{ (x1, y1) }}, z1];
+    goal_insert_and_specialize jmadd_zp [p, q]; full_tac; }) {{ \p q x1 y1 z1 x2 y2 -> jmaddFull p q x1 y1 z1 x2 y2 }};
+to_jac_full <- step "fx_to_jac at a point" (do { p <- goal_intro "p"; x <- goal_intro "x"; y <- goal_intro "y"; z <- goal_intro "z";
+    goal_insert_and_specialize to_jac_zp [p]; goal_insert_and_specialize to_jac_law [x, y, z]; full_tac; }) {{ \p x y z -> toJacFull p x y z }};
+from_jac_full <- step "fx_from_jac at a point" (do { p <- goal_intro "p"; x <- goal_intro "x"; y <- goal_intro "y"; z <- goal_intro "z";
+    goal_insert_and_specialize from_jac_zp [p]; goal_insert_and_specialize from_jac_law [x, y, z]; full_tac; }) {{ \p x y z -> fromJacFull p x y z }};
+
+print "Proved: the C of fx_jdbl, fx_jadd (fx_jadd_hr), fx_jadd_complete, fx_jmadd (fx_jmadd_hr), fx_to_jac and fx_from_jac computes P256Point.cry's limb forms, which on canonical limbs are the formulas in Z p, with the selections around infinity, and those are P-256's group law (P256Group.cry), given mulInt and ct_barrier_u32";

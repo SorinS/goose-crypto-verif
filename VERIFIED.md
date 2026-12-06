@@ -36,6 +36,7 @@ optimizer and goose's C generation.
 | ML-KEM (Cryptol level) | `mlkem_kem_fips` | FIPS 203's internal algorithms and input checks | cites the K-PKE and SHA-3 proofs (25 citations) | 2026-12-06, Linux x86-64, 15 min |
 | X25519 field arithmetic mod 2²⁵⁵−19 (`fe_add`, `fe_sub`, `fe_sub_lazy`, `fe_carry`, `fe_mul`, `fe_sq`, `fe_mul_a24`, `fe_cswap`, `fe_from_bytes`, `fe_to_bytes`), and `fe_sqn`, `fe_invert` as their addition chain | `x25519_field` | Z p (`X25519Proof.cry`); `fe_to_bytes` the canonical encoding; `fe_invert` the ref10 chain in Z p (`invChainZ`), not yet shown to be z^(p−2) | limb bounds per operation (`fe_mul`, `fe_sq`, `fe_mul_a24`, `fe_invert` below 2⁵⁴; `fe_sub` minuend below 2⁶³, subtrahend up to 2⁵⁵−304; outputs below 2⁵¹+2¹⁸); **admits** `mulInt`: a 64×64-bit product's integer value (Poly1305's) | 2026-12-06, macOS arm64, 3 min 40 s |
 | P-256 field arithmetic mod p in Montgomery form (`p256_mul`, `p256_sqr`, `p256_reduce`, `fx_add_mod`, `fx_sub_mod`, negation, to/from Montgomery form, bytes to and from limbs), and `fx_pow` as its windowed form | `p256_field` | Z p (`P256Proof.cry`): products and squares times R^-1, sums and differences mod p, the byte encodings; `fx_pow` (the inversion, the square root) its windows over the proved multiplication, not yet shown to be x^e | canonical inputs (below p); **admits** `mulInt`: a 64×64-bit product's integer value (Poly1305's) | 2026-12-06, macOS arm64, 1 min 45 s |
+| P-256 point formulas: `fx_jdbl`, `fx_jadd`, `fx_jadd_complete`, `fx_jmadd`, `fx_to_jac`, `fx_from_jac` (Jacobian, a = −3) | `p256_point` | P-256's group law in Z p (`P256Group.cry`, division-free; the affine law tested against cryptol-specs' P-256) | canonical limbs, points not at infinity for the law (the selections around infinity proved); **assumes** `ct_barrier_u32` returns its input; **admits** `mulInt` | 2026-12-06, macOS arm64, 4 min 26 s |
 
 "Linux x86-64": SAW 1.6 with its solvers, in an Ubuntu 24.04 container on
 the Linux test machine, four proofs at a time (so times there are under
@@ -67,7 +68,7 @@ the Linux box as they are written):
 |---|---|---|
 | X25519 | `x25519` | the field arithmetic and the inversion's chain are proved (above); next the chain as z^(p−2) (exponent laws), the ladder step, and `x25519` against RFC 7748 (cryptol-specs' `Common::EC::Curve25519`) |
 | Ed25519 | `ed25519` | shares X25519's field |
-| P-256 (ECDH, ECDSA) | `ec`, `p256_table` | the field is proved (above); next the point formulas (Jacobian, a = -3), the inversion as x^(p-2), the scalar multiplications and the table, then ECDH and ECDSA verification (arithmetic mod n is `mont`'s) |
+| P-256 (ECDH, ECDSA) | `ec`, `p256_table` | the field and the point formulas are proved (above); next the inversion as x^(p-2), the scalar multiplications (`fx_mul_jac`, `fx_mul_base_p256` and its table, `fx_mul2_jac_vartime`), then ECDH and ECDSA verification (arithmetic mod n is `mont`'s) |
 | P-384 | `ec`, `mont` | the generic Montgomery multiplication (`mont_mul64`) first |
 | RSA | `rsa`, `mont` | Montgomery multiplication and exponentiation |
 | Finite-field DH | `ffdh` | over the same modular arithmetic as RSA |

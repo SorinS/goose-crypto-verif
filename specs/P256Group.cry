@@ -1,0 +1,142 @@
+/*
+ * P-256's group law (FIPS 186-5, SEC 1 v2 §2.2.1): the curve y^2 = x^3 -
+ * 3x + b over Z p, the sum of two affine points with x1 != x2 and the
+ * double of one with y != 0, and the theorems that goose-crypto's
+ * Jacobian formulas (P256Point.cry's Z p forms) compute them.
+ *
+ * The affine law divides: x3 = l^2 - x1 - x2, y3 = l (x1 - x3) - y1, with
+ * l = (y2 - y1) / (x2 - x1) for a sum and (3 x^2 - 3) / (2 y) for a
+ * double. addNum and dblNum write it with the division taken out, as a
+ * numerator over d^2 and d^3 (x3 = nx / d^2, y3 = ny / d^3); addAff and
+ * dblAff divide, for evaluation and for the comparison with cryptol-specs'
+ * P-256 (P256GroupCheck.cry). A point (x, y) in Jacobian coordinates is
+ * (x z^2, y z^3, z) for any z != 0, and a formula is correct when its
+ * result (X3, Y3, Z3) stands for the law's: X3 / Z3^2 = x3, Y3 / Z3^3 = y3.
+ * The theorems state that without division, X3 d^2 = nx Z3^2 and Y3 d^3 =
+ * ny Z3^3 (with Z3 itself, which is nonzero exactly when z, z' and d
+ * are): polynomial identities in Z p, which the solvers prove directly.
+ */
+module P256Group where
+
+import P256Limbs (Fe)
+import P256Proof (P, mv)
+import P256Point
+
+// The curve's b (FIPS 186-5's P-256).
+bP : Z P
+bP = fromInteger 41058363725152142129326129780047268409114441015993725554835256314039467401291
+
+onCurve : (Z P, Z P) -> Bit
+onCurve (x, y) = y * y == x * x * x - 3 * x + bP
+
+/* -- the law ------------------------------------------------------------------------ */
+
+// The sum of (x1, y1) and (x2, y2), x1 != x2: (nx / d^2, ny / d^3).
+addNum : (Z P, Z P) -> (Z P, Z P) -> (Z P, Z P, Z P)
+addNum (x1, y1) (x2, y2) = (nx, ny, d)
+  where
+    d = x2 - x1
+    n = y2 - y1
+    nx = n * n - (x1 + x2) * d * d
+    ny = n * (x1 * d * d - nx) - y1 * d * d * d
+
+// The double of (x, y), y != 0, on a curve with a = -3.
+dblNum : (Z P, Z P) -> (Z P, Z P, Z P)
+dblNum (x, y) = (nx, ny, d)
+  where
+    d = y + y
+    t = 3 * x * x - 3
+    nx = t * t - (x + x) * d * d
+    ny = t * (x * d * d - nx) - y * d * d * d
+
+// The same, divided (recip: Cryptol evaluates it; SAW does not).
+addAff : (Z P, Z P) -> (Z P, Z P) -> (Z P, Z P)
+addAff p q = (nx * recip (d * d), ny * recip (d * d * d))
+  where (nx, ny, d) = addNum p q
+
+dblAff : (Z P, Z P) -> (Z P, Z P)
+dblAff p = (nx * recip (d * d), ny * recip (d * d * d))
+  where (nx, ny, d) = dblNum p
+
+// An affine point in Jacobian coordinates.
+jac : (Z P, Z P) -> Z P -> PtZ
+jac (x, y) z = (x * z * z, y * z * z * z, z)
+
+jacZ : (Z P, Z P) -> Z P -> Bit
+jacZ p z = (jac p z).2 == z
+
+// z^3, named so that proofs can keep it opaque.
+cube : Z P -> Z P
+cube z = z * z * z
+
+// An affine point in projective coordinates (EcPoint's).
+proj : (Z P, Z P) -> Z P -> PtZ
+proj (x, y) z = (x * z, y * z, z)
+
+/* -- the theorems ------------------------------------------------------------------- */
+
+// fx_jdbl (dbl-2001-b) doubles: its Z3 is 2 y z^4.
+jdblLaw : Z P -> Z P -> Z P -> Bit
+jdblLaw x y z = x3 * (d * d) == nx * (z3 * z3) /\ y3 * (d * d * d) == ny * (z3 * z3 * z3) /\ z3 == d * z * z * z * z
+  where
+    (x3, y3, z3) = jdblZ (jac (x, y) z)
+    (nx, ny, d) = dblNum (x, y)
+
+// fx_jadd's formula (add-2007-bl) adds: its Z3 is 2 (z1 z2)^3 (x2 - x1),
+// 0 when x1 = x2 (p = -q gives infinity; p = q is the exception the
+// engine's callers rule out).
+jaddLaw : Z P -> Z P -> Z P -> Z P -> Z P -> Z P -> Bit
+jaddLaw x1 y1 z1 x2 y2 z2 =
+    x3 * (d * d) == nx * (z3 * z3) /\ y3 * (d * d * d) == ny * (z3 * z3 * z3) /\ z3 == w * w * w * (d + d)
+  where
+    (x3, y3, z3) = jaddZ (jac (x1, y1) z1) (jac (x2, y2) z2)
+    (nx, ny, d) = addNum (x1, y1) (x2, y2)
+    w = z1 * z2
+
+// fx_jmadd's formula (madd-2007-bl) adds an affine point: Z3 is 2 z1^3
+// (x2 - x1).
+jmaddLaw : Z P -> Z P -> Z P -> Z P -> Z P -> Bit
+jmaddLaw x1 y1 z1 x2 y2 =
+    x3 * (d * d) == nx * (z3 * z3) /\ y3 * (d * d * d) == ny * (z3 * z3 * z3) /\ z3 == z1 * z1 * z1 * (d + d)
+  where
+    (x3, y3, z3) = jmaddZ (jac (x1, y1) z1) (x2, y2)
+    (nx, ny, d) = addNum (x1, y1) (x2, y2)
+
+// fx_to_jac takes projective coordinates to Jacobian; fx_from_jac takes
+// Jacobian back to projective, with z^3 for z.
+toJacLaw : Z P -> Z P -> Z P -> Bit
+toJacLaw x y z = toJacZ (proj (x, y) z) == jac (x, y) z
+
+fromJacLaw : Z P -> Z P -> Z P -> Bit
+fromJacLaw x y z = fromJacZ (jac (x, y) z) == proj (x, y) (cube z)
+
+/* -- goose-crypto's formulas on limbs ------------------------------------------------ */
+
+// With P256Point.cry's theorems: on canonical limbs standing for a point
+// (x, y) in Jacobian coordinates (in Montgomery form), fx_jdbl, fx_jadd,
+// fx_jmadd, fx_to_jac and fx_from_jac return canonical limbs standing for
+// the formula's value at that point, which the laws above relate to the
+// group law.
+jdblFull : Pt -> Z P -> Z P -> Z P -> Bit
+jdblFull p x y z = (ptCanon p /\ ptZ p == jac (x, y) z) ==> (ptCanon r /\ ptZ r == jdblZ (jac (x, y) z))
+  where r = jdblL p
+
+// fx_jadd for two points not at infinity (z1, z2 != 0).
+jaddFull : Pt -> Pt -> Z P -> Z P -> Z P -> Z P -> Z P -> Z P -> Bit
+jaddFull p q x1 y1 z1 x2 y2 z2 =
+    (ptCanon p /\ ptCanon q /\ ptZ p == jac (x1, y1) z1 /\ ptZ q == jac (x2, y2) z2 /\ z1 != 0 /\ z2 != 0) ==>
+    (ptCanon r /\ ptZ r == jaddZ (jac (x1, y1) z1) (jac (x2, y2) z2))
+  where r = jaddL p q
+
+// fx_jmadd for p not at infinity and q affine (its x and y in Montgomery form).
+jmaddFull : Pt -> Pt -> Z P -> Z P -> Z P -> Z P -> Z P -> Bit
+jmaddFull p q x1 y1 z1 x2 y2 =
+    (ptCanon p /\ ptCanon q /\ ptZ p == jac (x1, y1) z1 /\ mv q.0 == x2 /\ mv q.1 == y2 /\ z1 != 0) ==>
+    (ptCanon r /\ ptZ r == jmaddZ (jac (x1, y1) z1) (x2, y2))
+  where r = jmaddL p q
+
+toJacFull : Pt -> Z P -> Z P -> Z P -> Bit
+toJacFull p x y z = (ptCanon p /\ ptZ p == proj (x, y) z) ==> (ptCanon (toJacL p) /\ ptZ (toJacL p) == jac (x, y) z)
+
+fromJacFull : Pt -> Z P -> Z P -> Z P -> Bit
+fromJacFull p x y z = (ptCanon p /\ ptZ p == jac (x, y) z) ==> (ptCanon (fromJacL p) /\ ptZ (fromJacL p) == proj (x, y) (cube z))
