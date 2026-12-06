@@ -1,0 +1,28 @@
+// goose-crypto's public-exponent exponentiation (bignum/mont.goose's
+// mont_modexp_public64, under rsa_public_op_ct: RSA encryption and the
+// private operation's check) at RSA-2048's width, 32 64-bit limbs, with e =
+// 65537: the C computes specs/MontExp.cry's modExpPub64, which is x^e mod m
+// (specs/MontExpProof.cry's modExpPubI against powMod) for odd m > 1, x <
+// m and r2 = R^2 mod m. mont_mul64's theorems at 32 limbs are cited from
+// proofs/mont_rsa.saw. The pieces are in proofs/mont_exp_common.saw.
+//
+// Build: GOOSE_FLAGS="--no-inline-fns -O0" scripts/bitcode.sh mont
+
+include "mont_exp_common.saw";
+
+let e65537 = {{ [65537] : [1][32] }};
+(sq32, mu32) <- cite_mod 32;
+vr32 <- val_range 32;
+vo32 <- val_one 32;
+vp32 <- val_pos 32;
+tb32 <- table_i 32 mu32 vp32 vo32;
+ld32 <- load64_i 32;
+st32 <- store64_i 32;
+su32 <- setup_i 32 mu32 ld32 tb32 vo32;
+fi32 <- finish_i 32 mu32 vr32 vo32;
+pb32 <- pub_bit_i 32 mu32;
+mp32 <- mod_exp_pub_i 32 1 e65537 su32 fi32 ld32 st32 pb32;
+ov32 <- cite_mont 32 "bignum_mont_mul64_g6_19" "bignum_mont_sqr64_g6_28";
+cp32 <- modexp_pub64 32 1 e65537 "bignum_mont_modexp_public64_g6_114" (nth ov32 0);
+
+print "Proved: the C of mont_modexp_public64 at 32 limbs with e = 65537 computes MontExp.cry's modExpPub64, which is x^e mod m (MontExpProof.cry's modExpPubI against powMod), given mulInt (through mont_rsa.saw's cited theorems)";
