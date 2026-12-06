@@ -13,9 +13,9 @@ seed, encapsulation and decapsulation, in C, equal to FIPS 203's internal
 algorithms, given its matrix sampling and three runtime primitives SAW
 cannot execute), and SHA-256, HMAC-SHA-256, ChaCha20 encryption, Poly1305
 and ChaCha20-Poly1305 encryption at the lengths proved, X25519's field
-arithmetic mod 2^255 - 19, and P-256's field arithmetic (Poly1305 and the
-two fields given one admitted fact, the integer value of a 64 x 64
-product), and P-256's point formulas against its group law:
+arithmetic mod 2^255 - 19, and P-256's field arithmetic and point
+formulas, the latter against its group law (Poly1305 and the two fields
+given one admitted fact, the integer value of a 64 x 64 product):
 [Status](#status) lists what is proved and what is assumed.
 
 ## Layout
@@ -114,7 +114,7 @@ compiler lives beside this repository in `goose-verif.git` (goose's
 ```sh
 make                    # the targets and what they do
 make list               # the proofs: what each proves, how long it takes, whether it holds now
-make quick              # the quick proofs (about 15 min)
+make quick              # the quick proofs (about 25 min)
 make all                # every proof (about 7 h)
 make poly1305_fips      # one proof, by its name in proofs/
 make status             # which proofs hold for the current files
