@@ -1,0 +1,98 @@
+/*
+ * fe_invert's addition chain (X25519Proof.cry's invChainZ) is z^(p - 2),
+ * the inversion RFC 7748 and cryptol-specs' Curve25519 write as
+ * z ^^ `(p - 2): the statements proofs/x25519_inv.saw proves.
+ *
+ * SAW evaluates x ^^ e for a symbolic x by the left-to-right binary
+ * method (square, and multiply by x for each one bit), and its solvers
+ * multiply out the powers of x it builds, which takes time linear in the
+ * exponent: x ^^ (2^^22) is half a second, x ^^ (2^^100) does not finish.
+ * So the proof never evaluates a power of x at a large exponent:
+ *
+ *   1. ^^ at a symbolic 255-bit exponent is powLR, the same method
+ *      written out (bit by bit, so nothing is multiplied out);
+ *   2. the exponent p - 2 as an Integer and as 255 bits are the same
+ *      number (rewriting, with the closed facts about it proved);
+ *   3. powLR at p - 2 is the chain, by the algebra of runs of one bits:
+ *      runM`{n} x a, n steps of a -> a^2 x, is a^(2^n) x^(2^n - 1)
+ *      (runStep), proved outright where the powers are small (n <= 20)
+ *      and for longer runs from shorter ones, with the operations
+ *      uninterpreted; the chain's values are runs of ones, x^(2^k - 1).
+ */
+module X25519Inv where
+
+import X25519Proof (P, zmul, zsq, sqnZ, invTraceZ, invChainZ)
+
+/* -- the left-to-right method ---------------------------------------------------- */
+
+// x ^^ e as SAW evaluates it: from 1, for each bit of e from the top,
+// square, and multiply by x when the bit is 1.
+powLR : {n} (fin n) => Z P -> [n] -> Z P
+powLR x e = foldl (\acc b -> if b then zmul (zsq acc) x else zsq acc) 1 e
+
+// At a symbolic 255-bit exponent, ^^ is powLR.
+powBV : Z P -> [255] -> Bit
+powBV x e = x ^^ e == powLR x e
+
+// At p - 2 as an Integer (as cryptol-specs writes it), ^^ is powLR at
+// p - 2 as 255 bits.
+powInt : Z P -> Bit
+powInt x = x ^^ (`(P - 2) : Integer) == powLR x (`(P - 2) : [255])
+
+/* -- runs of one bits ------------------------------------------------------------------ */
+
+// n steps of a -> a^2 x: the left-to-right method over n one bits.
+runM : {n} (fin n) => Z P -> Z P -> Z P
+runM x a = foldl (\acc _ -> zmul (zsq acc) x) a (zero : [n]())
+
+// A run of n ones after a is a^(2^n) times x^(2^n - 1), and x^(2^n - 1)
+// is itself the run of m = n - 1 ones after x. (These statements take
+// each number they use as a type parameter of its own, here m beside n,
+// rather than n - 1: SAW keeps n - 1 as written, and then neither its
+// rewriting nor its solvers see runM`{n - 1} as runM`{19} when n = 20.)
+runStep : {n, m} (fin n, fin m) => Z P -> Z P -> Bit
+runStep x a = runM`{n} x a == zmul (sqnZ`{n} a) (runM`{m} x x)
+
+// n squarings of a product: the product of the squarings.
+sqnMul : {n} (fin n) => Z P -> Z P -> Bit
+sqnMul u v = sqnZ`{n} (zmul u v) == zmul (sqnZ`{n} u) (sqnZ`{n} v)
+
+// Runs and squarings split, n = a + b (by unfolding, the operations
+// uninterpreted).
+runSplit : {a, b, n} (fin a, fin b, fin n) => Z P -> Z P -> Bit
+runSplit x u = runM`{n} x u == runM`{b} x (runM`{a} x u)
+
+sqnSplit : {a, b, n} (fin a, fin b, fin n) => Z P -> Bit
+sqnSplit u = sqnZ`{n} u == sqnZ`{b} (sqnZ`{a} u)
+
+zmulAssoc : Z P -> Z P -> Z P -> Bit
+zmulAssoc u v w = zmul (zmul u v) w == zmul u (zmul v w)
+
+/* -- p - 2 ------------------------------------------------------------------------------- */
+
+// p - 2 = 2^255 - 21 is 250 ones, then 0 1 0 1 1: powLR's first one bit
+// takes 1 to 1^2 x, the next 249 are a run, and the last five bits are
+// tailZ.
+tailZ : Z P -> Z P -> Z P
+tailZ a x = zmul (zsq (zmul (zsq (zsq (zmul (zsq (zsq a)) x))) x)) x
+
+powLRSplit : Z P -> Bit
+powLRSplit x = powLR x (`(P - 2) : [255]) == tailZ (runM`{249} x (zmul (zsq 1) x)) x
+
+oneSq : Z P -> Bit
+oneSq x = zmul (zsq 1) x == x
+
+// The tail is the chain's last product: a^32 x^11, with x^11 the chain's
+// third value.
+tailChain : Z P -> Z P -> Bit
+tailChain a x = tailZ a x == zmul (sqnZ`{5} a) (invTraceZ x @ 2)
+
+// The chain's values from z^(2^5 - 1) on are runs of ones: value i is
+// x^(2^k - 1), the run of m = k - 1 ones after x.
+chainRun : {m} (fin m) => [8] -> Z P -> Bit
+chainRun i x = invTraceZ x @ i == runM`{m} x x
+
+// The theorem: z^(p - 2), as cryptol-specs writes it, is the chain (so
+// that it rewrites the one into the other).
+invPow : Z P -> Bit
+invPow z = z ^^ (`(P - 2) : Integer) == invChainZ z
