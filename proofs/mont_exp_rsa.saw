@@ -68,8 +68,20 @@ let exp_c n l mul_name sqr_name exp_name = do {
 m16_32 <- exp_math 16 32;
 m32_8 <- exp_math 32 8;
 m32_64 <- exp_math 32 64;
+// RSA-2048's public operation: mont_modexp_public64 at 32 limbs, e = 65537.
+let e65537 = {{ [65537] : [1][32] }};
+(sqp, mup) <- cite_mod 32;
+pb32 <- pub_bit_i 32 mup;
+mp32 <- do {
+    vr <- val_range 32; vo <- val_one 32; vp <- val_pos 32;
+    tb <- table_i 32 mup vp vo; ld <- load64_i 32; st <- store64_i 32;
+    su <- setup_i 32 mup ld tb vo; fi <- finish_i 32 mup vr vo;
+    mod_exp_pub_i 32 1 e65537 su fi ld st pb32;
+};
+ovp <- cite_mont 32 "bignum_mont_mul64_g6_19" "bignum_mont_sqr64_g6_28";
+cp32 <- modexp_pub64 32 1 e65537 "bignum_mont_modexp_public64_g6_114" (nth ovp 0);
 c16_32 <- exp_c 16 32 "bignum_mont_mul64_g6_16" "bignum_mont_sqr64_g6_55" "bignum_mont_modexp64_g6_50";
 c32_8 <- exp_c 32 8 "bignum_mont_mul64_g6_19" "bignum_mont_sqr64_g6_28" "bignum_mont_modexp64_g6_68";
 c32_64 <- exp_c 32 64 "bignum_mont_mul64_g6_19" "bignum_mont_sqr64_g6_28" "bignum_mont_modexp64_g6_68";
 
-print "Proved: the C of mont_modexp64 at 16 limbs with a 32-limb exponent, and at 32 limbs with 8- and 64-limb exponents, computes MontExp.cry's modExp64, which is x^e mod m (MontExpProof.cry's modExpI against powMod), given mulInt (through mont_rsa.saw's cited theorems) and ct_barrier_u32";
+print "Proved: the C of mont_modexp_public64 at 32 limbs with e = 65537, and of mont_modexp64 at 16 limbs with a 32-limb exponent and at 32 limbs with 8- and 64-limb exponents, computes MontExp.cry's modExp64, which is x^e mod m (MontExpProof.cry's modExpI against powMod), given mulInt (through mont_rsa.saw's cited theorems) and ct_barrier_u32";

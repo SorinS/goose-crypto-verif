@@ -1,5 +1,6 @@
 // goose-crypto's modular exponentiation (bignum/mont.goose's mont_modexp64)
-// for a 512-bit modulus (8 64-bit limbs) and exponents of 32 and 512 bits:
+// for a 512-bit modulus (8 64-bit limbs) and exponents of 32 and 512 bits,
+// and mont_modexp_public64 with e = 65537:
 // the C computes specs/MontExp.cry's modExp64, and modExp64 x e m r2 is
 // x^e mod m (specs/MontExpProof.cry's powMod) for odd m > 1, x < m and r2
 // = R^2 mod m (modExpI). mont_mul64's and mont_sqr64's theorems at 8 limbs
@@ -45,4 +46,11 @@ pw16 <- pow_windows 16;
 ws16 <- windows_small 16;
 me8_16 <- mod_exp_i 8 16 su8 fi8 ld8 st8 r128 lw16 ew16 pw16 ws16;
 
-print "Proved: the C of mont_modexp64 at 8 limbs, exponents of 1 and 16 limbs, computes MontExp.cry's modExp64, which is x^e mod m (MontExpProof.cry's modExpI against powMod), given mulInt (through mont_rsa.saw's cited theorems) and ct_barrier_u32";
+
+// mont_modexp_public64 with e = 65537.
+let e65537 = {{ [65537] : [1][32] }};
+cp8 <- modexp_pub64 8 1 e65537 "bignum_mont_modexp_public64_g6_105" (nth ovs8 0);
+pb8 <- pub_bit_i 8 mu8;
+mp8 <- mod_exp_pub_i 8 1 e65537 su8 fi8 ld8 st8 pb8;
+
+print "Proved: the C of mont_modexp64 at 8 limbs, exponents of 1 and 16 limbs, and of mont_modexp_public64 at 8 limbs with e = 65537, computes MontExp.cry's modExp64 and modExpPub64, which are x^e mod m (MontExpProof.cry's modExpI, modExpPubI against powMod), given mulInt (through mont_rsa.saw's cited theorems) and ct_barrier_u32";

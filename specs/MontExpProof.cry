@@ -210,3 +210,21 @@ finishI : {N} (fin N, N >= 1, 64 >= width N) => [N][64] -> [N][64] -> [64] -> In
 finishI acc m m0i ri s = (m0i * (m @ 0) == 0 - 1 /\ modI (2 ^^ (64 * `N) * ri) (valN m) == modI 1 (valN m) /\ 1 < valN m
                           /\ inv acc s (valN m) (2 ^^ (64 * `N)))
     ==> valN (montMul64 acc ([1] # zero) m m0i) == s
+
+/* -- the public exponent (mont_modexp_public64) ------------------------------------------ */
+
+// A bit keeps the invariant: before the top set bit the C does nothing
+// and the specification squares a value that is 1 mod m; after it, both
+// square and, for a 1 bit, multiply by x (xm representing x).
+pubInv : {N} (fin N) => ([N][64], Bit) -> Integer -> Integer -> Integer -> Bit
+pubInv (acc, started) s m r = inv acc s m r /\ (started \/ modI s m == modI 1 m)
+
+pubBitI : {N} (fin N, N >= 1) => [N][64] -> [N][64] -> [64] -> Integer -> Integer -> ([N][64], Bit) -> Integer -> Bit -> Bit
+pubBitI xm m m0i x ri st s b =
+    (m0i * (m @ 0) == 0 - 1 /\ modI (2 ^^ (64 * `N) * ri) (valN m) == modI 1 (valN m)
+     /\ valN xm < valN m /\ rep (valN xm) x (valN m) (2 ^^ (64 * `N)) /\ pubInv st s (valN m) (2 ^^ (64 * `N)))
+    ==> pubInv (pubStep xm m m0i st b) (bitStep x (valN m) s b) (valN m) (2 ^^ (64 * `N))
+
+// mont_modexp_public64 computes x^e mod m.
+modExpPubI : {N, L} (fin N, N >= 1, 64 >= width N, fin L, L >= 1) => [2 * N][32] -> [L][32] -> [2 * N][32] -> [2 * N][32] -> Bit
+modExpPubI x e m r2 = modExpPre`{N} x m r2 ==> val32 (modExpPub64`{N, L} x e m r2) == powMod (val32 x) e (val32 m)

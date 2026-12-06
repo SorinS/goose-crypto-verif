@@ -419,3 +419,91 @@ let mod_exp_i n l setup finish ld st run lw ew pw ws = step (str_concat (str_con
                  "tabOK", "inv", "expWindow", "m0i64", "mulq", "expRi", "windowVals"];
   }) {{ \(x : [2 * n][32]) (e : [l][32]) m r2 -> modExpI`{n, l} x e m r2 }};
 
+
+/* -- the public exponent ------------------------------------------------------------------ */
+
+// mont_modexp_public64(r, x, e, m, r2, z) for N limbs and a fixed public
+// exponent e (L limbs, a Cryptol term), z zero; over mont_mul64 alone.
+let modexp_pub64_spec n l e = do {
+    let n2 = eval_int {{ 2 * `n : [64] }};
+    rp <- llvm_alloc_aligned 1 (llvm_array n2 i32);
+    (x, xp) <- slice_in n2 "x";
+    ep <- llvm_alloc_readonly_aligned 1 (llvm_array l i32);
+    llvm_points_to ep (llvm_term e);
+    (mm, mp) <- slice_in n2 "m";
+    (r2, r2p) <- slice_in n2 "r2";
+    zp <- llvm_alloc_aligned 1 (limbs_t n);
+    llvm_points_to zp (llvm_struct_value [llvm_term {{ zero : [n][64] }}]);
+    let len k = llvm_term {{ `k : [64] }};
+    llvm_execute_func [rp, len n2, xp, len n2, ep, len l, mp, len n2, r2p, len n2, zp];
+    llvm_points_to rp (llvm_term {{ modExpPub64`{n, l} x e mm r2 }});
+};
+let modexp_pub64 n l e name mul = cstep (str_concat "mont_modexp_public64, limbs: " (show n))
+    (llvm_verify m name [mul] true (modexp_pub64_spec n l e) (w4_unint_z3 ["montMul64"]));
+
+xpw1 <- step "x^1" (do { unfolding ["xpw", "yb"]; w4_unint_z3 []; }) {{ \x -> xpw x 1 == x }};
+yb_t <- step "a 1 bit's factor" (do { unfolding ["yb"]; w4_unint_z3 []; }) {{ \x -> yb x True == x }};
+yb_f <- step "a 0 bit's factor" (do { unfolding ["yb"]; w4_unint_z3 []; }) {{ \x -> yb x False == 1 }};
+
+// A bit of the public exponent.
+let pub_bit_i n mum = step (str_concat "a bit of a public exponent, limbs: " (show n)) (do {
+    xm <- goal_intro "xm"; mm <- goal_intro "m"; m0i <- goal_intro "m0i"; x <- goal_intro "x"; ri <- goal_intro "ri";
+    st <- goal_intro "st"; s <- goal_intro "s"; b <- goal_intro "b";
+    let M = {{ valN mm }};
+    let R = {{ 2 ^^ (64 * `n) : Integer }};
+    let acc = {{ st.0 }};
+    let sq = {{ montMul64 st.0 st.0 mm m0i }};
+    let pr = {{ montMul64 (montMul64 st.0 st.0 mm m0i) xm mm m0i }};
+    let va t = {{ valN t }};
+    let ss = {{ s * s }};
+    let y = {{ yb x b }};
+    let s1 = {{ bitStep x (valN mm) s b }};
+    goal_insert_and_specialize mum [acc, acc, mm, m0i];
+    goal_insert_and_specialize mum [sq, xm, mm, m0i];
+    goal_insert_and_specialize step_a [va sq, va acc, va acc, s, s, M, R, ri];
+    goal_insert_and_specialize step_a [va pr, va sq, va xm, ss, x, M, R, ri];
+    goal_insert_and_specialize mod_idem [ss, M];
+    goal_insert_and_specialize mod_cong [{{ modI (s * s) (valN mm) }}, ss, y, M];
+    goal_insert_and_specialize mod_idem [{{ modI (s * s) (valN mm) * yb x b }}, M];
+    goal_insert_and_specialize div_mod [{{ modI (s * s) (valN mm) * yb x b }}, M];
+    goal_insert_and_specialize mod_cong [s1, {{ s * s * yb x b }}, R, M];
+    // before the top set bit: s is 1 mod m, so is s^2
+    goal_insert_and_specialize mod_cong [s, {{ 1 : Integer }}, s, M];
+    goal_insert_and_specialize mod_cong [s1, s, R, M];
+    goal_insert_and_specialize yb_t [x];
+    goal_insert_and_specialize yb_f [x];
+    unfolding ["pubBitI", "pubStep", "pubInv", "inv", "bitStep", "montMulMod", "montPre", "stepA", "rep", "modCong", "modIdem", "divMod"];
+    beta_reduce_goal;
+    w4_unint_z3 ["valN", "modI", "montMul64", "yb"];
+  }) {{ \(xm : [n][64]) mm m0i x ri st s b -> pubBitI xm mm m0i x ri st s b }};
+
+// mont_modexp_public64 at n limbs for the exponent e (L limbs, a Cryptol
+// term): the bits chained, between the setup and the end of the general
+// exponentiation (setupI's table entries 0 and 1 are the C's R and x R).
+let mod_exp_pub_i n l e setup finish ld st pbit = step (str_concat "mont_modexp_public64 is x^e mod m, limbs: " (show n)) (do {
+    x <- goal_intro "x"; m32 <- goal_intro "m"; r2 <- goal_intro "r2";
+    let mm = {{ load64`{n} m32 }};
+    let m0i = {{ m0i64 (m32 @ 0) (m32 @ 1) }};
+    let X = {{ valN (load64`{n} x) }};
+    let M = {{ valN (load64`{n} m32) }};
+    let ri = {{ expRi`{n} m32 }};
+    let xm = {{ montMul64 (load64`{n} x) (load64`{n} r2) (load64`{n} m32) (m0i64 (m32 @ 0) (m32 @ 1)) }};
+    let bits = {{ join (reverse e) }};
+    let sts = {{ scanl (pubStep (montMul64 (load64`{n} x) (load64`{n} r2) (load64`{n} m32) (m0i64 (m32 @ 0) (m32 @ 1))) (load64`{n} m32) (m0i64 (m32 @ 0) (m32 @ 1)))
+                       (montMul64 (load64`{n} r2) ([1] # zero) (load64`{n} m32) (m0i64 (m32 @ 0) (m32 @ 1)), False) (join (reverse e)) }};
+    let ss = {{ scanl (bitStep (valN (load64`{n} x)) (valN (load64`{n} m32))) (modI 1 (valN (load64`{n} m32))) (join (reverse e)) }};
+    for [m32, x] (\v -> goal_insert_and_specialize ld [v]);
+    goal_insert_and_specialize setup [x, m32, r2];
+    goal_insert_and_specialize xpw0 [X];
+    goal_insert_and_specialize xpw1 [X];
+    goal_insert_and_specialize mod_idem [{{ 1 : Integer }}, M];
+    for (eval_list {{ [0 .. 32 * l - 1] : [32 * l][64] }}) (\i ->
+        goal_insert_and_specialize pbit [xm, mm, m0i, X, ri, {{ sts @ i }}, {{ ss @ i }}, {{ join (reverse e) @ i }}]);
+    let k = eval_int {{ 32 * `l : [64] }};
+    goal_insert_and_specialize finish [{{ (sts ! 0).0 }}, mm, m0i, ri, {{ ss ! 0 }}];
+    goal_insert_and_specialize st [{{ montMul64 (sts ! 0).0 ([1] # zero) (load64`{n} m32) (m0i64 (m32 @ 0) (m32 @ 1)) }}];
+    unfolding ["modExpPubI", "modExpPub64", "setupI", "modExpPre", "ctx", "tabOK", "expTable", "pubBitI", "pubInv", "finishI",
+               "load64I", "store64I", "powMod"];
+    beta_reduce_goal;
+    w4_unint_z3 ["valN", "val32", "ti", "modI", "montMul64", "inv", "xpw", "m0i64", "mulq", "expRi", "pubStep", "bitStep", "rep"];
+  }) {{ \(x : [2 * n][32]) m r2 -> modExpPubI`{n, l} x e m r2 }};
