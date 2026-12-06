@@ -11,8 +11,9 @@ moved from gslib to goose-crypto (gslib v0.9.5 → goose-crypto v0.9.6). So
 far it proves ML-KEM (ML-KEM-512, -768 and -1024: key generation from a
 seed, encapsulation and decapsulation, in C, equal to FIPS 203's internal
 algorithms, given its matrix sampling and three runtime primitives SAW
-cannot execute), and SHA-256, HMAC-SHA-256, ChaCha20 encryption, Poly1305
-and ChaCha20-Poly1305 encryption at the lengths proved, and X25519's field
+cannot execute), and SHA-256, SHA-512, SHA-384, SHA-512/224, SHA-512/256,
+SHA-1 and their HMACs, ChaCha20 encryption, Poly1305 and ChaCha20-Poly1305
+encryption at the lengths proved, and X25519's field
 arithmetic mod 2^255 - 19 (Poly1305 and X25519's field given one admitted
 fact, the integer value of a 64 x 64 product):
 [Status](#status) lists what is proved and what is assumed.
@@ -32,6 +33,13 @@ fact, the integer value of a 64 x 64 product):
     the padding over the compression, and HMAC on it, and the statements
     about cryptol-specs'. `SHA256Copy.cry`: cryptol-specs' SHA-2 for
     SHA-256 copied (its compression is private there).
+  - `SHA512Compress.cry`, `SHA512Impl.cry`, `SHA512Hash.cry`,
+    `SHA512Copy.cry`: the same for the SHA-512 family (SHA-512, SHA-384,
+    SHA-512/224, SHA-512/256: one compression, four initial values), the
+    copy of cryptol-specs' SHA-2 with 64-bit words taking the initial
+    value and digest size as arguments.
+  - `SHA1Compress.cry`, `SHA1Impl.cry`, `SHA1Hash.cry`, `SHA1Copy.cry`:
+    the same for SHA-1.
   - `KeccakF.cry`: FIPS 202's Keccak-f[1600] and sponge (cryptol-specs'
     step mappings and Keccak, copied for b = 1600), and goose-crypto's
     round on 25 lanes and sponge on lanes.
@@ -96,7 +104,7 @@ compiler lives beside this repository in `goose-verif.git` (goose's
 ```sh
 make                    # the targets and what they do
 make list               # the proofs: what each proves, how long it takes, whether it holds now
-make quick              # the quick proofs (about 15 min)
+make quick              # the quick proofs (about 22 min)
 make all                # every proof (about 7 h)
 make poly1305_fips      # one proof, by its name in proofs/
 make status             # which proofs hold for the current files
@@ -137,6 +145,13 @@ an override:
 | SHA-256 | `sha256_round`, `_8`, `_16`, `_sched`, `sha256_blocks1` (1 and 2 blocks), the harness's `blocks1` | `SHA256Impl.cry`, itself proved equal to FIPS 180-4's compression (`SHA256Compress.cry`) round by round | 7 s |
 | SHA-256, HMAC-SHA-256 (C) | `sha256` (`sha256_init`, `_update`, `_pad`, `_final`) at 0 to 191 bytes in one update (both padding cases) and in two updates (the buffered path), `hmac_sha256` with 20- to 64-byte keys and a 100-byte key (hashed first), over the dispatcher `sha256_blocks` and `sha256_blocks1` | `SHA256Hash.cry`'s `hashI` and `hmacI`: the padding and the compression over the blocks, on a CPU with neither SHA-256 instructions nor AVX2 (`proofs/sha256_hash.saw`) | 21 s |
 | SHA-256, HMAC-SHA-256 (Cryptol level) | `hashI` at those 17 lengths, `hmacI` at those 5 key and message lengths | cryptol-specs' SHA256 `hashBytes` and HMAC_SHA256 `hmac`: goose-crypto's compression is FIPS 180-4's (`SHA256Compress.cry`), which is a block of a copy of cryptol-specs' SHA-2 (`SHA256Copy.cry`, its compression private there), which is cryptol-specs' by evaluation (`proofs/sha256_hash_fips.saw`) | 35 s |
+| SHA-512 | `sha512_round`, `_8`, `_16`, `_sched`, `sha512_blocks1` (1 and 2 blocks), the harness's `blocks1` | `SHA512Impl.cry`, itself proved equal to FIPS 180-4's SHA-512 compression (`SHA512Compress.cry`) round by round; SHA-384, SHA-512/224 and SHA-512/256 compress with it (`proofs/sha512.saw`) | 30 s |
+| SHA-512, SHA-384, SHA-512/224, SHA-512/256, HMAC-SHA-512, HMAC-SHA-384 (C) | `sha512` at 0 to 383 bytes (20 lengths, both padding cases, Ed25519's 32, 64, 96 and 128 among them), `sha384` (8 lengths), `sha512_256` and SHA-512/224 through `sha512_224_init` and `sha512_final` (6 lengths each), four updates in a row as Ed25519's `ed_hram` makes them (an empty one first; 8 shapes), `hmac_sha512` and `hmac_sha384` with keys of 20 to 128 bytes and a 200-byte key (hashed first); over the dispatcher `sha512_blocks` (1 to 3 blocks a call) and `sha512_blocks1` | `SHA512Hash.cry`'s `hash512I`, `hash384I`, `hash512_224I`, `hash512_256I`, `hmac512I`, `hmac384I`: the padding (128-bit length) and the compression over the blocks from each one's initial value, the digest cut to its length, on a CPU with neither SHA-512 instructions nor AVX2 (`proofs/sha512_hash.saw`) | 2 min |
+| SHA-512 family, HMAC-SHA-512/384 (Cryptol level) | those forms at the C proofs' lengths and the HMACs' inner and outer messages (SHA-512 at 24 lengths, SHA-384 at 14, the /t ones at 6), the HMACs at the C's 5 key and message lengths each | cryptol-specs' SHA512, SHA384, SHA512_224, SHA512_256 `hashBytes` and HMAC_SHA512, HMAC_SHA384 `hmac`, as for SHA-256, through `SHA512Copy.cry` (`proofs/sha512_hash_fips.saw`) | 4 min |
+| SHA-512 at every length up to 511 bytes (Cryptol level) | `hash512I` at each of 0 to 511 bytes: the theorem an Ed25519 proof can cite for a message of up to 447 bytes | cryptol-specs' SHA512 `hashBytes` (`proofs/sha512_hash_lengths.saw`) | running on Linux x86-64 |
+| SHA-1 | `sha1_ch`, `sha1_par`, `sha1_maj`, `sha1_sched`, `sha1_blocks` (1 and 2 blocks; it is the dispatcher too, with all 80 rounds written out) | `SHA1Impl.cry`, itself proved equal to FIPS 180-4's SHA-1 compression (`SHA1Compress.cry`) round by round, on a CPU with neither SHA-1 instructions nor AVX2 (`proofs/sha1.saw`) | 4 s |
+| SHA-1, HMAC-SHA-1 (C) | `sha1` (`sha1_init`, `_update`, `_final`) at 0 to 191 bytes (12 lengths) and in two updates (5 shapes), `hmac(160, ...)` with 16- to 64-byte keys and a 100-byte key | `SHA1Hash.cry`'s `sha1I` and `hmac1I` (`proofs/sha1_hash.saw`) | 11 s |
+| SHA-1, HMAC-SHA-1 (Cryptol level) | `sha1I` at 19 lengths, `hmac1I` at those 5 key and message lengths | cryptol-specs' SHA1 `hashBytes` and HMAC_SHA1 `hmac`, through `SHA1Copy.cry` (cryptol-specs' SHA-1 copied, its compression private there; FIPS 180-4's compression and the copy's `sha1Block` evaluate to the same terms) (`proofs/sha1_hash_fips.saw`) | 30 s |
 | Keccak-f[1600] | `keccak_round`, `keccak_xor_f` with nothing absorbed (which is `keccak_f`), `keccak_f2` | `KeccakF.cry`'s lane form, proved equal to FIPS 202's Keccak-f round by round (`proofs/keccak.saw`) | 1 min |
 | SHA-3, SHAKE256 (Cryptol level) | goose-crypto's sponge on lanes (absorb a block with `keccak_xor_f`, pad, squeeze) at ML-KEM's lengths: SHA3-512 of 33 and 64 bytes, SHA3-256 of 800, 1184 and 1568, SHAKE256 to 32 bytes of 800, 1120 and 1600 | cryptol-specs' `hashBytes` and `xofBytes`, through a copy of its sponge (`proofs/sha3.saw`) | 10 min |
 | SHA-3, SHAKE256 (C) | `sha3` (SHA3-512 of 33 and 64 bytes, SHA3-256 of 800, 1184 and 1568) and `shake` (SHAKE256 to 32 bytes of 800, 1120 and 1600), with `sha3_init`, `sha3_update`, `keccak_pad`, `shake_read`, `sha3_final` executed and `keccak_f`, `keccak_xor_f` as overrides | `KeccakF.cry`'s lane sponges, which the row above takes to cryptol-specs, for any data-stack index they are passed (`proofs/mlkem_hash.saw`) | 14 min |
@@ -202,6 +217,18 @@ What is checked rather than proved:
   test) to return a boolean, either one proved. The hardware paths are
   tested, not proved. It holds at the lengths proved (17 one- and two-update
   lengths up to 191 bytes, 5 HMAC key and message lengths), not at any.
+- The SHA-512 family's and SHA-1's hashers likewise: `cpu::hardware_sha512`,
+  `cpu::sha512_blocks_avx2`, `cpu::hardware_sha1` and
+  `cpu::sha1_blocks_avx2` (the C shim's `gslc_sha512_blocks`,
+  `gslc_sha512_avx2`, `gslc_sha1_blocks`, `gslc_sha1_avx2` under them) are
+  ASSUMED to decline, and `sha_rot_counts` (the FMA test SHA-512 shares
+  with SHA-256) to return a boolean, either one proved. On arm64 CPUs with
+  the SHA-512 extension (Apple's M-series among them) and x86-64 CPUs with
+  AVX2, the shipped code runs those kernels instead: tested, not proved.
+  Every call of `sha512_blocks` in the proofs has at most three blocks
+  (no update of 512 bytes or more), so the x86-64 path through
+  `sha512_blocks4` (four blocks at a time) is not reached; it is not
+  proved.
 - ML-KEM's encodings and compression: the C is proved against the
   bit-vector forms, and each form against its FIPS 203 function, a
   coefficient at a time for Compress and Decompress (on [0, q) and every
@@ -267,19 +294,20 @@ coefficients separately), so its spec is the unreduced values, and
 ### What the proofs do not cover
 
 The table above is everything proved: ML-KEM's internal algorithms, and
-pieces of ChaCha20 and SHA-256, and X25519's field arithmetic. In particular:
+pieces of ChaCha20, SHA-256, the SHA-512 family and SHA-1, and X25519's field arithmetic. In particular:
 
 - **The C shim.** The proofs are about goose-crypto's Goose code. On
   hardware that has them, goose-crypto runs C kernels instead: SHA-NI and
-  ARMv8 SHA for SHA-256, AVX2 and NEON for ChaCha20, AES-NI and ARMv8 AES,
+  ARMv8 SHA for SHA-256, SHA-512 and SHA-1 (and their AVX2 kernels), AVX2
+  and NEON for ChaCha20, AES-NI and ARMv8 AES,
   PCLMULQDQ and PMULL for GHASH. Those are checked by test vectors,
   Wycheproof and goose-crypto's tests that compare each kernel with the
   Goose path (`hw_paths`), not proved. So are the SIMD paths in Goose
-  (`sha256_blocks4`).
+  (`sha256_blocks4`, `sha512_blocks4`).
 - **The rest of each proved algorithm.** ChaCha20: lengths other than those
   proved; Poly1305 and ChaCha20-Poly1305: lengths other than those proved.
-  SHA-256 and
-  HMAC: lengths other than those proved. ML-KEM: SampleNTT (the
+  SHA-256, the SHA-512 family, SHA-1 and their
+  HMACs: lengths other than those proved. ML-KEM: SampleNTT (the
   matrix), and the entropy-drawing wrappers `mlkem_keygen`, `mlkem_encaps`
   and `mlkem_decaps` (from the seed): each calls the proved functions on
   fresh bytes, and exporting them would make goose specialize the K-PKE
@@ -287,8 +315,9 @@ pieces of ChaCha20 and SHA-256, and X25519's field arithmetic. In particular:
   to be redone for three lines each.
 - **SHA-3 and SHAKE at any length but ML-KEM's:** the C of absorbing,
   padding and squeezing is proved at ML-KEM's lengths only.
-- **Every other algorithm:** SHA-1, SHA-384/512,
-  BLAKE2, HMAC, CMAC, Poly1305; AES, GCM, Camellia, AES Key Wrap and the
+- **Every other algorithm:** SHA-224,
+  BLAKE2, HMAC over other hashes, `hmac_sha512_3` and its fixed-size
+  callers (`hmac_sha384_48`, `hmac_sha512_64`, HKDF's `_into` paths), CMAC, Poly1305; AES, GCM, Camellia, AES Key Wrap and the
   legacy ciphers; HKDF, PBKDF2, scrypt, Argon2, bcrypt; X25519 (its field
   arithmetic is proved, and the inversion as its addition chain, not as
   z^(p - 2); not the ladder or the function),
