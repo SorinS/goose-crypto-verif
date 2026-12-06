@@ -109,3 +109,57 @@ condSub64 r hi m = [ sel below x d | x <- r | d <- ds ]
 // A limb of the result: keep = 0 - below, x when it is all ones, d when 0.
 sel : [64] -> [64] -> [64] -> [64]
 sel below x d = d ^ ((0 - below) && (x ^ d))
+
+/* -- mont_sqr64 -------------------------------------------------------------------- */
+
+// The row of cross products a_i a_j, j > i, added at limbs i + j, its
+// carry written to limb i + n (still zero there).
+crossRow : {n} (fin n, n >= 1, 64 >= width n) => [n][64] -> [2 * n][64] -> [64] -> [2 * n][64]
+crossRow a t i = update t' (i + `n) c
+  where
+    (t', c) = foldl step (t, 0) [0 .. n - 1]
+    step (tt, cc) j = if j > i then (update tt (i + j) s, k) else (tt, cc)
+      where (s, k) = macStep (tt @ (i + j)) (a @ i) (a @ j) cc
+
+// The cross products, rows 0 .. n - 2, into a zero square.
+sqrCross : {n} (fin n, n >= 1, 64 >= width n) => [n][64] -> [2 * n][64]
+sqrCross a = foldl (crossRow a) zero (take`{n - 1} [0 ...])
+
+// Doubled: each limb shifted up a bit, the top bit of the one below in.
+sqrDouble : {m} (fin m) => [m][64] -> [m][64]
+sqrDouble t = [ (x << 1) || top | x <- t | top <- tops ]
+  where tops = [0] # [ x >> 63 | x <- t ]
+
+// The squares a_i^2 added at limbs 2i, 2i + 1, the carry chained.
+sqrDiagStep : {n} (fin n, n >= 1, 64 >= width n) => [n][64] -> ([2 * n][64], [64]) -> [64] -> ([2 * n][64], [64])
+sqrDiagStep a (t, c) i = (update (update t (2 * i) s1) (2 * i + 1) s2, c2)
+  where
+    (ph, pl) = mulWide (a @ i) (a @ i)
+    (s1, c1) = addCarry3 (t @ (2 * i)) pl c
+    (s2, c2) = addCarry3 (t @ (2 * i + 1)) ph c1
+
+sqrDiag : {n} (fin n, n >= 1, 64 >= width n) => [n][64] -> [2 * n][64] -> [2 * n][64]
+sqrDiag a t = (foldl (sqrDiagStep a) (t, 0) (take`{n} [0 ...])).0
+
+// The square of a, 2n limbs.
+sqrWide : {n} (fin n, n >= 1, 64 >= width n) => [n][64] -> [2 * n][64]
+sqrWide a = sqrDiag a (sqrDouble (sqrCross a))
+
+// A reduction row: mi m added at limb i (which it clears), the carry into
+// limb i + n with the pending hi; hi the carry out of it.
+sqrRedRow : {n} (fin n, n >= 1, 64 >= width n) => [n][64] -> [64] -> ([2 * n][64], [64]) -> [64] -> ([2 * n][64], [64])
+sqrRedRow m m0i (t, hi) i = (update t' (i + `n) s, c3)
+  where
+    mi = (t @ i) * m0i
+    (t', cr) = foldl step (t, 0) [0 .. n - 1]
+    step (tt, cc) j = (update tt (i + j) s', k)
+      where (s', k) = macStep (tt @ (i + j)) mi (m @ j) cc
+    (s, c3) = addCarry3 (t' @ (i + `n)) cr hi
+
+sqrRed : {n} (fin n, n >= 1, 64 >= width n) => [n][64] -> [64] -> [2 * n][64] -> ([2 * n][64], [64])
+sqrRed m m0i t = foldl (sqrRedRow m m0i) (t, 0) (take`{n} [0 ...])
+
+// mont_sqr64(r, a, m, m0i, w) with w zero.
+montSqr64 : {n} (fin n, n >= 1, 64 >= width n) => [n][64] -> [n][64] -> [64] -> [n][64]
+montSqr64 a m m0i = condSub64 (drop`{n} t) hi m
+  where (t, hi) = sqrRed m m0i (sqrWide a)

@@ -34,6 +34,15 @@ type W = 2 ^^ 64
 valN : {n} (fin n) => [n][64] -> Integer
 valN xs = foldr (\x acc -> ti x + `W * acc) 0 xs
 
+// A product, named so that proofs chaining many of them can keep it
+// opaque (linear arithmetic over the products as atoms).
+pr : Integer -> Integer -> Integer
+pr x y = x * y
+
+// A product with a number split at a limb.
+prSplit : Integer -> Integer -> Integer -> Bit
+prSplit x a b = pr x (a + `W * b) == pr x a + `W * pr x b
+
 // A state of the loop: the limbs and the word above them.
 stateVal : {n} (fin n) => ([n][64], [64]) -> Integer
 stateVal (t, hi) = valN t + 2 ^^ (64 * `n) * ti hi
@@ -58,6 +67,11 @@ addCarryBV : [64] -> [64] -> [64] -> Bit
 addCarryBV a b c = (k # s) == zext a + zext b + zext (cbit c) /\ k <= 1
   where (s, k) = addCarry3 a b c
 
+// The same with a carry in already 0 or 1, as in a chain.
+subBorrowJ : [64] -> [64] -> [64] -> Bit
+subBorrowJ a b c = ti c <= 1 ==> (ti d - `W * ti k == ti a - ti b - ti c /\ ti k <= 1)
+  where (d, k) = subBorrow3 a b c
+
 subBorrowBV : [64] -> [64] -> [64] -> Bit
 subBorrowBV a b c = (zext d + zext b + zext (cbit c) : [128]) == k # a /\ k <= 1
   where (d, k) = subBorrow3 a b c
@@ -67,7 +81,7 @@ macBV t a b c = (k # s) == zext t + mul128 a b + zext c
   where (s, k) = macStep t a b c
 
 macI : [64] -> [64] -> [64] -> [64] -> Bit
-macI t a b c = ti s + `W * ti k == ti t + ti a * ti b + ti c
+macI t a b c = ti s + `W * ti k == ti t + pr (ti a) (ti b) + ti c
   where (s, k) = macStep t a b c
 
 // The first step of the reduction row (MontLimbs.cry's red0).
@@ -76,7 +90,7 @@ red0BV t0 mi m0 = (k # s) == zext t0 + mul128 mi m0
   where (s, k) = red0 t0 mi m0
 
 red0I : [64] -> [64] -> [64] -> Bit
-red0I t0 mi m0 = ti s + `W * ti k == ti t0 + ti mi * ti m0
+red0I t0 mi m0 = ti s + `W * ti k == ti t0 + pr (ti mi) (ti m0)
   where (s, k) = red0 t0 mi m0
 
 // m0i = -1/m_0 mod 2^64 makes the low limb zero.
@@ -90,21 +104,16 @@ lowMul x y = (mulWide x y).1 == x * y
 /* -- rows ------------------------------------------------------------------------- */
 
 mulRowI : {n} (fin n) => [n][64] -> [64] -> [n][64] -> Bit
-mulRowI a bi t = valN ts + 2 ^^ (64 * `n) * ti c == valN t + valN a * ti bi
+mulRowI a bi t = valN ts + 2 ^^ (64 * `n) * ti c == valN t + pr (valN a) (ti bi)
   where (ts, c) = mulRow a bi t
 
 redRowI : {k} (fin k) => [64] -> [k][64] -> [k][64] -> [64] -> Bit
-redRowI mi m t c0 = valN ts + 2 ^^ (64 * `k) * ti c == valN t + valN m * ti mi + ti c0
+redRowI mi m t c0 = valN ts + 2 ^^ (64 * `k) * ti c == valN t + pr (ti mi) (valN m) + ti c0
   where (ts, c) = redRow mi m t c0
 
 // The factor of a pass's reduction.
 rowMi : {n} (fin n, n >= 1) => [n][64] -> [64] -> ([n][64], [64]) -> [64] -> [64]
 rowMi a m0i (t, hi) bi = ((mulRow a bi t).0 @ 0) * m0i
-
-// A product, named so that proofs chaining many of them can keep it
-// opaque (linear arithmetic over the products as atoms).
-pr : Integer -> Integer -> Integer
-pr x y = x * y
 
 // A pass: W times the new state is the old one plus a b_i plus mi m.
 montRowI : {n} (fin n, n >= 1) => [n][64] -> [n][64] -> [64] -> ([n][64], [64]) -> [64] -> Bit

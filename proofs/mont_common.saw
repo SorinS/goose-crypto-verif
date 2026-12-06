@@ -79,6 +79,19 @@ let mont_mul_spec n = do {
     llvm_points_to rp (limbs_val {{ montMul64 a b mm m0i }});
 };
 
+// mont_sqr64(r, a, m, m0i, w) for w zero: w, 2n limbs, by value (clang
+// passes a pointer to the caller's copy).
+let mont_sqr_spec n = do {
+    rp <- llvm_alloc_aligned 1 (limbs_t n);
+    (a, ap) <- limbs_in n "a";
+    (mm, mp) <- limbs_in n "m";
+    m0i <- llvm_fresh_var "m0i" i64;
+    wp <- llvm_alloc_aligned 1 (limbs_t (eval_int {{ 2 * `n : [64] }}));
+    llvm_points_to wp (llvm_struct_value [llvm_term {{ zero : [2 * n][64] }}]);
+    llvm_execute_func [rp, ap, mp, llvm_term m0i, wp];
+    llvm_points_to rp (limbs_val {{ montSqr64 a mm m0i }});
+};
+
 mw <- cstep "cpu::mul_wide" (llvm_verify m "cpu_mul_wide_g3" [] true mul_wide_spec (w4_unint_z3 []));
 ac <- cstep "cpu::add_carry" (llvm_verify m "cpu_add_carry_g3" [] true (carry_spec {{ addCarry3 }}) (w4_unint_z3 []));
 sb <- cstep "cpu::sub_borrow" (llvm_verify m "cpu_sub_borrow_g3" [] true (carry_spec {{ subBorrow3 }}) (w4_unint_z3 []));
@@ -90,6 +103,10 @@ let width n mm_name cs_name = do {
     mm <- cstep (str_concat "mont_mul64, limbs: " (show n)) (llvm_verify m mm_name [mw, ac, cs] true (mont_mul_spec n) c_tac);
     return (cs, mm);
 };
+
+// mont_sqr64 at n limbs, with cond_sub64's proof at n.
+let width_sqr n name cs = cstep (str_concat "mont_sqr64, limbs: " (show n))
+    (llvm_verify m name [mw, ac, cs] true (mont_sqr_spec n) c_tac);
 
 /* -- part 2: what the forms compute ------------------------------------------------- */
 
@@ -202,6 +219,14 @@ sb_int <- step "sub_borrow's value" (do {
     beta_reduce_goal;
     w4_unint_z3 ["ti", "subBorrow3", "cbit"];
   }) {{ \a b c -> subBorrowI a b c }};
+sb_chain <- step "sub_borrow's value in a chain" (do {
+    a <- goal_intro "a"; b <- goal_intro "b"; c <- goal_intro "c";
+    goal_insert_and_specialize sb_int [a, b, c];
+    goal_insert_and_specialize cbit_le [c];
+    unfolding ["subBorrowJ", "subBorrowI"];
+    beta_reduce_goal;
+    w4_unint_z3 ["ti", "subBorrow3", "cbitI"];
+  }) {{ \a b c -> subBorrowJ a b c }};
 // t + a b + c (and t0 + mi m0) in integers: the step's identity at 128
 // bits, the product's value (mulInt) and bound, nothing overflowing.
 let prod_val a b = do {
@@ -222,7 +247,7 @@ mac_int <- step "a row's step's value" (do {
     goal_insert_and_specialize r64 [t];
     goal_insert_and_specialize r64 [c];
     prod_val a b;
-    unfolding ["macI", "macBV", "catB", "addG", "zextB", "rangeB", "mulInt", "mulMax"];
+    unfolding ["macI", "macBV", "catB", "addG", "zextB", "rangeB", "mulInt", "mulMax", "pr"];
     beta_reduce_goal;
     w4_unint_z3 ["ti", "macStep", "mul128"];
   }) {{ \t a b c -> macI t a b c }};
@@ -238,7 +263,7 @@ red0_int <- step "the reduction's first step's value" (do {
     goal_insert_and_specialize z64 [t];
     goal_insert_and_specialize r64 [t];
     prod_val mi m0;
-    unfolding ["red0I", "red0BV", "catB", "addG", "zextB", "rangeB", "mulInt", "mulMax"];
+    unfolding ["red0I", "red0BV", "catB", "addG", "zextB", "rangeB", "mulInt", "mulMax", "pr"];
     beta_reduce_goal;
     w4_unint_z3 ["ti", "red0", "mul128"];
   }) {{ \t mi m0 -> red0I t mi m0 }};
@@ -247,33 +272,33 @@ red0_int <- step "the reduction's first step's value" (do {
 
 // Each step's identity, at the carry the step before passed it.
 let idx n = eval_list {{ [0 .. n - 1] : [n][64] }};
-let mul_row n = step (str_concat "a row t + a b_i, limbs: " (show n)) (do {
+let mul_row n dr = step (str_concat "a row t + a b_i, limbs: " (show n)) (do {
     a <- goal_intro "a"; bi <- goal_intro "bi"; t <- goal_intro "t";
     for (idx n) (\j -> goal_insert_and_specialize mac_int [{{ t @ j }}, {{ a @ j }}, bi, {{ mulCarries a bi t @ j }}]);
+    goal_insert_and_specialize dr [{{ map ti a }}, {{ ti bi }}];
     goal_insert ti0;
-    unfolding ["mulRowI", "mulRow", "macI", "valN"];
+    unfolding ["mulRowI", "mulRow", "macI", "valN", "distribR", "sumW"];
     beta_reduce_goal;
-    w4_unint_z3 ["ti", "macStep"];
+    w4_unint_z3 ["ti", "macStep", "pr"];
   }) {{ \(a : [n][64]) bi t -> mulRowI a bi t }};
-let red_row k = step (str_concat "a reduction row, limbs: " (show k)) (do {
+let red_row k dl = step (str_concat "a reduction row, limbs: " (show k)) (do {
     mi <- goal_intro "mi"; mm <- goal_intro "m"; t <- goal_intro "t"; c0 <- goal_intro "c0";
     for (idx k) (\j -> goal_insert_and_specialize mac_int [{{ t @ j }}, mi, {{ mm @ j }}, {{ redCarries mi mm t c0 @ j }}]);
-    unfolding ["redRowI", "redRow", "macI", "valN"];
+    goal_insert_and_specialize dl [{{ ti mi }}, {{ map ti mm }}];
+    unfolding ["redRowI", "redRow", "macI", "valN", "distribL", "sumW"];
     beta_reduce_goal;
-    w4_unint_z3 ["ti", "macStep"];
+    w4_unint_z3 ["ti", "macStep", "pr"];
   }) {{ \mi (mm : [k][64]) t c0 -> redRowI mi mm t c0 }};
 let sub_row n = step (str_concat "a subtraction row, limbs: " (show n)) (do {
     r <- goal_intro "r"; mm <- goal_intro "m";
-    for (idx n) (\j -> do {
-        goal_insert_and_specialize sb_int [{{ r @ j }}, {{ mm @ j }}, {{ subBorrows r mm @ j }}];
-        goal_insert_and_specialize cbit_le [{{ subBorrows r mm @ (j + 1) }}];
-    });
-    goal_insert_and_specialize cbit_ti [{{ 0 : [64] }}];
+    for (idx n) (\j -> goal_insert_and_specialize sb_chain [{{ r @ j }}, {{ mm @ j }}, {{ subBorrows r mm @ j }}]);
     goal_insert ti0;
-    unfolding ["subRowI", "subRow", "subBorrowI", "valN", "cbitTi"];
+    unfolding ["subRowI", "subRow", "subBorrowJ", "valN"];
     beta_reduce_goal;
-    w4_unint_z3 ["ti", "subBorrow3", "cbit"];
+    w4_unint_z3 ["ti", "subBorrow3"];
   }) {{ \(r : [n][64]) mm -> subRowI r mm }};
+
+pr_split <- step "a product with a number split at a limb" (do { unfolding ["prSplit", "pr"]; w4_unint_z3 []; }) {{ \x a b -> prSplit x a b }};
 
 /* -- a pass, the loop ----------------------------------------------------------------- */
 
@@ -302,9 +327,10 @@ let mont_row n mr rr = step (str_concat "a pass, limbs: " (show n)) (do {
     goal_insert_and_specialize r64 [top];
     goal_insert_and_specialize r64 [c3];
     goal_insert ti0;
-    unfolding ["montRowI", "montRow", "stateVal", "rowMi", "valN", "pr", "mulRowI", "redRowI", "addCarryI", "red0I", "red0Zero", "addG", "rangeB", "cbitI"];
+    goal_insert_and_specialize pr_split [{{ ti (((mulRow a bi st.0).0 @ 0) * m0i) }}, {{ ti (mm @ 0) }}, {{ valN (drop`{1} mm) }}];
+    unfolding ["montRowI", "montRow", "stateVal", "rowMi", "valN", "prSplit", "mulRowI", "redRowI", "addCarryI", "red0I", "red0Zero", "addG", "rangeB", "cbitI"];
     beta_reduce_goal;
-    w4_unint_z3 ["ti", "mulRow", "redRow", "red0", "addCarry3"];
+    w4_unint_z3 ["ti", "mulRow", "redRow", "red0", "addCarry3", "pr"];
   }) {{ \(a : [n][64]) mm m0i st bi -> montRowI a mm m0i st bi }};
 // The loop: its n passes chained, each at the state before it, the
 // products kept opaque (pr); then the sums of products as products of
@@ -414,14 +440,15 @@ let mont_mul_mod n w vp vr = step (str_concat "mont_mul64 mod m, limbs: " (show 
 
 // Everything above at n limbs: the theorems montMulW and montMulMod.
 let mont_proofs n = do {
-    mr <- mul_row n;
-    rr <- red_row (eval_int {{ `n - 1 : [64] }});
+    dl <- step (str_concat "a product with a sum, terms: " (show n)) (do { unfolding ["distribL", "sumW", "pr"]; w4_unint_z3 []; }) {{ \a (xs : [n]Integer) -> distribL a xs }};
+    dr <- step (str_concat "a sum with a product, terms: " (show n)) (do { unfolding ["distribR", "sumW", "pr"]; w4_unint_z3 []; }) {{ \(xs : [n]Integer) a -> distribR xs a }};
+    dl1 <- step (str_concat "a product with a sum, terms: " (show (eval_int {{ `n - 1 : [64] }}))) (do { unfolding ["distribL", "sumW", "pr"]; w4_unint_z3 []; }) {{ \a (xs : [n - 1]Integer) -> distribL a xs }};
+    mr <- mul_row n dr;
+    rr <- red_row (eval_int {{ `n - 1 : [64] }}) dl1;
     sr <- sub_row n;
     pass <- mont_row n mr rr;
     vx <- step (str_concat "valN written out, limbs: " (show n)) (do { unfolding ["valExp", "valN", "valE"]; w4_unint_z3 ["ti"]; }) {{ \(x : [n][64]) -> valExp x }};
     loop_e <- mont_loop_e n pass vx;
-    dl <- step (str_concat "a product with a sum, terms: " (show n)) (do { unfolding ["distribL", "sumW", "pr"]; w4_unint_z3 []; }) {{ \a (xs : [n]Integer) -> distribL a xs }};
-    dr <- step (str_concat "a sum with a product, terms: " (show n)) (do { unfolding ["distribR", "sumW", "pr"]; w4_unint_z3 []; }) {{ \(xs : [n]Integer) a -> distribR xs a }};
     loop <- mont_loop n loop_e dl dr vx;
     vr <- val_range n;
     csi <- cond_sub n sr vr;
