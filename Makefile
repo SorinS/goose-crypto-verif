@@ -25,8 +25,8 @@ export PATH := $(abspath $(SAW_HOME))/bin:$(PATH)
 endif
 SAW ?= saw
 
-QUICK := chacha20 sha256 sha256_hash sha256_hash_fips sha512 sha512_hash sha512_hash_fips sha1 sha1_hash sha1_hash_fips poly1305_fips keccak mlkem mlkem_cbd mlkem_rej x25519_field p256_field p256_point p256_pow
-SLOW := sha512_hash_lengths chacha20_aead sha3 mlkem_hash mlkem_ntt mlkem_basemul mlkem_kpke mlkem_kpke_fips mlkem_kem mlkem_kem_fips
+QUICK := chacha20 sha256 sha256_hash sha256_hash_fips sha512 sha512_hash sha512_hash_fips sha1 sha1_hash sha1_hash_fips poly1305_fips keccak mlkem mlkem_cbd mlkem_rej x25519_field p256_field p256_point p256_pow p256_scalar
+SLOW := sha512_hash_lengths chacha20_aead sha3 mlkem_hash mlkem_ntt mlkem_basemul mlkem_kpke mlkem_kpke_fips mlkem_kem mlkem_kem_fips p256_mul
 PROOFS := $(QUICK) $(SLOW)
 
 # The harnesses whose proofs need every function kept a function: built at
@@ -112,7 +112,9 @@ list:
 	row x25519_field     $(call group,x25519_field)     "4 min"    "X25519's field arithmetic mod 2^255 - 19 and inversion chain (C) against Z p, given mulInt"; \
 	row p256_field       $(call group,p256_field)       "2 min"    "P-256's field arithmetic (Montgomery, mod p), conversions and exponentiation (C) against Z p, given mulInt"; \
 	row p256_point       $(call group,p256_point)       "5 min"    "P-256's Jacobian point formulas (C) against the group law in Z p, given mulInt and ct_barrier_u32"; \
-	row p256_pow         $(call group,p256_pow)         "3 min"    "P-256's fx_pow (C) is x^(p - 2) and x^((p + 1) / 4) in Z p, given mulInt"
+	row p256_pow         $(call group,p256_pow)         "3 min"    "P-256's fx_pow (C) is x^(p - 2) and x^((p + 1) / 4) in Z p, given mulInt"; \
+	row p256_scalar      $(call group,p256_scalar)      "10 s"     "P-256's scalar loops (Cryptol): the accumulators' multiples, Booth's recoding, no p = q but where handled"; \
+	row p256_mul         $(call group,p256_mul)         "?"        "P-256's constant-time scalar multiplications (C) against their limb forms; the recodings exact"
 
 status:
 	@for p in $(PROOFS); do \
