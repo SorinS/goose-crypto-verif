@@ -2,8 +2,8 @@
 #
 #   make                  this list of targets
 #   make list             the proofs: what each proves, how long it takes, whether it holds
-#   make quick            the quick proofs (about 27 min)
-#   make all              every proof (about 7 h 30 min; ML-KEM's K-PKE alone is 3 h 30 min)
+#   make quick            the quick proofs (about 32 min)
+#   make all              every proof (about 7 h 45 min; ML-KEM's K-PKE alone is 3 h 30 min)
 #   make poly1305_fips    one proof, by its name in proofs/ (make list names them)
 #   make status           which proofs hold, failed or were not run
 #   make bitcode          the bitcode, from harness/ (built as needed by the proofs)

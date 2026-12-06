@@ -82,6 +82,14 @@ fact, the integer value of a 64 x 64 product):
     (square-and-multiply), for e = p - 2 and (p + 1) / 4, and the lemmas
     that take its windowed form there a window at a time;
     `P256PowCheck.cry` tests the bitwise power against Cryptol's `^^`.
+  - `P256Mul.cry`: P-256's scalar multiplications as goose-crypto computes
+    them (`fx_mul_jac`, `fx_mul_base_p256`, `fx_mul2_jac_vartime` and their
+    recodings and additions), each loop written out over its callees, and
+    the scalars' facts: each loop's accumulator's multiple window by
+    window, Booth's recodings exact, and where p = q can and cannot occur.
+    `P256Table.cry`: goose-crypto's P256_G_TABLE written out from the
+    source by `scripts/p256_table.py`; `P256TableCheck.cry` checks each
+    of its 1376 entries against cryptol-specs' P-256.
   - `MLKEMPoly.cry`: FIPS 203's encodings and compression, and bit-vector
     forms of them, each proved equal to its FIPS function.
   - `MLKEMNTT.cry`: FIPS 203's NTT, NTT^-1 and MultiplyNTTs, and the i16,
@@ -126,8 +134,8 @@ compiler lives beside this repository in `goose-verif.git` (goose's
 ```sh
 make                    # the targets and what they do
 make list               # the proofs: what each proves, how long it takes, whether it holds now
-make quick              # the quick proofs (about 27 min)
-make all                # every proof (about 7 h 30 min)
+make quick              # the quick proofs (about 32 min)
+make all                # every proof (about 7 h 45 min)
 make poly1305_fips      # one proof, by its name in proofs/
 make status             # which proofs hold for the current files
 ```
@@ -190,6 +198,8 @@ an override:
 | P-256 field arithmetic | `p256_mul`, `p256_sqr` (with `p256_reduce`, `p256_step`, `p256_out`, `cond_sub64`, `cpu::mul_wide`, `cpu::add_carry`, `cpu::sub_borrow`), `fx_add_mod` and `fx_sub_mod` at u64[4] (the engine's `fxa`, `fxs`; negation is `fx_sub_mod` from 0), `fx_mont` and `fx_sqr` at u64[4] with P-256's flag set, `limbs_from_be`, `be_from_limbs` (32 bytes, 8 limbs), `load64`, `store64`, and `fx_pow` at e = p − 2 (`finv`) and (p + 1)/4 (point decompression's square root) | `P256Limbs.cry`'s limb forms, each proved to be its operation in Z p (`P256Proof.cry`), p = 2^256 − 2^224 + 2^192 + 2^96 − 1: for canonical inputs (below p), canonical outputs, and `p256_mul` a b R^-1 (p256_reduce: t R^-1 for t < p R), `p256_sqr` a^2 R^-1, so that on the elements limbs stand for in Montgomery form (mv f = f R^-1) they are the product and square; `fx_add_mod` and `fx_sub_mod` the sum and difference mod p (in either form), negation; from_mont and to_mont (`p256_mul` by 1 and by R^2 mod p) out of and into Montgomery form; the byte conversions the 32 bytes' big-endian value and back. `fx_pow` computes its windowed form over `p256_mul` and `p256_sqr`, whose value is x^e (`p256_pow`, below). A 64 x 64 product's integer value ADMITTED (Poly1305's `mulInt`) (`proofs/p256_field.saw`) | 1 min 45 s |
 | P-256 point formulas | `fx_jdbl`, `fx_jadd` (with `fx_jadd_hr`), `fx_jadd_complete`, `fx_jmadd` (with `fx_jmadd_hr`), `fx_to_jac`, `fx_from_jac` at u64[4], over `fxm`, `fxq`, `fxa`, `fxs` (proved here over the field's proofs, `fxa` also with both operands the same), with `fx_is_zero`, `fx_select` and `ct_mask` executed | `P256Point.cry`'s limb forms; on canonical limbs, the formulas in Z p on the elements the limbs stand for (`jdblZ`, `jaddZ`, `jmaddZ`, `toJacZ`, `fromJacZ`), `fx_jadd` and `fx_jmadd` returning the other point when one is at infinity; in limbs, `fx_jadd_complete` is `fx_jdbl` when H = r1 = 0 with neither point at infinity and `fx_jadd` otherwise; and those formulas against P-256's group law (`P256Group.cry`, a = −3), division-free: for points (x z², y z³, z), the result's X3·d² = nx·Z3² and Y3·d³ = ny·Z3³, where the law's x3 = nx/d², y3 = ny/d³ (d = 2y for a doubling, x2 − x1 for a sum), and Z3 = d z⁴ for a doubling, 2(z1 z2)³(x2 − x1) for a sum (0 when x1 = x2), 2 z1³(x2 − x1) for a mixed sum. The affine law is tested equal to cryptol-specs' P-256 on random multiples of G. ASSUMES `ct_barrier_u32` returns its input; `mulInt` as above (`proofs/p256_point.saw`, which includes `p256_field.saw`) | 4 min 26 s |
 | P-256 exponentiation | `fx_pow` at u64[4] with P-256's flag set, at e = p − 2 (`finv`'s inversion) and e = (p + 1)/4 (point decompression's square root), through the C proof of `p256_field.saw` (included) | `P256Pow.cry`: on canonical x, with r2 = R^2 mod p (the curve's `r2p`), canonical limbs whose value is x^e in Z p, x^e stated by e's bits as square-and-multiply (`powBits`: from 1, each bit squares and a 1 bit multiplies by x). The windowed chain is taken there a window at a time: a window on limbs is four squarings and a product in Z p (the field theorems), and for each of the 16 window values d, a^16 x^d equals the window's four bits of square-and-multiply on a (a polynomial identity in two variables, cvc5); the table's entries are x^0 .. x^15 and the accumulator before each of the 64 windows the bit chain's, by induction over the concrete exponent. No exponent laws over symbolic exponents and no new admits; `powBits` against Cryptol's `^^` is tested (`P256PowCheck.cry`), as are Fermat's x^(p−2) x = 1 and the square root, which need p prime. `mulInt` as above (`proofs/p256_pow.saw`) | 4 min 31 s |
+| P-256 scalar multiplications (C) | `fx_mul_jac` (k p, constant time, signed 5-bit windows), `fx_mul_base_p256` (k G from P256_G_TABLE, constant time, signed 6-bit windows), with `ec_booth`, `ec_booth6`, `ct_cond_sub` (8 limbs, hi = 0), `fx_jinf`, `fx_select`, `fx_sel`, `fx_is_zero`, `ct_eq_u32`, `ct_is_zero_u32`, `ct_mask` proved here and the point formulas from `p256_point.saw` (included) as overrides; and `fx_mul2_jac_vartime`'s additions `fx_jadd_vartime`, `fx_jmadd_vartime`, with `fx_neg` and `comb_digit` (columns 0 .. 63, below 16) | `P256Mul.cry`'s limb forms (`mulJacL`, `mulBaseL`, `jaddVL`, `jmaddVL`, ...): each loop written out over its callees by name; `fx_mul_base_p256` for any contents of the table (the program's are `P256Table.cry`'s, written out from the source and checked entry by entry, (j + 1) 2^(6 i) G for entry 32 i + j, against cryptol-specs' P-256 by `P256TableCheck.cry`, 47 s in Cryptol). Booth's recodings are exact: the 52 signed 5-bit digits and the 43 signed 6-bit digits sum to the scalar, each digit in its range (bitwuzla). Not proved: that the limb forms are s P in the group (below). ASSUMES `ct_barrier_u32` returns its input; `mulInt` as above (`proofs/p256_mul.saw`) | TIME_MUL |
+| P-256 scalar loops (scalars) | the multiples `fx_mul_jac`'s and `fx_mul_base_p256`'s accumulators are meant to stand for, window by window (that they do, each window adding as the group law, is not proved) | `P256Mul.cry`: before `fx_mul_jac`'s window w the multiple is A = s >> 5(w + 1) plus the bit below (each window A_w = 32 A_(w+1) + digit_w, and A_0 = s); its additions at windows 51 .. 1 would meet p = ±q only for 32 A = ±digit mod n, which (0 ≤ 32 A ≤ 2^251, \|digit\| ≤ 16) leaves 32 A = digit = 0, both at infinity, which `fx_jadd`'s selections handle; window 0 is `fx_jadd_complete`'s. `fx_mul_base_p256`'s multiple before window w is B = (s mod 2^6w) − 2^6w·bit(6w − 1), and B = ±digit·64^w mod n only for B = digit = 0, for the reduced s (`ct_cond_sub` by n leaves s mod n, below n). In 270-bit words, bitwuzla, any s (`proofs/p256_scalar.saw`) | 10 s |
 
 Each proof also shows that the function cannot reach the runtime's
 failures (bounds, asserts) on the inputs it covers.
@@ -247,11 +257,26 @@ What is checked rather than proved:
   infinity, which is right for p = -q and wrong for p = q: goose-crypto's
   comments argue its scalar multiplications never add p to itself
   through `fx_jadd` and `fx_jmadd` (`fx_mul_jac`'s last addition is
-  `fx_jadd_complete`), which is not proved here. `ct_barrier_u32`, an
-  empty inline asm under the constant-time masks of the selections, is
-  ASSUMED to return its input. The scalar multiplications, the table of
-  multiples of G, the variable-time additions of verification, ECDH and
-  ECDSA are not proved yet.
+  `fx_jadd_complete`). `p256_scalar.saw` proves that argument for the
+  scalars: in `fx_mul_jac` (any 256-bit s) and `fx_mul_base_p256` (after
+  its reduction by n) an addition's two multiples of the point are equal
+  or opposite mod n only when both are 0, at infinity, which the
+  selections handle. That this rules out p = ±q for the points needs the
+  point's order to be n, a fact about the curve not proved here; the
+  variable-time additions of `fx_mul2_jac_vartime` handle p = ±q by
+  branching (proved in limbs). `ct_barrier_u32`, an empty inline asm
+  under the constant-time masks of the selections, is ASSUMED to return
+  its input.
+- The scalar multiplications are proved down to their limb forms
+  (`P256Mul.cry`), with the scalars' facts above, not as s P in the
+  group: composing the formulas' division-free laws window by window
+  needs facts no proof here establishes and that would be ADMITTED, by
+  name: p prime (Z p a field, to cancel the laws' d and to have y1 = ±y2
+  for points with x1 = x2), the group law's associativity (that the
+  multiple of P a window adds and the accumulator's add up, [a]P + [b]P
+  = [a + b]P), and the group's order n (cofactor 1). `fx_mul2_jac_vartime`'s
+  own loop and its NAF (`ec_wnaf_vartime`) are not proved (below), nor
+  ECDH and ECDSA.
 - ChaCha20-Poly1305 decryption is proved down to `Poly1305Limbs.cry`'s
   `aeadDecryptImpl` (the plaintext when the tag is `polyImpl`'s, zeros when
   not), which is not compared with an RFC 8439 decryption:

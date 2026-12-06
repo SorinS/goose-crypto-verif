@@ -275,10 +275,12 @@ wnafDigits s = all (\v -> v == 0 \/ (v ! 0 /\ v >=$ -15 /\ v <=$ 15)) (wnafL s)
 nP : [270]
 nP = 115792089210356248762697446949407573529996955224135760342422259061068512044369
 
-// fx_mul_jac: before window w's five doublings the accumulator is A P,
-// A = sum over v > w of digit_v 32^(v - w - 1); by the telescoping of
-// Booth's digits that is s >> 5(w + 1) plus the bit below, a closed form
-// (jacAcc s (w + 1)). Each window: A_w = 32 A_(w + 1) + digit_w.
+// fx_mul_jac: before window w's five doublings the accumulator is meant
+// to stand for A P, A = sum over v > w of digit_v 32^(v - w - 1); by the
+// telescoping of Booth's digits that is s >> 5(w + 1) plus the bit below,
+// a closed form (jacAcc s (w + 1)). Each window: A_w = 32 A_(w + 1) +
+// digit_w. (That the accumulator does stand for it is the group-level
+// composition, not proved.)
 jacAcc : [8][32] -> [64] -> [270]
 jacAcc s w = zext (scalarBits s >> (5 * w)) + zext (bitOr0 s (5 * w - 1))
 
@@ -302,7 +304,7 @@ jacNoPQ s w = (1 <= w /\ w <= 51) ==>
     d = signedDigit (boothL s w)
 
 // fx_mul_base_p256: before window w (from the bottom) the accumulator is
-// B G, B = sum over v < w of digit_v 64^v = (s mod 2^6w) - 2^6w times
+// meant to stand for B G, B = sum over v < w of digit_v 64^v = (s mod 2^6w) - 2^6w times
 // bit 6w - 1 (baseAcc s w), and window w adds digit_w 64^w G.
 baseAcc : [8][32] -> [64] -> [270]
 baseAcc s w = (zext (scalarBits s) && ((1 << (6 * w)) - 1)) - (zext (bitOr0 s (6 * w - 1)) << (6 * w))
