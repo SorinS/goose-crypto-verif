@@ -1,0 +1,119 @@
+// SHA-1 and HMAC-SHA-1 as goose-crypto computes them are cryptol-specs'
+// (FIPS 180-4, RFC 2104), at the Cryptol level, at the lengths
+// proofs/sha1_hash.saw proves the C at (and the inner and outer messages
+// of the HMACs it proves): specs/SHA1Hash.cry's sha1I (the padding and
+// SHA1Impl.cry's compression over the blocks) is cryptol-specs' SHA1
+// hashBytes, and its hmac1I cryptol-specs' HMAC_SHA1, as
+// proofs/sha256_hash_fips.saw does for SHA-256.
+//
+// The compressions meet block by block: SHA1Impl's is FIPS 180-4's
+// (SHA1Compress.cry, as proofs/sha1.saw shows), which is a block of
+// specs/SHA1Copy.cry, a copy of cryptol-specs' SHA-1 (its compression is
+// private there) proved to be cryptol-specs' SHA-1 by evaluation (the same
+// code). FIPS 180-4's compression and the copy's sha1Block, both evaluated
+// to their 80 rounds, are the same terms.
+//
+// The theorems, for citing (`cite "proofs/sha1_hash_fips.saw: ..."`): for
+// each length l listed below, \(m : [l][8]) -> sha1IsSpec m; for each key
+// and message length pair below, \(key : [k][8]) (msg : [n][8]) ->
+// hmac1IsSpec key msg (k <= 64) or hmac1LongIsSpec key msg (k > 64).
+
+enable_experimental;
+import "../specs/SHA1Compress.cry";
+import "../specs/SHA1Impl.cry";
+import "../specs/SHA1Copy.cry" as C;
+// The copy's top-level names unqualified, for unfolding and evaluation
+// (which do not resolve the import's qualifier).
+import "../specs/SHA1Copy.cry" (sha1Block, sha1, hash, hashBytes, pad, parse);
+import "../specs/SHA1Hash.cry";
+let step name tac goal = do { print (str_concat "-- " name); time (prove_print tac goal); };
+
+/* -- the compressions, a block at a time --------------------------------------- */
+
+let parts = ["chE", "parE", "majE", "rot30", "schedImpl"];
+ch_fips  <- step "a Ch round" (w4_unint_z3 []) (rewrite (cryptol_ss ()) {{ \a b c d e k w -> chE a b c d e (k + w) == tCh [a, b, c, d, e] k w }});
+par_fips <- step "a Parity round" (w4_unint_z3 []) (rewrite (cryptol_ss ()) {{ \a b c d e k w -> parE a b c d e (k + w) == tPar [a, b, c, d, e] k w }});
+maj_fips <- step "a Maj round" (w4_unint_z3 []) (rewrite (cryptol_ss ()) {{ \a b c d e k w -> majE a b c d e (k + w) == tMaj [a, b, c, d, e] k w }});
+rot_fips <- step "rotl(b, 30)" (w4_unint_z3 []) (rewrite (cryptol_ss ()) {{ \b -> rot30 b == b <<< 30 }});
+sched_fips <- step "a schedule step" (w4_unint_z3 []) (rewrite (cryptol_ss ()) {{ \a b c d -> schedImpl a b c d == schedFips a b c d }});
+impl_is_fips <- step "SHA1Impl's compression is FIPS 180-4's" (do {
+    goal_eval_unint (concat parts ["tCh", "tPar", "tMaj", "schedFips"]);
+    simplify (addsimps [ch_fips, par_fips, maj_fips, rot_fips, sched_fips] empty_ss);
+    w4_unint_z3 ["tCh", "tPar", "tMaj", "schedFips"];
+  }) {{ \H blk -> compressImpl H blk == compress H blk }};
+fips_is_copy <- step "FIPS 180-4's compression is a block of the copy" (do {
+    goal_eval_unint [];
+    w4_unint_z3 [];
+  }) {{ \H blk -> compress H blk == (\(a, b, c, d, e) -> [a, b, c, d, e]) (C::sha1Block (H @ 0, H @ 1, H @ 2, H @ 3, H @ 4) (join blk)) }};
+
+/* -- whole messages --------------------------------------------------------------- */
+
+// For an n-byte message: the copy is cryptol-specs' (evaluation), and
+// sha1I is the copy's (the blocks rewritten).
+let hash_at n = do {
+    cs <- step (str_concat "the copy is cryptol-specs', bytes: " (show n)) (do { unfolding ["specSha1"]; w4_unint_yices []; })
+      {{ \(m : [n][8]) -> hashBytes m == specSha1 m }};
+    hc <- step "  sha1I is the copy's" (do {
+        unfolding ["sha1I", "hashBytes", "hash", "sha1", "compressBlocksImpl", "padMsg", "pad", "parse"];
+        goal_eval_unint ["compressImpl", "sha1Block"];
+        simplify (addsimps [impl_is_fips] empty_ss);
+        simplify (addsimps [fips_is_copy] empty_ss);
+        w4_unint_z3 ["sha1Block"];
+      }) {{ \(m : [n][8]) -> sha1I m == hashBytes m }};
+    step "  sha1I is cryptol-specs'" (do {
+        unfolding ["sha1IsSpec"];
+        simplify (addsimps [hc, cs] empty_ss);
+        w4_unint_z3 ["specSha1"];
+      }) {{ \(m : [n][8]) -> sha1IsSpec m }};
+};
+// The empty message is a constant: evaluated whole.
+h0 <- step "sha1I is cryptol-specs', bytes: 0" (do { unfolding ["sha1IsSpec", "specSha1"]; w4_unint_yices []; }) {{ \(m : [0][8]) -> sha1IsSpec m }};
+let lc = {{ [1, 20, 55, 56, 63, 64, 65, 73, 80, 84, 96, 100, 114, 119, 120, 128, 164, 191] : [18][16] }};
+ls <- for (eval_list lc) (\x -> return (eval_int x));
+hs <- for ls hash_at;
+let rule_at n = if eval_bool {{ `n == (0 : [16]) }} then h0
+                else nth hs (eval_int {{ sum [ if l == (`n : [16]) then i else 0 | l <- lc | i <- [0 ...] : [inf][8] ] }});
+
+/* -- HMAC ------------------------------------------------------------------------ */
+
+// cryptol-specs' HMAC is HMAC written over its SHA-1 (evaluation); hmac1I
+// is the same with each hash replaced by the theorems above, instantiated
+// at HMAC's inner and outer messages (the goal beta-reduced, so that the
+// solver sees the instances' terms as the goal's).
+let hmac_at k n = do {
+    bridge <- step (str_concat "cryptol-specs' HMAC over its SHA-1, key bytes: " (show k)) (do { unfolding ["specHmac1", "hmac1ByHash", "specSha1"]; w4_unint_yices []; })
+      {{ \(key : [k][8]) (msg : [n][8]) -> specHmac1 key msg == hmac1ByHash key msg }};
+    step (str_concat "  hmac1I is cryptol-specs', message bytes: " (show n)) (do {
+        key <- goal_intro "key";
+        msg <- goal_intro "msg";
+        let inner = {{ ((key # (zero : [64 - k][8])) ^ (repeat 0x36 : [64][8])) # msg }};
+        goal_insert_and_specialize (rule_at (eval_int {{ 64 + `n : [16] }})) [inner];
+        goal_insert_and_specialize (rule_at 84) [{{ ((key # (zero : [64 - k][8])) ^ (repeat 0x5c : [64][8])) # sha1I inner }}];
+        goal_insert_and_specialize bridge [key, msg];
+        unfolding ["hmac1IsSpec", "hmac1I", "hmac1ByHash", "sha1IsSpec"];
+        simplify (cryptol_ss ());
+        beta_reduce_goal;
+        w4_unint_z3 ["sha1I", "specSha1", "specHmac1"];
+      }) {{ \(key : [k][8]) (msg : [n][8]) -> hmac1IsSpec key msg }};
+};
+let hmac_long_at k n = do {
+    bridge <- step (str_concat "cryptol-specs' HMAC over its SHA-1, key bytes: " (show k)) (do { unfolding ["specHmac1Long", "hmac1ByHashLong", "hmac1ByHash", "specSha1"]; w4_unint_yices []; })
+      {{ \(key : [k][8]) (msg : [n][8]) -> specHmac1Long key msg == hmac1ByHashLong key msg }};
+    step (str_concat "  hmac1I is cryptol-specs', message bytes: " (show n)) (do {
+        key <- goal_intro "key";
+        msg <- goal_intro "msg";
+        let kp = {{ sha1I key # (zero : [44][8]) }};
+        let inner = {{ (kp ^ (repeat 0x36 : [64][8])) # msg }};
+        goal_insert_and_specialize (rule_at k) [key];
+        goal_insert_and_specialize (rule_at (eval_int {{ 64 + `n : [16] }})) [inner];
+        goal_insert_and_specialize (rule_at 84) [{{ (kp ^ (repeat 0x5c : [64][8])) # sha1I inner }}];
+        goal_insert_and_specialize bridge [key, msg];
+        unfolding ["hmac1LongIsSpec", "hmac1LongI", "hmac1I", "hmac1ByHashLong", "hmac1ByHash", "sha1IsSpec"];
+        simplify (cryptol_ss ());
+        beta_reduce_goal;
+        w4_unint_z3 ["sha1I", "specSha1", "specHmac1Long"];
+      }) {{ \(key : [k][8]) (msg : [n][8]) -> hmac1LongIsSpec key msg }};
+};
+for [(20, 0), (20, 50), (64, 100), (16, 64)] (\(k, n) -> hmac_at k n);
+hmac_long_at 100 20;
+print "Proved: sha1I and hmac1I are cryptol-specs' SHA-1 and HMAC-SHA-1 at the lengths proved in C";
