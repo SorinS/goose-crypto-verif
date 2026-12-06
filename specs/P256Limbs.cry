@@ -1,0 +1,166 @@
+/*
+ * P-256's field arithmetic as goose-crypto computes it (bignum/ec.goose's
+ * fixed-width engine at T = u64[4]): an element of GF(p), p = 2^256 -
+ * 2^224 + 2^192 + 2^96 - 1, in four 64-bit limbs, little-endian, in
+ * Montgomery form with R = 2^256; a product as eight limbs (schoolbook
+ * rows of cpu::mul_wide products, summed with cpu::add_carry), reduced by
+ * four steps that each add t[0] p and drop the low limb (p's shape makes
+ * -1/p mod 2^64 = 1, and t + t[0] p a shift and one word product), then a
+ * conditional subtraction. Each function here is the C's steps, so that
+ * proofs/p256_field.saw only matches them; P256Proof.cry states what they
+ * compute mod p, which the same proof proves.
+ */
+module P256Limbs where
+
+import Poly1305Limbs (mul128, mulWide)
+
+type Fe = [4][64]
+
+// P-256's p as the engine's limbs (p256_out's constant, and the curve's
+// c.p loaded as 64-bit limbs).
+pLimbs : Fe
+pLimbs = [0xffffffffffffffff, 0x00000000ffffffff, 0x0000000000000000, 0xffffffff00000001]
+
+/* -- the CPU's steps ---------------------------------------------------------------- */
+
+// cpu::add_carry(a, b, c): a + b + c, any nonzero c counting as 1, with
+// the carry out (0 or 1).
+adc : [64] -> [64] -> [64] -> ([64], [64])
+adc a b c = (drop s, zext (take`{1} s))
+  where s = (zext a : [65]) + zext b + (if c == 0 then 0 else 1)
+
+// cpu::sub_borrow(a, b, c): a - b - c, any nonzero c counting as 1, with
+// the borrow out (0 or 1).
+sbb : [64] -> [64] -> [64] -> ([64], [64])
+sbb a b c = (drop d, zext (take`{1} d))
+  where d = (zext a : [65]) - zext b - (if c == 0 then 0 else 1)
+
+/* -- the product -------------------------------------------------------------------- */
+
+// One step of a row of p256_mul and p256_sqr: t[i + j] + x y + c, as
+// the new t[i + j] and the carry into the next (x y is a[j] b[i] in
+// p256_mul, a[i] a[j] in p256_sqr, in the order the C multiplies them).
+macStep : [64] -> [64] -> [64] -> [64] -> ([64], [64])
+macStep t c x y = (s2, ph + c1 + c2)
+  where
+    (ph, pl) = mulWide x y
+    (s1, c1) = adc t pl 0
+    (s2, c2) = adc s1 c 0
+
+// A row: ts + as bi, n limbs of t and of a, n + 1 limbs out (the last the
+// carry, which the C stores above the row).
+row : {n} (fin n, n >= 1) => [n][64] -> [n][64] -> [64] -> [n + 1][64]
+row ts as bi = [ s | (s, _) <- drop`{1} st ] # [(st ! 0).1]
+  where st = [(0, 0)] # [ macStep t c a bi | t <- ts | a <- as | (_, c) <- st ]
+
+// A row of p256_sqr's: ts + ai as, the products taken as a[i] a[j].
+rowSq : {n} (fin n, n >= 1) => [n][64] -> [n][64] -> [64] -> [n + 1][64]
+rowSq ts as ai = [ s | (s, _) <- drop`{1} st ] # [(st ! 0).1]
+  where st = [(0, 0)] # [ macStep t c ai a | t <- ts | a <- as | (_, c) <- st ]
+
+// p256_mul's product: row i adds a b[i] at limb i.
+mulT : Fe -> Fe -> [8][64]
+mulT a b = t4
+  where
+    t0 = zero : [8][64]
+    t1 = row (take`{4} t0) a (b @ 0) # drop`{5} t0
+    t2 = take`{1} t1 # row (take`{4} (drop`{1} t1)) a (b @ 1) # drop`{6} t1
+    t3 = take`{2} t2 # row (take`{4} (drop`{2} t2)) a (b @ 2) # drop`{7} t2
+    t4 = take`{3} t3 # row (take`{4} (drop`{3} t3)) a (b @ 3)
+
+// p256_sqr's cross products a[i] a[j], i < j, by rows of 3, 2 and 1.
+sqrCross : Fe -> [8][64]
+sqrCross a = t3
+  where
+    t0 = zero : [8][64]
+    t1 = take`{1} t0 # rowSq (t0 @@ [1 .. 3]) (a @@ [1 .. 3]) (a @ 0) # drop`{5} t0
+    t2 = take`{3} t1 # rowSq (t1 @@ [3 .. 4]) (a @@ [2 .. 3]) (a @ 1) # drop`{6} t1
+    t3 = take`{5} t2 # rowSq (t2 @@ [5 .. 5]) (a @@ [3 .. 3]) (a @ 2) # drop`{7} t2
+
+// The cross products doubled: each limb shifted left by one with the bit
+// shifted out of the limb below.
+dbl8 : [8][64] -> [8][64]
+dbl8 t = [ (x << 1) || (y >> 63) | x <- t | y <- [0] # t ]
+
+// The squares a[i]^2 added at limbs 2i and 2i + 1, the carry chained.
+sqrDiag : Fe -> [8][64] -> [8][64]
+sqrDiag a t = join [ [s1, s2] | (s1, s2, _) <- drop`{1} st ]
+  where
+    st = [(0, 0, 0)] # [ diag x t0 t1 c | x <- a | [t0, t1] <- split t : [4][2][64] | (_, _, c) <- st ]
+    diag x t0 t1 c = (s1, s2, c2)
+      where
+        (ph, pl) = mulWide x x
+        (s1, c1) = adc t0 pl c
+        (s2, c2) = adc t1 ph c1
+
+sqrT : Fe -> [8][64]
+sqrT a = sqrDiag a (dbl8 (sqrCross a))
+
+/* -- the reduction ------------------------------------------------------------------ */
+
+// p256_step on six limbs (t[5] the carry above t[4]): t + t[0] p, shifted
+// down a limb.
+stepC : [64]
+stepC = 0xffffffff00000001
+
+p256Step : [6][64] -> [6][64]
+p256Step t = [s0, s1, s2, s3, t @ 5 + k3, 0]
+  where
+    mi = t @ 0
+    (ph, pl) = mulWide mi stepC
+    (s0, k0) = adc (t @ 1) (mi << 32) 0
+    (s1, k1) = adc (t @ 2) (mi >> 32) k0
+    (s2, k2) = adc (t @ 3) pl k1
+    (s3, k3) = adc (t @ 4) ph k2
+
+// cond_sub64(r, hi, m): r - m when hi:r >= m, else r.
+condSub : Fe -> [64] -> Fe -> Fe
+condSub r hi m = [ di ^ (keep && (ri ^ di)) | ri <- r | di <- d ]
+  where
+    st = [(0, 0)] # [ sbb ri mi b | ri <- r | mi <- m | (_, b) <- st ]
+    d = [ x | (x, _) <- drop`{1} st ]
+    below = (sbb hi (st ! 0).1 0).1
+    keep = 0 - below
+
+// p256_out(r, x0, ..., x3, hi): hi:x mod p for hi:x < 2p.
+p256Out : Fe -> [64] -> Fe
+p256Out x hi = condSub x hi pLimbs
+
+// p256_reduce: four steps on the low half, the high half added, one
+// conditional subtraction.
+p256Reduce : [8][64] -> Fe
+p256Reduce t = p256Out x hi
+  where (x, hi) = reduceAdd t
+
+// The four steps on [t0, t1, t2, t3, 0, 0].
+reduceLow : [8][64] -> [6][64]
+reduceLow t = p256Step (p256Step (p256Step (p256Step (take`{4} t # [0, 0]))))
+
+// The high half added to the four steps' result: its limbs and carry.
+reduceAdd : [8][64] -> (Fe, [64])
+reduceAdd t = ([ s | (s, _) <- drop`{1} st ], (st ! 0).1)
+  where
+    w = reduceLow t
+    st = [(0, 0)] # [ adc wi ti c | wi <- take`{4} w | ti <- drop`{4} t | (_, c) <- st ]
+
+/* -- the operations ----------------------------------------------------------------- */
+
+// p256_mul: a b / R mod p; p256_sqr: a^2 / R mod p.
+p256Mul : Fe -> Fe -> Fe
+p256Mul a b = p256Reduce (mulT a b)
+
+p256Sqr : Fe -> Fe
+p256Sqr a = p256Reduce (sqrT a)
+
+// fx_add_mod(r, a, b, p): a + b, then p off when it is p or more.
+fxAdd : Fe -> Fe -> Fe -> Fe
+fxAdd a b p = condSub [ s | (s, _) <- drop`{1} st ] (st ! 0).1 p
+  where st = [(0, 0)] # [ adc x y c | x <- a | y <- b | (_, c) <- st ]
+
+// fx_sub_mod(r, a, b, p): a - b, then p back when it went below zero.
+fxSub : Fe -> Fe -> Fe -> Fe
+fxSub a b p = [ s | (s, _) <- drop`{1} st2 ]
+  where
+    st = [(0, 0)] # [ sbb x y c | x <- a | y <- b | (_, c) <- st ]
+    mask = 0 - (st ! 0).1
+    st2 = [(0, 0)] # [ adc x (y && mask) c | (x, _) <- drop`{1} st | y <- p | (_, c) <- st2 ]

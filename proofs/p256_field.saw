@@ -1,0 +1,129 @@
+// P-256's field arithmetic mod p = 2^256 - 2^224 + 2^192 + 2^96 - 1
+// (goose-crypto's bignum/ec.goose, its fixed-width engine at T = u64[4]
+// with P-256's own Montgomery multiplication), in two parts:
+//
+//   1. the C computes specs/P256Limbs.cry's limb forms, one function at a
+//      time with the callees as overrides (cpu::mul_wide, cpu::add_carry,
+//      cpu::sub_borrow, p256_step, cond_sub64, p256_out, p256_reduce);
+//   2. the limb forms compute the field operations, for canonical inputs
+//      (below p), with canonical outputs (specs/P256Proof.cry).
+//
+// Build: GOOSE_FLAGS="--no-inline-fns -O0" scripts/bitcode.sh p256
+
+enable_experimental;
+import "../specs/Poly1305Limbs.cry" (mul128, mulWide);
+import "../specs/P256Limbs.cry";
+
+m <- llvm_load_module "../build/p256.bc";
+let i8 = llvm_int 8;
+let i32 = llvm_int 32;
+let i64 = llvm_int 64;
+let cstep name thing = do { print (str_concat "-- " name); time thing; };
+
+/* -- part 1: the C ---------------------------------------------------------------- */
+
+// goose's u64[n] is a struct of one array; references to it have 1-byte
+// alignment.
+let arr_t n = llvm_alias (str_concat "struct.a" (str_concat (show n) "_u64"));
+let arr_val x = llvm_struct_value [llvm_term x];
+let arr_in n name = do {
+    x <- llvm_fresh_var name (llvm_array n i64);
+    p <- llvm_alloc_readonly_aligned 1 (arr_t n);
+    llvm_points_to p (arr_val x);
+    return (x, p);
+};
+let arr_inout n name = do {
+    x <- llvm_fresh_var name (llvm_array n i64);
+    p <- llvm_alloc_aligned 1 (arr_t n);
+    llvm_points_to p (arr_val x);
+    return (x, p);
+};
+let arr_out n = llvm_alloc_aligned 1 (arr_t n);
+
+// cpu::mul_wide(a, b, &lo): the high half; lo the low half.
+let mul_wide_spec = do {
+    a <- llvm_fresh_var "a" i64;
+    b <- llvm_fresh_var "b" i64;
+    lo <- llvm_alloc_aligned 1 i64;
+    llvm_execute_func [llvm_term a, llvm_term b, lo];
+    llvm_points_to lo (llvm_term {{ (mulWide a b).1 }});
+    llvm_return (llvm_term {{ (mulWide a b).0 }});
+};
+// cpu::add_carry(a, b, c, &k) and cpu::sub_borrow(a, b, c, &k), for any
+// c: the result; k the carry or borrow out.
+let carry_spec f = do {
+    a <- llvm_fresh_var "a" i64;
+    b <- llvm_fresh_var "b" i64;
+    c <- llvm_fresh_var "c" i64;
+    k <- llvm_alloc_aligned 1 i64;
+    llvm_execute_func [llvm_term a, llvm_term b, llvm_term c, k];
+    llvm_points_to k (llvm_term {{ (f a b c).1 }});
+    llvm_return (llvm_term {{ (f a b c).0 }});
+};
+// p256_step(t): in place, six limbs.
+let step_spec = do {
+    (t, tp) <- arr_inout 6 "t";
+    llvm_execute_func [tp];
+    llvm_points_to tp (arr_val {{ p256Step t }});
+};
+// cond_sub64(r, hi, m): r in place.
+let cond_sub_spec = do {
+    (r, rp) <- arr_inout 4 "r";
+    hi <- llvm_fresh_var "hi" i64;
+    (mm, mp) <- arr_in 4 "m";
+    llvm_execute_func [rp, llvm_term hi, mp];
+    llvm_points_to rp (arr_val {{ condSub r hi mm }});
+};
+// p256_out(r, x0, x1, x2, x3, hi).
+let out_spec = do {
+    r <- arr_out 4;
+    xs <- for (eval_list {{ [0 .. 4] : [5][8] }}) (\_ -> llvm_fresh_var "x" i64);
+    llvm_execute_func (concat [r] (map llvm_term xs));
+    let x = term_apply {{ \(x0 : [64]) x1 x2 x3 (hi : [64]) -> ([x0, x1, x2, x3], hi) }} xs;
+    llvm_points_to r (arr_val {{ p256Out x.0 x.1 }});
+};
+// p256_reduce(r, t).
+let reduce_spec = do {
+    r <- arr_out 4;
+    (t, tp) <- arr_in 8 "t";
+    llvm_execute_func [r, tp];
+    llvm_points_to r (arr_val {{ p256Reduce t }});
+};
+// p256_mul(r, a, b) and p256_sqr(r, a).
+let mul_spec = do {
+    r <- arr_out 4;
+    (a, ap) <- arr_in 4 "a";
+    (b, bp) <- arr_in 4 "b";
+    llvm_execute_func [r, ap, bp];
+    llvm_points_to r (arr_val {{ p256Mul a b }});
+};
+let sqr_spec = do {
+    r <- arr_out 4;
+    (a, ap) <- arr_in 4 "a";
+    llvm_execute_func [r, ap];
+    llvm_points_to r (arr_val {{ p256Sqr a }});
+};
+// fx_add_mod(r, a, b, p) and fx_sub_mod(r, a, b, p), at u64[4], for any p.
+let addsub_spec f = do {
+    r <- arr_out 4;
+    (a, ap) <- arr_in 4 "a";
+    (b, bp) <- arr_in 4 "b";
+    (p, pp) <- arr_in 4 "p";
+    llvm_execute_func [r, ap, bp, pp];
+    llvm_points_to r (arr_val {{ f a b p }});
+};
+
+// Each proof keeps the callees' forms uninterpreted (their own proofs
+// cover them), and its own unfolded.
+let c_tac fs = w4_unint_z3 (concat ["mulWide", "adc", "sbb"] fs);
+mw <- cstep "cpu::mul_wide" (llvm_verify m "cpu_mul_wide_g3" [] true mul_wide_spec (w4_unint_z3 []));
+ac <- cstep "cpu::add_carry" (llvm_verify m "cpu_add_carry_g3" [] true (carry_spec {{ adc }}) (w4_unint_z3 []));
+sb <- cstep "cpu::sub_borrow" (llvm_verify m "cpu_sub_borrow_g3" [] true (carry_spec {{ sbb }}) (w4_unint_z3 []));
+step <- cstep "p256_step" (llvm_verify m "bignum_p256_step_g6" [mw, ac] true step_spec (c_tac []));
+csub <- cstep "cond_sub64" (llvm_verify m "bignum_cond_sub64_g6_92" [sb] true cond_sub_spec (c_tac []));
+out <- cstep "p256_out" (llvm_verify m "bignum_p256_out_g6_91" [csub] true out_spec (c_tac ["condSub"]));
+red <- cstep "p256_reduce" (llvm_verify m "bignum_p256_reduce_g6_89" [step, ac, out] true reduce_spec (c_tac ["p256Step", "p256Out"]));
+pmul <- cstep "p256_mul" (llvm_verify m "bignum_p256_mul_g6_88" [mw, ac, red] true mul_spec (c_tac ["p256Reduce"]));
+psqr <- cstep "p256_sqr" (llvm_verify m "bignum_p256_sqr_g6_137" [mw, ac, red] true sqr_spec (c_tac ["p256Reduce"]));
+fadd <- cstep "fx_add_mod" (llvm_verify m "bignum_fx_add_mod_g6" [ac, csub] true (addsub_spec {{ fxAdd }}) (c_tac ["condSub"]));
+fsub <- cstep "fx_sub_mod" (llvm_verify m "bignum_fx_sub_mod_g6" [ac, sb] true (addsub_spec {{ fxSub }}) (c_tac []));

@@ -31,7 +31,7 @@ PROOFS := $(QUICK) $(SLOW)
 
 # The harnesses whose proofs need every function kept a function: built at
 # goose's -O0 as well as with --no-inline-fns.
-O0_HARNESSES := chacha20h kem0 sha256h x25519
+O0_HARNESSES := chacha20h kem0 p256 sha256h x25519
 
 .PHONY: help quick all list status bitcode clean $(PROOFS)
 
