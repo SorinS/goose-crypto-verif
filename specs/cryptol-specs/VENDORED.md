@@ -10,6 +10,10 @@ Copyright Galois Inc., BSD 3-Clause (LICENSE, beside this file).
 - The set is the closure found by loading every spec in `specs/` and the
   three ML-KEM instantiations with only this directory and `specs/` on
   CRYPTOLPATH; the test vectors are left out.
+- `Common/EC/Curve25519.cry` (RFC 7748's X25519) and the `Common/utils.cry`
+  it imports were added for proofs/x25519.saw, from the same source.
+  Its X25519 reduces the clamped scalar mod p, which RFC 7748 does not
+  (`specs/X25519Rfc.cry` says where that matters); it is copied as it is.
 - To update: copy the same paths from a newer cryptol-specs, rerun the
   proofs, and refresh the hashes below (`shasum -a 256`).
 
@@ -31,4 +35,6 @@ dc7e9b66cd0b8bee81224f2cb7b62260d8324cfcbc1f7a281c8dc6975a0ef509  Primitive/Keyl
 36d2a29a942e57c4379e400caf7f6456baa7cfd3765634859faba5537d9b44b8  Primitive/Keyless/Hash/SHA3/SHA3.cry
 bbf326408bb909c15d52d1a245663101f2c0d84252b9b54acc5e2b0afc4c4093  Primitive/Keyless/Hash/SHA3/Specification.cry
 c5994bcf01c4de9e1dc1d852c200cd0fc34e86c9f84ce50d8380f6b7b36b9721  Primitive/Symmetric/Cipher/Stream/chacha20.cry
+8007bdbf0eb97bc505b00ae0b511ff905c5f1c3532e0cac6cef1b6cbbfca2b7c  Common/EC/Curve25519.cry
+f0cce5030aab00944a67dfde02e187bae692ee091bd334c7378813acba36d7b2  Common/utils.cry
 ```
