@@ -1,10 +1,13 @@
 // goose-crypto's Montgomery multiplication on 64-bit limbs (bignum/mont.goose's
 // mont_mul64, with cond_sub64) at 4 and 6 limbs, the widths of P-256's and
-// P-384's generic field and order arithmetic (fx_mont): the C computes
-// specs/MontLimbs.cry's montMul64, and montMul64 a b m m0i, for m0i m_0 =
-// -1 mod 2^64 and a or b below m, is below m and is a b / R mod m, R =
-// 2^(64 n) (specs/MontProof.cry's montMulMod; montMulW with the multiple
-// of m named). The pieces are in proofs/mont_common.saw.
+// P-384's generic field and order arithmetic (fx_mont), and its squaring
+// (mont_sqr64) at 6, P-384's (fx_sqr): the C computes specs/MontLimbs.cry's
+// montMul64, and montMul64 a b m m0i, for m0i m_0 = -1 mod 2^64 and a or b
+// below m, is below m and is a b / R mod m, R = 2^(64 n)
+// (specs/MontProof.cry's montMulMod; montMulW with the multiple of m
+// named); the C of mont_sqr64 computes montSqr64, which for a below m is
+// below m and is a^2 / R mod m (montSqrMod, montSqrW). The pieces are in
+// proofs/mont_common.saw.
 //
 // Build: GOOSE_FLAGS="--no-inline-fns -O0" scripts/bitcode.sh mont
 
@@ -15,5 +18,6 @@ include "mont_common.saw";
 sq6 <- width_sqr 6 "bignum_mont_sqr64_g6_22" cs6;
 (mmw4, mmm4) <- mont_proofs 4;
 (mmw6, mmm6) <- mont_proofs 6;
+(sqw6, sqm6) <- sqr_proofs 6;
 
-print "Proved: the C of mont_mul64 (with cond_sub64) at 4 and 6 limbs computes MontLimbs.cry's montMul64, which is a b / R mod m below m (MontProof.cry's montMulMod and montMulW), given mulInt";
+print "Proved: the C of mont_mul64 (with cond_sub64) at 4 and 6 limbs computes MontLimbs.cry's montMul64, which is a b / R mod m below m (MontProof.cry's montMulMod and montMulW), and mont_sqr64 at 6 limbs MontLimbs.cry's montSqr64, a^2 / R mod m below m (montSqrMod, montSqrW), given mulInt";

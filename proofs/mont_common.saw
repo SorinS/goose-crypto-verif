@@ -458,3 +458,218 @@ let mont_proofs n = do {
     md <- mont_mul_mod n w vp vr;
     return (w, md);
 };
+
+/* -- the square ------------------------------------------------------------------------ */
+
+// mont_sqr64's value: the cross products a row at a time, doubled a limb at
+// a time, the squares added, a^2 exactly (twice the cross products and the
+// squares, sqId); then n reduction rows, each mi m at limb i, which clears
+// it; then the subtraction, as mont_mul64's.
+
+dbl_bv <- step "a limb doubled, 128 bits" (w4_unint_bitwuzla []) {{ \x top -> dblBV x top }};
+dbl_int <- step "a limb doubled's value" (do {
+    x <- goal_intro "x"; top <- goal_intro "top";
+    goal_insert_and_specialize dbl_bv [x, top];
+    goal_insert_and_specialize c64 [{{ x >> 63 }}, {{ (x << 1) || top }}];
+    sum3 {{ zext x : [128] }} {{ zext x : [128] }} {{ zext top : [128] }};
+    goal_insert_and_specialize z64 [x];
+    goal_insert_and_specialize z64 [top];
+    goal_insert_and_specialize r64 [x];
+    goal_insert_and_specialize r64 [top];
+    goal_insert_and_specialize le1 [top];
+    goal_insert_and_specialize le1 [{{ x >> 63 }}];
+    unfolding ["dblI", "dblBV", "catB", "addG", "zextB", "rangeB"];
+    beta_reduce_goal;
+    w4_unint_z3 ["ti"];
+  }) {{ \x top -> dblI x top }};
+cat128 <- step "a number is its halves, 128" (w4_unint_z3 []) {{ \(s : [128]) -> take`{64} s # drop`{64} s == s }};
+mw_int <- step "a product's halves' value" (do {
+    a <- goal_intro "a"; b <- goal_intro "b";
+    goal_insert_and_specialize mul_int [a, b];
+    goal_insert_and_specialize cat128 [{{ mul128 a b }}];
+    goal_insert_and_specialize c64 [{{ take`{64} (mul128 a b) }}, {{ drop`{64} (mul128 a b) }}];
+    unfolding ["mwI", "mulWide", "mulInt", "catB", "pr"];
+    beta_reduce_goal;
+    w4_unint_z3 ["ti", "mul128"];
+  }) {{ \a b -> mwI a b }};
+mac_zero <- step "a row's first step clears its limb" (do {
+    t <- goal_intro "t"; m0 <- goal_intro "m0"; m0i <- goal_intro "m0i";
+    goal_insert_and_specialize low_mul [{{ t * m0i }}, m0];
+    unfolding ["macZero", "macStep", "addCarry3", "cbit", "lowMul"];
+    beta_reduce_goal;
+    w4_unint_z3 ["mulWide"];
+  }) {{ \t m0 m0i -> macZero t m0 m0i }};
+sq_lt <- step "a square below R^2" (do { unfolding ["sqLt", "pr"]; w4_unint_z3 []; }) {{ \a r -> sqLt a r }};
+
+let sqr_double m = step (str_concat "the doubling, limbs: " (show m)) (do {
+    t <- goal_intro "t";
+    goal_insert_and_specialize dbl_int [{{ t @ 0 }}, {{ 0 : [64] }}];
+    for (eval_list {{ [1 .. m - 1] : [m - 1][64] }}) (\k -> goal_insert_and_specialize dbl_int [{{ t @ k }}, {{ (t @ (k - 1)) >> 63 }}]);
+    goal_insert ti0;
+    unfolding ["sqrDoubleI", "sqrDouble", "dblI", "valN"];
+    beta_reduce_goal;
+    w4_unint_z3 ["ti"];
+  }) {{ \(t : [m][64]) -> sqrDoubleI t }};
+
+let sqr_diag n = step (str_concat "the squares, limbs: " (show n)) (do {
+    a <- goal_intro "a"; t <- goal_intro "t";
+    for (idx n) (\i -> do {
+        let st = {{ diagStates a t @ i }};
+        let pl = {{ (mulWide (a @ i) (a @ i)).1 }};
+        let ph = {{ (mulWide (a @ i) (a @ i)).0 }};
+        let c1 = {{ (addCarry3 ((diagStates a t @ i).0 @ (2 * i)) (mulWide (a @ i) (a @ i)).1 (diagStates a t @ i).1).1 }};
+        goal_insert_and_specialize mw_int [{{ a @ i }}, {{ a @ i }}];
+        goal_insert_and_specialize ac_int [{{ (diagStates a t @ i).0 @ (2 * i) }}, pl, {{ (diagStates a t @ i).1 }}];
+        goal_insert_and_specialize ac_int [{{ (diagStates a t @ i).0 @ (2 * i + 1) }}, ph, c1];
+        goal_insert_and_specialize cbit_le [{{ (diagStates a t @ i).1 }}];
+        goal_insert_and_specialize cbit_le [c1];
+    });
+    goal_insert ti0;
+    unfolding ["sqrDiagI", "sqrDiag", "sqrDiagStep", "diagStates", "diagTerm", "valN", "mwI", "addCarryI"];
+    beta_reduce_goal;
+    w4_unint_z3 ["ti", "mulWide", "addCarry3", "pr", "cbitI"];
+  }) {{ \(a : [n][64]) t -> sqrDiagI a t }};
+
+let cross_row n i = step (str_concat (str_concat "a row of cross products, limbs: " (show n)) (str_concat ", row " (show i))) (do {
+    a <- goal_intro "a"; t <- goal_intro "t";
+    for (eval_list {{ [i + 1 .. n - 1] : [n - 1 - i][64] }}) (\j ->
+        goal_insert_and_specialize mac_int [{{ (crossSteps a `i t @ j).0 @ (`i + j) }}, {{ a @ `i }}, {{ a @ j }}, {{ (crossSteps a `i t @ j).1 }}]);
+    goal_insert ti0;
+    unfolding ["crossRowI", "crossRow", "crossStep", "crossSteps", "crossTerm", "valN", "macI"];
+    beta_reduce_goal;
+    w4_unint_z3 ["ti", "macStep", "pr"];
+  }) {{ \(a : [n][64]) t -> crossRowI a t `i }};
+let cross_zero n i = step (str_concat "  limb i + n still zero, row " (show i)) (do {
+    unfolding ["crossZero", "crossStates", "crossRow", "crossStep"];
+    w4_unint_z3 ["macStep"];
+  }) {{ \(a : [n][64]) -> crossZero a `i }};
+let sqr_cross n = do {
+    let rows = eval_list {{ [0 .. n - 2] : [n - 1][64] }};
+    rs <- for rows (\i -> cross_row n (eval_int i));
+    zs <- for rows (\i -> cross_zero n (eval_int i));
+    step (str_concat "the cross products, limbs: " (show n)) (do {
+        a <- goal_intro "a";
+        for rows (\i -> do {
+            goal_insert_and_specialize (nth rs (eval_int i)) [a, {{ crossStates a @ i }}];
+            goal_insert_and_specialize (nth zs (eval_int i)) [a];
+        });
+        goal_insert ti0;
+        unfolding ["crossI", "sqrCross", "crossStates", "crossRowI", "crossZero", "valN"];
+        beta_reduce_goal;
+        w4_unint_z3 ["ti", "crossRow", "crossTerm"];
+      }) {{ \(a : [n][64]) -> crossI a }};
+};
+
+let sq_id n = step (str_concat "the square as cross products and squares, terms: " (show n)) (do {
+    unfolding ["sqId", "sumW", "pr"]; w4_unint_z3 [];
+  }) {{ \(xs : [n]Integer) -> sqId xs }};
+let sqr_wide n cross dbl diag sqid vsum_n vr vr2 = step (str_concat "the square, limbs: " (show n)) (do {
+    a <- goal_intro "a";
+    let c = {{ sqrCross a }};
+    let d = {{ sqrDouble (sqrCross a) }};
+    goal_insert_and_specialize cross [a];
+    goal_insert_and_specialize dbl [c];
+    goal_insert_and_specialize diag [a, d];
+    goal_insert_and_specialize sqid [{{ map ti a }}];
+    goal_insert_and_specialize vsum_n [a];
+    goal_insert_and_specialize sq_lt [{{ valN a }}, {{ 2 ^^ (64 * `n) : Integer }}];
+    goal_insert_and_specialize vr [a];
+    goal_insert_and_specialize vr2 [{{ sqrDiag a (sqrDouble (sqrCross a)) }}];
+    goal_insert_and_specialize vr2 [d];
+    goal_insert_and_specialize r64 [{{ (sqrCross a ! 0) >> 63 }}];
+    goal_insert_and_specialize r64 [{{ (diagStates a (sqrDouble (sqrCross a)) ! 0).1 }}];
+    unfolding ["sqrWideI", "sqrWide", "crossI", "sqrDoubleI", "sqrDiagI", "sqId", "vsum", "sqLt", "valRange", "rangeB", "crossTerm", "diagTerm", "sumW"];
+    beta_reduce_goal;
+    w4_unint_z3 ["ti", "valN", "sqrCross", "sqrDouble", "sqrDiag", "diagStates", "pr"];
+  }) {{ \(a : [n][64]) -> sqrWideI a }};
+
+let sqr_red_row n i dl = step (str_concat (str_concat "a reduction row of the square, limbs: " (show n)) (str_concat ", row " (show i))) (do {
+    mm <- goal_intro "m"; m0i <- goal_intro "m0i"; st <- goal_intro "st";
+    let mi = {{ (st.0 @ (`i : [64])) * m0i }};
+    let t1 = {{ (sqrRedSteps mm m0i st (`i : [64]) ! 0).0 }};
+    let cr = {{ (sqrRedSteps mm m0i st (`i : [64]) ! 0).1 }};
+    for (idx n) (\j ->
+        goal_insert_and_specialize mac_int [{{ (sqrRedSteps mm m0i st (`i : [64]) @ j).0 @ (`i + j) }}, mi, {{ mm @ j }}, {{ (sqrRedSteps mm m0i st (`i : [64]) @ j).1 }}]);
+    goal_insert_and_specialize dl [{{ ti ((st.0 @ (`i : [64])) * m0i) }}, {{ map ti mm }}];
+    goal_insert_and_specialize ac_int [{{ (sqrRedSteps mm m0i st (`i : [64]) ! 0).0 @ (`i + `n : [64]) }}, cr, {{ st.1 }}];
+    goal_insert_and_specialize cbit_le [{{ st.1 }}];
+    goal_insert ti0;
+    unfolding ["sqrRedRowI", "sqrRedRow", "redStep", "sqrRedSteps", "redVal", "valN", "macI", "addCarryI", "distribL", "sumW"];
+    beta_reduce_goal;
+    w4_unint_z3 ["ti", "macStep", "addCarry3", "pr", "cbitI"];
+  }) {{ \(mm : [n][64]) m0i st -> sqrRedRowI mm m0i st (`i : [64]) }};
+let low_zero n = step (str_concat "the reduction's low limbs are zero, limbs: " (show n)) (do {
+    mm <- goal_intro "m"; m0i <- goal_intro "m0i"; t <- goal_intro "t";
+    for (idx n) (\i -> goal_insert_and_specialize mac_zero [{{ (sqrRedStates mm m0i t @ i).0 @ i }}, {{ mm @ 0 }}, m0i]);
+    unfolding ["lowZero", "sqrRed", "sqrRedStates", "sqrRedRow", "redStep", "macZero"];
+    beta_reduce_goal;
+    w4_unint_z3 ["macStep", "addCarry3"];
+  }) {{ \(mm : [n][64]) m0i t -> lowZero mm m0i t }};
+let sqr_red n rows lz dr = step (str_concat "the square's reduction, limbs: " (show n)) (do {
+    mm <- goal_intro "m"; m0i <- goal_intro "m0i"; t <- goal_intro "t";
+    let mis = {{ [ ti ((st.0 @ i) * m0i) | st <- take`{n} (sqrRedStates mm m0i t) | i <- take`{n} ([0 ...] : [inf][64]) ] }};
+    for (idx n) (\i -> goal_insert_and_specialize (nth rows (eval_int i)) [mm, m0i, {{ sqrRedStates mm m0i t @ i }}]);
+    goal_insert_and_specialize lz [mm, m0i, t];
+    goal_insert_and_specialize dr [mis, {{ valN mm }}];
+    goal_insert ti0;
+    unfolding ["sqrRedI", "sqrRed", "sqrRedStates", "sqrRedRowI", "redVal", "lowZero", "stateVal", "sqrQ", "valN", "distribR", "sumW"];
+    beta_reduce_goal;
+    w4_unint_z3 ["ti", "sqrRedRow", "pr"];
+  }) {{ \(mm : [n][64]) m0i t -> sqrRedI mm m0i t }};
+let sqr_q_range n = step (str_concat "the square's Q's range, limbs: " (show n)) (do {
+    mm <- goal_intro "m"; m0i <- goal_intro "m0i"; t <- goal_intro "t";
+    for (idx n) (\i -> goal_insert_and_specialize r64 [{{ ((sqrRedStates mm m0i t @ i).0 @ i) * m0i }}]);
+    unfolding ["sqrQRange", "sqrQ", "rangeB"];
+    beta_reduce_goal;
+    w4_unint_z3 ["ti", "sqrRedStates"];
+  }) {{ \(mm : [n][64]) m0i t -> sqrQRange mm m0i t }};
+let mont_sqr_w n wide red csi vr vp qr = step (str_concat "mont_sqr64: a^2 / R, limbs: " (show n)) (do {
+    a <- goal_intro "a"; mm <- goal_intro "m"; m0i <- goal_intro "m0i";
+    let st = {{ sqrRed mm m0i (sqrWide a) }};
+    goal_insert_and_specialize wide [a];
+    goal_insert_and_specialize red [mm, m0i, {{ sqrWide a }}];
+    goal_insert_and_specialize csi [{{ drop`{n} (sqrRed mm m0i (sqrWide a)).0 }}, {{ (sqrRed mm m0i (sqrWide a)).1 }}, mm];
+    goal_insert_and_specialize loop_bound [{{ 2 ^^ (64 * `n) : Integer }}, {{ valN a }}, {{ valN a }}, {{ sqrQ mm m0i (sqrWide a) }}, {{ valN mm }}, {{ stateVal (drop`{n} (sqrRed mm m0i (sqrWide a)).0, (sqrRed mm m0i (sqrWide a)).1) }}];
+    for [a, mm] (\x -> goal_insert_and_specialize vr [x]);
+    goal_insert_and_specialize vp [mm];
+    goal_insert_and_specialize qr [mm, m0i, {{ sqrWide a }}];
+    unfolding ["montSqrW", "montSqrK", "montSqr64", "sqrWideI", "sqrRedI", "pr", "condSubI", "loopBound", "valRange", "valPos", "sqrQRange"];
+    beta_reduce_goal;
+    w4_unint_z3 ["ti", "valN", "stateVal", "sqrRed", "sqrWide", "condSub64", "sqrQ"];
+  }) {{ \(a : [n][64]) mm m0i -> montSqrW a mm m0i }};
+let mont_sqr_mod n w vp vr = step (str_concat "mont_sqr64 mod m, limbs: " (show n)) (do {
+    a <- goal_intro "a"; mm <- goal_intro "m"; m0i <- goal_intro "m0i";
+    goal_insert_and_specialize w [a, mm, m0i];
+    goal_insert_and_specialize mod_mult [{{ valN (montSqr64 a mm m0i) * 2 ^^ (64 * `n) }}, {{ valN a * valN a }}, {{ montSqrK a mm m0i }}, {{ valN mm }}];
+    goal_insert_and_specialize vp [mm];
+    goal_insert_and_specialize vr [mm];
+    unfolding ["montSqrMod", "montSqrW", "modMultiple", "valPos", "valRange"];
+    beta_reduce_goal;
+    w4_unint_z3 ["valN", "montSqr64", "montSqrK", "modI"];
+  }) {{ \(a : [n][64]) mm m0i -> montSqrMod a mm m0i }};
+
+// The square's theorems at n limbs (with mont_proofs n's pieces: the
+// subtraction, ranges, distribution).
+let sqr_proofs n = do {
+    dl <- step (str_concat "a product with a sum, terms: " (show n)) (do { unfolding ["distribL", "sumW", "pr"]; w4_unint_z3 []; }) {{ \a (xs : [n]Integer) -> distribL a xs }};
+    dr <- step (str_concat "a sum with a product, terms: " (show n)) (do { unfolding ["distribR", "sumW", "pr"]; w4_unint_z3 []; }) {{ \(xs : [n]Integer) a -> distribR xs a }};
+    let n2 = eval_int {{ 2 * `n : [64] }};
+    vr <- val_range n;
+    vr2 <- val_range n2;
+    vp <- val_pos n;
+    vs <- step (str_concat "a value as a sum, limbs: " (show n)) (do { unfolding ["vsum", "valN", "sumW"]; w4_unint_z3 ["ti"]; }) {{ \(x : [n][64]) -> vsum x }};
+    cross <- sqr_cross n;
+    dbl <- sqr_double n2;
+    diag <- sqr_diag n;
+    sqid <- sq_id n;
+    wide <- sqr_wide n cross dbl diag sqid vs vr vr2;
+    rows <- for (idx n) (\i -> sqr_red_row n (eval_int i) dl);
+    lz <- low_zero n;
+    red <- sqr_red n rows lz dr;
+    sr <- sub_row n;
+    csi <- cond_sub n sr vr;
+    qr <- sqr_q_range n;
+    w <- mont_sqr_w n wide red csi vr vp qr;
+    md <- mont_sqr_mod n w vp vr;
+    return (w, md);
+};

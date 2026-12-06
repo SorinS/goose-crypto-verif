@@ -116,10 +116,11 @@ sel below x d = d ^ ((0 - below) && (x ^ d))
 // carry written to limb i + n (still zero there).
 crossRow : {n} (fin n, n >= 1, 64 >= width n) => [n][64] -> [2 * n][64] -> [64] -> [2 * n][64]
 crossRow a t i = update t' (i + `n) c
-  where
-    (t', c) = foldl step (t, 0) [0 .. n - 1]
-    step (tt, cc) j = if j > i then (update tt (i + j) s, k) else (tt, cc)
-      where (s, k) = macStep (tt @ (i + j)) (a @ i) (a @ j) cc
+  where (t', c) = foldl (crossStep a i) (t, 0) [0 .. n - 1]
+
+crossStep : {n} (fin n, n >= 1, 64 >= width n) => [n][64] -> [64] -> ([2 * n][64], [64]) -> [64] -> ([2 * n][64], [64])
+crossStep a i (t, c) j = if j > i then (update t (i + j) s, k) else (t, c)
+  where (s, k) = macStep (t @ (i + j)) (a @ i) (a @ j) c
 
 // The cross products, rows 0 .. n - 2, into a zero square.
 sqrCross : {n} (fin n, n >= 1, 64 >= width n) => [n][64] -> [2 * n][64]
@@ -150,11 +151,12 @@ sqrWide a = sqrDiag a (sqrDouble (sqrCross a))
 sqrRedRow : {n} (fin n, n >= 1, 64 >= width n) => [n][64] -> [64] -> ([2 * n][64], [64]) -> [64] -> ([2 * n][64], [64])
 sqrRedRow m m0i (t, hi) i = (update t' (i + `n) s, c3)
   where
-    mi = (t @ i) * m0i
-    (t', cr) = foldl step (t, 0) [0 .. n - 1]
-    step (tt, cc) j = (update tt (i + j) s', k)
-      where (s', k) = macStep (tt @ (i + j)) mi (m @ j) cc
+    (t', cr) = foldl (redStep m ((t @ i) * m0i) i) (t, 0) [0 .. n - 1]
     (s, c3) = addCarry3 (t' @ (i + `n)) cr hi
+
+redStep : {n} (fin n, n >= 1, 64 >= width n) => [n][64] -> [64] -> [64] -> ([2 * n][64], [64]) -> [64] -> ([2 * n][64], [64])
+redStep m mi i (t, c) j = (update t (i + j) s, k)
+  where (s, k) = macStep (t @ (i + j)) mi (m @ j) c
 
 sqrRed : {n} (fin n, n >= 1, 64 >= width n) => [n][64] -> [64] -> [2 * n][64] -> ([2 * n][64], [64])
 sqrRed m m0i t = foldl (sqrRedRow m m0i) (t, 0) (take`{n} [0 ...])

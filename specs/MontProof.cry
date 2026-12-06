@@ -238,3 +238,123 @@ loopBound r a b q m s = (0 <= a /\ 0 <= b /\ 0 <= q /\ q < r /\ 0 < m /\ ((a < m
 // Equal up to a multiple of m, equal mod m.
 modMultiple : Integer -> Integer -> Integer -> Integer -> Bit
 modMultiple x y k m = (m > 0 /\ x == y + k * m) ==> modI x m == modI y m
+
+/* -- the square -------------------------------------------------------------------- */
+
+// The cross products of row i, each at its weight W^(i + j).
+crossTerm : {n} (fin n, n >= 1, 64 >= width n) => [n][64] -> [64] -> Integer
+crossTerm a i = foldr (\j acc -> (if j > i then pr (ti (a @ i)) (ti (a @ j)) * 2 ^^ (64 * (toInteger i + toInteger j)) else 0) + acc)
+                      0 ([0 .. n - 1] : [n][64])
+
+// The states of a row of cross products before each step.
+crossSteps : {n} (fin n, n >= 1, 64 >= width n) => [n][64] -> [64] -> [2 * n][64] -> [n + 1]([2 * n][64], [64])
+crossSteps a i t = scanl (crossStep a i) (t, 0) [0 .. n - 1]
+
+crossRowI : {n} (fin n, n >= 1, 64 >= width n) => [n][64] -> [2 * n][64] -> [64] -> Bit
+crossRowI a t i = t @ (i + `n) == 0 ==> valN (crossRow a t i) == valN t + crossTerm a i
+
+// The states before each row of cross products, and the limb a row
+// writes its carry to, still zero.
+crossStates : {n} (fin n, n >= 1, 64 >= width n) => [n][64] -> [n]([2 * n][64])
+crossStates a = scanl (crossRow a) zero (take`{n - 1} [0 ...])
+
+crossZero : {n} (fin n, n >= 1, 64 >= width n) => [n][64] -> [64] -> Bit
+crossZero a i = (crossStates a @ i) @ (i + `n) == 0
+
+crossI : {n} (fin n, n >= 1, 64 >= width n) => [n][64] -> Bit
+crossI a = valN (sqrCross a) == foldr (\i acc -> crossTerm a i + acc) 0 (take`{n - 1} ([0 ...] : [inf][64]))
+
+// A limb doubled, the top bit of the one below shifted in.
+dblBV : [64] -> [64] -> Bit
+dblBV x top = top <= 1 ==> ((x >> 63) # ((x << 1) || top)) == zext x + zext x + zext top /\ x >> 63 <= 1
+
+dblI : [64] -> [64] -> Bit
+dblI x top = ti top <= 1 ==> ti ((x << 1) || top) + `W * ti (x >> 63) == 2 * ti x + ti top /\ ti (x >> 63) <= 1
+
+sqrDoubleI : {m} (fin m, m >= 1) => [m][64] -> Bit
+sqrDoubleI t = valN (sqrDouble t) + 2 ^^ (64 * `m) * ti ((t ! 0) >> 63) == 2 * valN t
+
+// A 64 x 64 product's value as its halves.
+mwI : [64] -> [64] -> Bit
+mwI a b = ti l + `W * ti h == pr (ti a) (ti b)
+  where (h, l) = mulWide a b
+
+// The squares, each at its weight W^(2i), and the carry out of the last.
+diagTerm : {n} (fin n, n >= 1, 64 >= width n) => [n][64] -> Integer
+diagTerm a = foldr (\x acc -> pr (ti x) (ti x) + `W * `W * acc) 0 a
+
+diagStates : {n} (fin n, n >= 1, 64 >= width n) => [n][64] -> [2 * n][64] -> [n + 1]([2 * n][64], [64])
+diagStates a t = scanl (sqrDiagStep a) (t, 0) (take`{n} [0 ...])
+
+sqrDiagI : {n} (fin n, n >= 1, 64 >= width n) => [n][64] -> [2 * n][64] -> Bit
+sqrDiagI a t = valN (sqrDiag a t) + 2 ^^ (128 * `n) * ti ((diagStates a t ! 0).1) == valN t + diagTerm a
+
+// The square as twice the cross products and the squares (over integers).
+sqId : {n} (fin n, n >= 1) => [n]Integer -> Bit
+sqId xs = pr (sumW xs) (sumW xs) == 2 * cross + diag
+  where
+    cross = sum [ if j > i then pr (xs @ i) (xs @ j) * 2 ^^ (64 * (i + j)) else 0 | i <- [0 .. n - 1] : [n]Integer, j <- [0 .. n - 1] : [n]Integer ]
+    diag = sum [ pr (xs @ i) (xs @ i) * 2 ^^ (128 * i) | i <- [0 .. n - 1] : [n]Integer ]
+
+// The square of n limbs, 2n limbs: a^2 exactly.
+sqrWideI : {n} (fin n, n >= 1, 64 >= width n) => [n][64] -> Bit
+sqrWideI a = valN (sqrWide a) == pr (valN a) (valN a)
+
+// Before reduction row i: the limbs, and hi pending at limb i + n.
+redVal : {n} (fin n, n >= 1, 64 >= width n) => [64] -> ([2 * n][64], [64]) -> Integer
+redVal i (t, hi) = valN t + 2 ^^ (64 * (toInteger i + `n)) * ti hi
+
+sqrRedSteps : {n} (fin n, n >= 1, 64 >= width n) => [n][64] -> [64] -> ([2 * n][64], [64]) -> [64] -> [n + 1]([2 * n][64], [64])
+sqrRedSteps m m0i (t, hi) i = scanl (redStep m ((t @ i) * m0i) i) (t, 0) [0 .. n - 1]
+
+sqrRedRowI : {n} (fin n, n >= 1, 64 >= width n) => [n][64] -> [64] -> ([2 * n][64], [64]) -> [64] -> Bit
+sqrRedRowI m m0i (t, hi) i = ti hi <= 1 ==>
+    (redVal (i + 1) st' == redVal i (t, hi) + 2 ^^ (64 * toInteger i) * pr (ti ((t @ i) * m0i)) (valN m) /\ ti st'.1 <= 1)
+  where st' = sqrRedRow m m0i (t, hi) i
+
+// A row's first step clears limb i.
+macZero : [64] -> [64] -> [64] -> Bit
+macZero t m0 m0i = m0i * m0 == 0 - 1 ==> (macStep t (t * m0i) m0 0).0 == 0
+
+sqrRedStates : {n} (fin n, n >= 1, 64 >= width n) => [n][64] -> [64] -> [2 * n][64] -> [n + 1]([2 * n][64], [64])
+sqrRedStates m m0i t = scanl (sqrRedRow m m0i) (t, 0) (take`{n} [0 ...])
+
+// The reduction's multiple of m, and its low limbs zero.
+sqrQ : {n} (fin n, n >= 1, 64 >= width n) => [n][64] -> [64] -> [2 * n][64] -> Integer
+sqrQ m m0i t = foldr (\(st, i) acc -> ti ((st.0 @ i) * m0i) + `W * acc) 0 (zip (take`{n} (sqrRedStates m m0i t)) (take`{n} ([0 ...] : [inf][64])))
+
+sqrRedI : {n} (fin n, n >= 1, 64 >= width n) => [n][64] -> [64] -> [2 * n][64] -> Bit
+sqrRedI m m0i t = m0i * (m @ 0) == 0 - 1 ==>
+    (2 ^^ (64 * `n) * stateVal (drop`{n} st.0, st.1) == valN t + pr (sqrQ m m0i t) (valN m))
+  where st = sqrRed m m0i t
+
+// The whole square, as montMulW.
+montSqrK : {n} (fin n, n >= 1, 64 >= width n) => [n][64] -> [n][64] -> [64] -> Integer
+montSqrK a m m0i = sqrQ m m0i (sqrWide a) - (if s >= valN m then 2 ^^ (64 * `n) else 0)
+  where
+    st = sqrRed m m0i (sqrWide a)
+    s = stateVal (drop`{n} st.0, st.1)
+
+montSqrW : {n} (fin n, n >= 1, 64 >= width n) => [n][64] -> [n][64] -> [64] -> Bit
+montSqrW a m m0i = (m0i * (m @ 0) == 0 - 1 /\ valN a < valN m) ==>
+    (valN r < valN m /\ valN r * 2 ^^ (64 * `n) == valN a * valN a + montSqrK a m m0i * valN m)
+  where r = montSqr64 a m m0i
+
+montSqrMod : {n} (fin n, n >= 1, 64 >= width n) => [n][64] -> [n][64] -> [64] -> Bit
+montSqrMod a m m0i = (m0i * (m @ 0) == 0 - 1 /\ valN a < valN m) ==>
+    (valN r < valN m /\ modI (valN r * 2 ^^ (64 * `n)) (valN m) == modI (valN a * valN a) (valN m))
+  where r = montSqr64 a m m0i
+
+// The square's sums, and its bound.
+vsum : {n} (fin n) => [n][64] -> Bit
+vsum x = valN x == sumW (map ti x)
+
+sqLt : Integer -> Integer -> Bit
+sqLt a r = (0 <= a /\ a < r) ==> pr a a < r * r
+
+sqrQRange : {n} (fin n, n >= 1, 64 >= width n) => [n][64] -> [64] -> [2 * n][64] -> Bit
+sqrQRange m m0i t = 0 <= sqrQ m m0i t /\ sqrQ m m0i t < 2 ^^ (64 * `n)
+
+// The low n limbs after the reduction are zero.
+lowZero : {n} (fin n, n >= 1, 64 >= width n) => [n][64] -> [64] -> [2 * n][64] -> Bit
+lowZero m m0i t = m0i * (m @ 0) == 0 - 1 ==> take`{n} (sqrRed m m0i t).0 == zero

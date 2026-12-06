@@ -1,0 +1,27 @@
+// goose-crypto's Montgomery multiplication on 64-bit limbs (bignum/mont.goose's
+// mont_mul64, with cond_sub64, and mont_sqr64) at the widths of RSA's and finite-field
+// DH's moduli and primes that the exponentiation's 64-bit kernels take:
+// 8, 16 and 32 limbs (512, 1024 and 2048 bits: RSA-2048's primes are 16
+// limbs, its modulus 32). As proofs/mont.saw at 4 and 6 limbs: the C
+// computes specs/MontLimbs.cry's montMul64, which is a b / R mod m below m
+// (specs/MontProof.cry's montMulMod and montMulW). The pieces are in
+// proofs/mont_common.saw.
+//
+// Build: GOOSE_FLAGS="--no-inline-fns -O0" scripts/bitcode.sh mont
+
+include "mont_common.saw";
+
+(mmw8, mmm8) <- mont_proofs 8;
+(mmw16, mmm16) <- mont_proofs 16;
+(mmw32, mmm32) <- mont_proofs 32;
+(cs8, mm8) <- width 8 "bignum_mont_mul64_g6_13" "bignum_cond_sub64_g6_14";
+(cs16, mm16) <- width 16 "bignum_mont_mul64_g6_16" "bignum_cond_sub64_g6_17";
+(cs32, mm32) <- width 32 "bignum_mont_mul64_g6_19" "bignum_cond_sub64_g6_20";
+(sqw8, sqm8) <- sqr_proofs 8;
+(sqw16, sqm16) <- sqr_proofs 16;
+(sqw32, sqm32) <- sqr_proofs 32;
+sq8 <- width_sqr 8 "bignum_mont_sqr64_g6_25" cs8;
+sq16 <- width_sqr 16 "bignum_mont_sqr64_g6_55" cs16;
+sq32 <- width_sqr 32 "bignum_mont_sqr64_g6_28" cs32;
+
+print "Proved: the C of mont_mul64 (with cond_sub64) and of mont_sqr64 at 8, 16 and 32 limbs computes MontLimbs.cry's montMul64 and montSqr64, which are a b / R and a^2 / R mod m below m (MontProof.cry's montMulMod, montMulW, montSqrMod, montSqrW), given mulInt";
