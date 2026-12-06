@@ -113,6 +113,9 @@ CRYPTOLPATH=../specs/cryptol-specs:../specs saw sha256.saw
 
 ## Status
 
+[VERIFIED.md](VERIFIED.md) tracks, primitive by primitive, what is proved,
+under which assumptions, when it last ran, and what is not verified yet.
+
 Proved, with the bitcode built by a goose that has the draft
 `--no-inline-fns` patch (`GOOSE_FLAGS=--no-inline-fns`), which keeps
 goose-crypto's `inline fn`s as functions so that each is proved once and used as

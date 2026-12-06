@@ -1,0 +1,80 @@
+# What is verified
+
+A tracker: for each of goose-crypto's primitives, whether its C is proved
+against a standard, with which proof, under which assumptions, and when the
+proof last ran. The README's [Status](README.md#status) has the details of
+each proof (functions, lengths, specs); this file is the overview, kept up
+to date as proofs are added and run.
+
+Every proof is about the LLVM IR clang -O0 makes of goose's C (built with
+the draft `--no-inline-fns` patch), at the lengths and input ranges the
+README lists, and shows besides that the code reaches none of the
+runtime's failures (bounds, asserts) on those inputs. It trusts clang's
+optimizer and goose's C generation.
+
+## Proved
+
+| Primitive | Proof | Against | Assumes | Last run |
+|---|---|---|---|---|
+| ChaCha20 block | `chacha20` | RFC 8439 (cryptol-specs) | | 2026-12-05, macOS arm64, 5 s |
+| ChaCha20 encryption, Poly1305, ChaCha20-Poly1305 encryption (C) | `chacha20_aead` | their Cryptol forms | | not run since `le128` changed `ChaCha20Aead.cry`: running |
+| Poly1305, ChaCha20-Poly1305 encryption (Cryptol level) | `poly1305_fips` | RFC 8439 | **admits** `mulInt`: a 64×64-bit product's integer value | 2026-12-05, macOS arm64, 1 min |
+| SHA-256 compression | `sha256` | FIPS 180-4 | rotation counts as goose-crypto passes them | 2026-12-05, macOS arm64, 7 s |
+| SHA-256, HMAC-SHA-256 (C) | `sha256_hash` | their Cryptol forms | | 2026-12-05, macOS arm64, 16 s |
+| SHA-256, HMAC-SHA-256 (Cryptol level) | `sha256_hash_fips` | cryptol-specs | | 2026-12-05, macOS arm64, 33 s |
+| Keccak-f[1600] | `keccak` | FIPS 202 | | 2026-12-05, macOS arm64, 52 s |
+| SHA3-256/512, SHAKE256 at ML-KEM's lengths (Cryptol level) | `sha3` | cryptol-specs | | running |
+| SHA3-256/512, SHAKE256 at ML-KEM's lengths (C) | `mlkem_hash` | their Cryptol forms | | running |
+| ML-KEM encodings, compression | `mlkem` | FIPS 203 | | 2026-12-05, macOS arm64, 4 min |
+| ML-KEM CBD sampling | `mlkem_cbd` | FIPS 203 | | 2026-12-05, macOS arm64, 4 min |
+| ML-KEM SampleNTT, a block at a time (Cryptol level) | `mlkem_rej` | FIPS 203 | | 2026-12-05, macOS arm64, 1 s |
+| ML-KEM NTT, NTT⁻¹ | `mlkem_ntt` | FIPS 203 | inputs in (−q, q); **admits** `recip 128 == 3303` in Z q (SAW cannot evaluate `recip` there) | running |
+| ML-KEM multiplication in the NTT domain | `mlkem_basemul` | FIPS 203 | a in [0, 2¹²), \|b\| < q/2 | running |
+| ML-KEM K-PKE (C) | `mlkem_kpke` | its Cryptol forms | | running |
+| ML-KEM K-PKE (Cryptol level) | `mlkem_kpke_fips` | FIPS 203 | cites the NTT, basemul and CBD proofs (admitted here, proved there) | running |
+| ML-KEM KeyGen, Encaps, Decaps (C) | `mlkem_kem` | their Cryptol forms | cites the K-PKE, matrix, decode12 and hash proofs | running |
+| ML-KEM (Cryptol level) | `mlkem_kem_fips` | FIPS 203's internal algorithms and input checks | cites the K-PKE proof | running |
+
+"Running": started 2026-12-06 13:00 UTC on Linux x86-64 (SAW 1.6 with
+its solvers, in an Ubuntu 24.04 container), the first run of these proofs
+since the last changes to what they read. The column is updated with each
+result.
+
+## Partly verified
+
+- **ChaCha20-Poly1305 decryption**: proved down to `Poly1305Limbs.cry`'s
+  `aeadDecryptImpl`, not compared with an RFC 8439 decryption, which
+  cryptol-specs does not have. Its tag is the proved Poly1305 and its
+  plaintext the proved ChaCha20.
+- **SHA-256 over four blocks at once** (`sha256_blocks4`), **ChaCha20's
+  SIMD kernels** and the other **C-shim kernels** (AES, GCM, CLMUL, the
+  SHA instructions): not proved; the scalar paths they replace are.
+
+## Not verified yet
+
+In the order planned (the user's: new proofs one cipher at a time, run on
+the Linux box as they are written):
+
+| Primitive | goose-crypto | Notes |
+|---|---|---|
+| X25519 | `x25519` | field arithmetic mod 2²⁵⁵−19 first, then the ladder |
+| Ed25519 | `ed25519` | shares X25519's field |
+| P-256, P-384 (ECDH, ECDSA) | `ec`, `p256_table`, `mont` | Montgomery field arithmetic first |
+| RSA | `rsa`, `mont` | Montgomery multiplication and exponentiation |
+| Finite-field DH | `ffdh` | over the same modular arithmetic as RSA |
+| P-521, secp256k1, X448, Ed448 | `ec`, `x448`, `ed448` | after P-256 and Curve25519 |
+| AES, AES-GCM, CTR, CBC | `aes`, `gcm`, `modes` | cryptol-specs has AES; GCM to write |
+| SHA-1, SHA-512, HMAC-SHA-512 | `sha1`, `sha512`, `hmac` | as SHA-256 was done |
+| SHA-3 and SHAKE at every length | `sha3` | proved today at ML-KEM's lengths only |
+| ML-DSA, SLH-DSA | `mldsa`, `slhdsa` | after ML-KEM |
+| HKDF, PBKDF2, scrypt, Argon2, bcrypt | `kdf`, `argon2`, `bcrypt` | over the proved hashes |
+| BLAKE2, HPKE, NaCl, KMAC, CMAC, CCM, key wrap | `blake2`, `hpke`, `nacl`, `kmac`, `cmac`, `ccm`, `keywrap` | |
+| Legacy: MD4, MD5, RIPEMD-160, DES, RC2, RC4, Blowfish, CAST5, Camellia, Twofish, TEA, Salsa20, DSA, Shamir | | as needed |
+
+## How to update this file
+
+After `make NAME` or `make all`, copy each result line from
+`build/proofs/NAME.ok` ("proved in … min … s, n admitted") into the table
+with the date and the machine, and move a primitive from "Not verified
+yet" to "Proved" when its proof lands. `make list` shows what holds for
+the current files.
