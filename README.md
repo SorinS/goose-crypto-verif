@@ -12,9 +12,12 @@ far it proves ML-KEM (ML-KEM-512, -768 and -1024: key generation from a
 seed, encapsulation and decapsulation, in C, equal to FIPS 203's internal
 algorithms, given its matrix sampling and three runtime primitives SAW
 cannot execute), and SHA-256, HMAC-SHA-256, ChaCha20 encryption, Poly1305
-and ChaCha20-Poly1305 encryption at the lengths proved, and X25519's field
-arithmetic mod 2^255 - 19 (Poly1305 and X25519's field given one admitted
-fact, the integer value of a 64 x 64 product):
+and ChaCha20-Poly1305 encryption at the lengths proved, X25519's field
+arithmetic mod 2^255 - 19, and the Montgomery multiplication, squaring and
+modular exponentiation under RSA, finite-field DH and the NIST curves'
+generic field paths (Poly1305, X25519's field and the Montgomery
+arithmetic given one admitted fact, the integer value of a 64 x 64
+product):
 [Status](#status) lists what is proved and what is assumed.
 
 ## Layout
@@ -52,6 +55,17 @@ fact, the integer value of a 64 x 64 product):
     they compute mod p = 2^255 - 19 (in integers and in Z p, with the limb
     bounds each accepts and returns), the chain in Z p, and the lemmas the
     proof goes through.
+  - `MontLimbs.cry`: Montgomery multiplication (CIOS), squaring and the
+    conditional subtraction as goose-crypto computes them on 64-bit limbs.
+    `MontProof.cry`: what they compute (a b / R mod m, as `montMulMod` and
+    `montSqrMod`, and with the multiple of m named) and the lemmas the
+    proof goes through. `MontExp.cry`: the exponentiations (the table,
+    the 4-bit windows, -1/m by Newton's iteration). `MontExpProof.cry`:
+    `powMod`, x^e mod m by e's bits from the top, and what the windowed
+    exponentiation is proved to compute, through representatives in
+    Montgomery form and facts about mod with m symbolic. `RSAPrim.cry`:
+    RFC 8017's RSAEP and RSADP as `powMod`, checked against cryptol-specs'
+    (`proofs/rsa_spec.icry`).
   - `MLKEMPoly.cry`: FIPS 203's encodings and compression, and bit-vector
     forms of them, each proved equal to its FIPS function.
   - `MLKEMNTT.cry`: FIPS 203's NTT, NTT^-1 and MultiplyNTTs, and the i16,
@@ -150,6 +164,9 @@ an override:
 | ML-KEM (Cryptol level) | `MLKEMKEM.cry`'s `keysFromSeedBV`, `encapsBV`, `decapsBV` (goose-crypto's `mlkem_keys_from_seed`, `mlkem_encaps_with`, `mlkem_decaps_dk`), for k = 2, 3, 4 | FIPS 203's ML-KEM.KeyGen_internal, Encaps_internal and Decaps_internal (`MLKEMFIPS.cry`): G, H and J as the lane sponges through `proofs/sha3.saw`'s lemmas, then the K-PKE theorems above; and `ekOK`, `dkOK` are FIPS 203's input checks (`proofs/mlkem_kem_fips.saw`) | 10 min |
 | ML-KEM (C) | `mlkem_keys_from_seed_into`, `mlkem_encaps_with_into`, `mlkem_decaps_dk_into`, for k = 2, 3, 4, with `mlkem_ek_ok` proved and the K-PKE, matrix, decode12 and hash overrides cited from their files | `MLKEMKEM.cry`'s forms on the inputs they accept; false and nothing written for the others (`proofs/mlkem_kem.saw`) | 37 min |
 | X25519 field arithmetic | `fe_add`, `fe_sub`, `fe_sub_lazy`, `fe_carry` (`fe_carry_limbs`), `fe_mul`, `fe_sq`, `fe_mul_a24` (with `fe_mac`, `fe_reduce_wide`, `cpu::mul_wide`, `cpu::add_carry`), `fe_cswap`, `fe_from_bytes`, `fe_to_bytes`, `fe_sqn`, `fe_invert` | `X25519Limbs.cry`'s limb forms, each proved to be its operation mod p = 2^255 - 19 in Z p (`X25519Proof.cry`): `fe_mul`, `fe_sq` and `fe_mul_a24` for limbs below 2^54, `fe_sub` for a minuend below 2^63 and a subtrahend up to 2^55 - 304, `fe_add` (exact) below 2^63, `fe_carry` for any limbs, each returning limbs below 2^51 + 2^18 (two such added are below 2^54 again); `fe_to_bytes` the canonical encoding, the value mod p, for any limbs; `fe_from_bytes` the 32 bytes' value with the top bit dropped; `fe_cswap` a swap for bit 1 and none for 0. And `fe_sqn` (at the n `fe_invert` passes) and `fe_invert`: for limbs below 2^54, `fe_invert`'s ref10 addition chain of squarings and products in Z p (`invChainZ`), each value reduced; that the chain is z^(p - 2) is not proved yet. A 64 x 64 product's integer value ADMITTED (Poly1305's `mulInt`) (`proofs/x25519_field.saw`) | 3 min 40 s |
+| Montgomery multiplication and squaring | `mont_mul64` (with `cond_sub64`, `cpu::mul_wide`, `cpu::add_carry`, `cpu::sub_borrow`) at 4, 6 and 9 limbs, `mont_sqr64` at 6 and 9 (P-256's, P-384's and P-521's generic field paths) | `MontLimbs.cry`'s `montMul64` and `montSqr64`, each proved (`MontProof.cry`) to be below m and a b / R mod m (`montMulMod`: r < m and r R mod m = a b mod m, R = 2^(64 n)) for m0i m_0 = -1 mod 2^64 and a or b below m (the square: a below m), and with the multiple of m named (`montMulW`, `montSqrW`): a row is its 64 x 64 steps' integer identities chained, the loop its passes', the products kept opaque; a 64 x 64 product's integer value ADMITTED (`mulInt`) (`proofs/mont.saw`, pieces in `proofs/mont_common.saw`) | 2 min |
+| The same at RSA's widths | `mont_mul64` and `mont_sqr64` at 8, 16 and 32 limbs (512, 1024, 2048 bits) | as above (`proofs/mont_rsa.saw`) | 30 min |
+| Modular exponentiation | `mont_modexp64` (the kernel `mont_modexp` runs for moduli of 2N 32-bit limbs) at 8 limbs with 32- and 512-bit exponents (`proofs/mont_exp.saw`), at 16 limbs with 1024-bit and 32 limbs with 256- and 2048-bit exponents (`proofs/mont_exp_rsa.saw`), over the cited `mont_mul64` and `mont_sqr64` | `MontExp.cry`'s `modExp64`, proved (`MontExpProof.cry`'s `modExpI`) to be `powMod`, x^e mod m by e's bits from the top, for odd m > 1, x < m and r2 = R^2 mod m: the table holds x^k R, each window's four squarings and product are four of the specification's steps, runs of windows compose, `mont_m0i64` is -1/m mod 2^64; `powMod` is cryptol-specs' RSAEP and RSADP on its 2048-bit test key (`proofs/rsa_spec.icry`, evaluation) | 10 min, 1 h |
 
 Each proof also shows that the function cannot reach the runtime's
 failures (bounds, asserts) on the inputs it covers.
@@ -184,6 +201,26 @@ What is checked rather than proved:
   and products as the C does them); that the chain is z^(p - 2), RFC
   7748's inversion, is a fact about exponents the solvers do not prove,
   and is not proved yet.
+- The Montgomery proofs admit the same fact, `mulInt`, for each 64 x 64
+  product, and nothing else. They hold at the widths proved (4, 6, 9 limbs
+  in `mont`; 8, 16, 32 in `mont_rsa`): SAW proves at fixed sizes. The
+  multiplication's C at 32 limbs takes 3 min to execute symbolically, its
+  value seconds per lemma; the exponentiation's C takes 6 min for 128
+  windows at 8 limbs. `cpu::mul_wide`, `cpu::add_carry` and
+  `cpu::sub_borrow` are C in goose-crypto's `bignum/src/cpu.h`; the proofs
+  cover them as clang compiles them here (the `unsigned __int128` and
+  `__builtin_addcll` paths), not the TinyCC, MSVC or older-GCC fallbacks.
+- The exponentiation proofs (`mont_exp`, `mont_exp_rsa`) cite
+  `mont_rsa`'s theorems (the C of `mont_mul64`, `mont_sqr64` and their
+  values mod m) and assume `ct_barrier_u32` returns its input. Their r2 =
+  R^2 mod m is a precondition (`mont_r2`, which computes it, is not proved
+  yet), and so is m0i's correctness for the multiplication alone (the
+  exponentiation computes m0i itself, and that is proved). Solvers here
+  reason mod a symbolic m only from facts proved over plain integers
+  (adding a multiple of m, by cvc5; the definition of division; equal
+  residues times c), instantiated, the window's algebra then a matter of
+  normalizing polynomials; What4's z3 gave a spurious counterexample for
+  the table selection, which SBV's z3 proves.
 - ChaCha20-Poly1305 decryption is proved down to `Poly1305Limbs.cry`'s
   `aeadDecryptImpl` (the plaintext when the tag is `polyImpl`'s, zeros when
   not), which is not compared with an RFC 8439 decryption:
@@ -293,8 +330,11 @@ pieces of ChaCha20 and SHA-256, and X25519's field arithmetic. In particular:
   arithmetic is proved, and the inversion as its addition chain, not as
   z^(p - 2); not the ladder or the function),
   Ed25519, X448, Ed448, the NIST and brainpool curves (ECDH, ECDSA), RSA, DSA,
-  ML-DSA, SLH-DSA, HPKE, NaCl; the bignum arithmetic under RSA and the
-  curves (Montgomery multiplication, exponentiation, inversion).
+  ML-DSA, SLH-DSA, HPKE, NaCl (of RSA and finite-field DH, the Montgomery
+  multiplication and the exponentiation kernel are proved, not the
+  operations over them); the rest of the bignum arithmetic (`mont_modexp`'s
+  dispatch, `mont_modexp_public64`, `mont_r2`, `mont_reduce`, the 32-bit
+  `mont_mul`, inversion).
 - **Constant time.** The proofs are about values, not timing; goose-crypto's
   `ct_audit` and the dudect runs from gslib's hardening work are the only
   checks of that.
