@@ -36,3 +36,27 @@ export "verif_store64" fn store(a: const u64[4]&, x: u32[8]&) { bignum::store64(
 export "verif_p256_pow" fn pow(x: const u64[4]&, e: const u32[8]&, m: const u64[4]&, m0i: u64, r2: const u64[4]&, r: u64[4]&) {
     r = bignum::fx_pow(x, e[..], m, m0i, r2, true);
 }
+
+// The point formulas the engine uses on P-256 (a = -3): Jacobian doubling
+// (fx_jdbl), addition (fx_jadd, made complete for the one addition that
+// needs it by fx_jadd_complete), mixed addition of an affine point
+// (fx_jmadd), and the conversions from and to the projective coordinates
+// of EcPoint (fx_to_jac, fx_from_jac). k is the curve at u64[4].
+export "verif_jdbl" fn jdbl(k: const bignum::FCurve<u64[4]>&, p: const bignum::FPoint<u64[4]>&, r: bignum::FPoint<u64[4]>&) {
+    r = bignum::fx_jdbl(k, p);
+}
+export "verif_jadd" fn jadd(k: const bignum::FCurve<u64[4]>&, p: const bignum::FPoint<u64[4]>&, q: const bignum::FPoint<u64[4]>&, r: bignum::FPoint<u64[4]>&) {
+    r = bignum::fx_jadd(k, p, q);
+}
+export "verif_jadd_complete" fn jadd_complete(k: const bignum::FCurve<u64[4]>&, p: const bignum::FPoint<u64[4]>&, q: const bignum::FPoint<u64[4]>&, r: bignum::FPoint<u64[4]>&) {
+    r = bignum::fx_jadd_complete(k, p, q);
+}
+export "verif_jmadd" fn jmadd(k: const bignum::FCurve<u64[4]>&, p: const bignum::FPoint<u64[4]>&, q: const bignum::FPoint<u64[4]>&, r: bignum::FPoint<u64[4]>&) {
+    r = bignum::fx_jmadd(k, p, q);
+}
+export "verif_to_jac" fn to_jac(k: const bignum::FCurve<u64[4]>&, p: const bignum::FPoint<u64[4]>&, r: bignum::FPoint<u64[4]>&) {
+    r = bignum::fx_to_jac(k, p);
+}
+export "verif_from_jac" fn from_jac(k: const bignum::FCurve<u64[4]>&, p: const bignum::FPoint<u64[4]>&, r: bignum::FPoint<u64[4]>&) {
+    r = bignum::fx_from_jac(k, p);
+}

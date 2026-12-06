@@ -1,0 +1,343 @@
+/*
+ * What P256Limbs.cry's field operations compute, and the lemmas
+ * proofs/p256_field.saw proves them through.
+ *
+ * A field element is four 64-bit limbs, little-endian; its value, val f
+ * = sum f[i] 2^(64 i), is an integer, and fz f that value in Z p, p =
+ * 2^256 - 2^224 + 2^192 + 2^96 - 1. goose-crypto keeps every element
+ * below p ("canonical") and in Montgomery form, x R mod p with R = 2^256:
+ * the element a canonical f stands for is mv f = fz f / R (fz f times
+ * R^-1, a constant here). Each operation is stated for canonical inputs
+ * and returns a canonical output: p256_mul and p256_sqr multiply in that
+ * form (mv (p256Mul a b) = mv a mv b), fx_add_mod and fx_sub_mod add and
+ * subtract (in either form).
+ *
+ * As in Poly1305Proof.cry and X25519Proof.cry, solvers do not relate
+ * 64-bit vectors to integers in general, but do for a few shapes
+ * (Poly1305Proof's zextB, catB, rangeB, addZ, and addG derived from
+ * them), so each step of the C (an add_carry, a sub_borrow, a mul_wide)
+ * gets its integer meaning once, as a lemma, with toInteger kept opaque
+ * (Poly1305Proof's ti); the integer meaning of a 64 x 64 product is
+ * Poly1305Proof's mulInt, ADMITTED there and here. Everything above the
+ * steps is then linear integer arithmetic over the steps' values (and
+ * polynomial identities over plain integers), instantiated.
+ */
+module P256Proof where
+
+import Poly1305Limbs (mul128, mulWide)
+import Poly1305Proof (ti, zextB, catB, rangeB, addZ, addG, mulInt, mulBound)
+import P256Limbs
+
+type P = 2 ^^ 256 - 2 ^^ 224 + 2 ^^ 192 + 2 ^^ 96 - 1
+
+/* -- values ------------------------------------------------------------------------- */
+
+// The value of limbs, little-endian: ti f[0] + 2^64 (ti f[1] + ...).
+val : {n} (fin n) => [n][64] -> Integer
+val f = foldr (\x acc -> ti x + 2 ^^ 64 * acc) 0 f
+
+// Below p: what every operation takes and returns.
+canon : Fe -> Bit
+canon f = val f < `P
+
+// The value in Z p, and the element it stands for in Montgomery form
+// (R^-1 mod p is RINV).
+fz : Fe -> Z P
+fz f = fromInteger (val f)
+
+RINV : Integer
+RINV = 115792089183396302114378112356516095823261736990586219612555396166510339686400
+
+rinv : Z P
+rinv = fromInteger RINV
+
+cR : Z P
+cR = fromInteger (2 ^^ 256)
+
+// Times R^-1, named so that proofs can keep it opaque.
+zr : Z P -> Z P
+zr x = x * rinv
+
+mv : Fe -> Z P
+mv f = zr (fz f)
+
+// 1 and R^2 mod p as limbs: from_mont multiplies by the one, to_mont by
+// the other (the curve's c.r2p).
+oneL : Fe
+oneL = [1, 0, 0, 0]
+
+r2L : Fe
+r2L = reverse (split (fromInteger ((2 ^^ 512) % `P) : [256]))
+
+/* -- the CPU's steps in integers ---------------------------------------------------- */
+
+// add_carry with a carry in of 0 or 1: its 65-bit sum.
+adcSum : [64] -> [64] -> [64] -> Bit
+adcSum a b c = c <= 1 ==> ((adc a b c).0 == drop`{1} s /\ (adc a b c).1 == zext (take`{1} s))
+  where s = (zext a + zext b : [65]) + zext c
+
+adcInt : [64] -> [64] -> [64] -> Bit
+adcInt a b c = c <= 1 ==>
+    (ti (adc a b c).0 + 2 ^^ 64 * ti (adc a b c).1 == ti a + ti b + ti c /\ (adc a b c).1 <= 1)
+
+// sub_borrow undone by add_carry.
+sbbAdc : [64] -> [64] -> [64] -> Bit
+sbbAdc a b c = c <= 1 ==> ((adc d b c).0 == a /\ (adc d b c).1 == (sbb a b c).1)
+  where d = (sbb a b c).0
+
+sbbInt : [64] -> [64] -> [64] -> Bit
+sbbInt a b c = c <= 1 ==>
+    (ti (sbb a b c).0 + ti b + ti c == ti a + 2 ^^ 64 * ti (sbb a b c).1 /\ (sbb a b c).1 <= 1)
+
+// mul_wide: the high and low halves' value (mulInt, through mul128's halves).
+mwInt : [64] -> [64] -> Bit
+mwInt a b = 2 ^^ 64 * ti (mulWide a b).0 + ti (mulWide a b).1 == ti a * ti b
+
+// One step of a row.
+macInt : [64] -> [64] -> [64] -> [64] -> Bit
+macInt t c x y = ti (macStep t c x y).0 + 2 ^^ 64 * ti (macStep t c x y).1 == ti t + ti x * ti y + ti c
+
+// Shifts by 32 (p256_step's t[0] 2^96 split over two limbs).
+shiftInt : [64] -> Bit
+shiftInt x = ti (x << 32) + 2 ^^ 64 * ti (x >> 32) == 2 ^^ 32 * ti x
+
+shiftCat : [64] -> Bit
+shiftCat x = x << 32 == drop`{32} x # (0 : [32]) /\ x >> 32 == (0 : [32]) # take`{32} x /\ x == take`{32} x # drop`{32} x
+
+// A limb of dbl8: shifted left by one with the top bit of the limb below.
+dblLimb : [64] -> [64] -> Bit
+dblLimb x y = ti ((x << 1) || (y >> 63)) + 2 ^^ 64 * ti (x >> 63) == 2 * ti x + ti (y >> 63) /\ y >> 63 <= 1
+
+dblCat : [64] -> [64] -> Bit
+dblCat x y = (x << 1) || (y >> 63) == drop`{1} x # take`{1} y /\ x >> 63 == zext (take`{1} x)
+          /\ y >> 63 == zext (take`{1} y) /\ x == take`{1} x # drop`{1} x
+
+// cond_sub64's and fx_sub_mod's selections by a mask 0 - k, k <= 1.
+selLimb : [64] -> [64] -> [64] -> Bit
+selLimb k r d = k <= 1 ==> d ^ ((0 - k) && (r ^ d)) == (if k == 1 then r else d)
+
+maskLimb : [64] -> [64] -> Bit
+maskLimb k y = k <= 1 ==> y && (0 - k) == (if k == 1 then y else 0)
+
+// The constants' values.
+constTi : Bit
+constTi = ti (0 : [64]) == 0 /\ ti (1 : [64]) == 1 /\ ti (0xffffffffffffffff : [64]) == 2 ^^ 64 - 1
+       /\ ti (0x00000000ffffffff : [64]) == 2 ^^ 32 - 1 /\ ti stepC == 2 ^^ 64 - 2 ^^ 32 + 1
+
+pVal : Bit
+pVal = val pLimbs == `P
+
+/* -- rows, the product, the square ------------------------------------------------- */
+
+rowInt : {n} (fin n, n >= 1) => [n][64] -> [n][64] -> [64] -> Bit
+rowInt ts as bi = val (row ts as bi) == val ts + val as * ti bi
+
+rowSqInt : {n} (fin n, n >= 1) => [n][64] -> [n][64] -> [64] -> Bit
+rowSqInt ts as ai = val (rowSq ts as ai) == val ts + ti ai * val as
+
+mulTInt : Fe -> Fe -> Bit
+mulTInt a b = val (mulT a b) == val a * val b
+
+// The square's parts: the cross products a[i] a[j], i < j, and the squares.
+crossI : [4]Integer -> Integer
+crossI [x0, x1, x2, x3] = 2 ^^ 64 * x0 * x1 + 2 ^^ 128 * x0 * x2 + 2 ^^ 192 * (x0 * x3 + x1 * x2)
+                        + 2 ^^ 256 * x1 * x3 + 2 ^^ 320 * x2 * x3
+
+diagI : [4]Integer -> Integer
+diagI [x0, x1, x2, x3] = x0 * x0 + 2 ^^ 128 * x1 * x1 + 2 ^^ 256 * x2 * x2 + 2 ^^ 384 * x3 * x3
+
+tis : Fe -> [4]Integer
+tis f = [ ti x | x <- f ]
+
+crossInt : Fe -> Bit
+crossInt a = val (sqrCross a) == crossI (tis a) /\ (sqrCross a) @ 7 == 0
+
+dbl8Int : [8][64] -> Bit
+dbl8Int t = val (dbl8 t) + 2 ^^ 512 * ti ((t @ 7) >> 63) == 2 * val t
+
+// sqrDiag's last carry, which it drops.
+diagCarry : Fe -> [8][64] -> [64]
+diagCarry a t = foldl (\c i -> (adc (t @ (2 * i + 1)) (mulWide (a @ i) (a @ i)).0 (adc (t @ (2 * i)) (mulWide (a @ i) (a @ i)).1 c).1).1) 0 [0 .. 3 : [3]]
+
+diagInt : Fe -> [8][64] -> Bit
+diagInt a t = val (sqrDiag a t) + 2 ^^ 512 * ti (diagCarry a t) == val t + diagI (tis a)
+
+// The polynomial identities, over plain integers.
+sqPoly : [4]Integer -> Bit
+sqPoly xs = 2 * crossI xs + diagI xs == v * v
+  where v = xs @ 0 + 2 ^^ 64 * (xs @ 1 + 2 ^^ 64 * (xs @ 2 + 2 ^^ 64 * xs @ 3))
+
+sqrTInt : Fe -> Bit
+sqrTInt a = val (sqrT a) == val a * val a
+
+/* -- the reduction ------------------------------------------------------------------ */
+
+stepInt : [6][64] -> Bit
+stepInt w = w @ 5 == 0 ==> (val (p256Step w) * 2 ^^ 64 == val w + ti (w @ 0) * `P /\ (p256Step w) @ 5 == 0)
+
+// cond_sub64(r, hi, p): hi:r less p when it is p or more, for hi:r < 2p.
+condSubInt : Fe -> [64] -> Bit
+condSubInt r hi = (hi <= 1 /\ v < 2 * `P) ==> val (condSub r hi pLimbs) == (if v >= `P then v - `P else v)
+  where v = val r + 2 ^^ 256 * ti hi
+
+// p256_reduce's four steps' inputs and output, and the multiple of p they
+// add, M = sum of w[k][0] 2^(64 k).
+reduceWs : [8][64] -> [5][6][64]
+reduceWs t = [w0, w1, w2, w3, w4]
+  where
+    w0 = take`{4} t # [0, 0]
+    w1 = p256Step w0
+    w2 = p256Step w1
+    w3 = p256Step w2
+    w4 = p256Step w3
+
+reduceM : [8][64] -> Integer
+reduceM t = ti (w @ 0 @ 0) + 2 ^^ 64 * ti (w @ 1 @ 0) + 2 ^^ 128 * ti (w @ 2 @ 0) + 2 ^^ 192 * ti (w @ 3 @ 0)
+  where w = reduceWs t
+
+// The four steps: (t mod R + M p) / R, at most p, so that the last step
+// leaves nothing above four limbs.
+reduceSteps : [8][64] -> Bit
+reduceSteps t = val w * 2 ^^ 256 == val (take`{4} t) + reduceM t * `P /\ w @ 5 == 0 /\ ti (w @ 4) == 0
+  where w = reduceWs t @ 4
+
+// p256_reduce exactly: t + M p, less p R when the subtraction is made,
+// is R times the result, below p.
+reduceLin : [8][64] -> Bit
+reduceLin t = val t < `P * 2 ^^ 256 ==>
+    ((val r * 2 ^^ 256 == val t + reduceM t * `P \/ val r * 2 ^^ 256 == val t + (reduceM t - 2 ^^ 256) * `P) /\ canon r)
+  where r = p256Reduce t
+
+// p256_reduce: t R^-1 mod p, below p, for t < p R.
+reduceInt : [8][64] -> Bit
+reduceInt t = val t < `P * 2 ^^ 256 ==> ((val (p256Reduce t) * 2 ^^ 256) % `P == val t % `P /\ canon (p256Reduce t))
+
+/* -- the operations in integers (the theorems) -------------------------------------- */
+
+mulMontInt : Fe -> Fe -> Bit
+mulMontInt a b = (canon a /\ canon b) ==> ((val (p256Mul a b) * 2 ^^ 256) % `P == (val a * val b) % `P /\ canon (p256Mul a b))
+
+sqrMontInt : Fe -> Bit
+sqrMontInt a = canon a ==> ((val (p256Sqr a) * 2 ^^ 256) % `P == (val a * val a) % `P /\ canon (p256Sqr a))
+
+addModInt : Fe -> Fe -> Bit
+addModInt a b = (canon a /\ canon b) ==> (val (fxAdd a b pLimbs) == (val a + val b) % `P /\ canon (fxAdd a b pLimbs))
+
+subModInt : Fe -> Fe -> Bit
+subModInt a b = (canon a /\ canon b) ==> (val (fxSub a b pLimbs) == (val a - val b) % `P /\ canon (fxSub a b pLimbs))
+
+/* -- bytes ------------------------------------------------------------------------- */
+
+// The value of four limbs is the number they make.
+valJoin : Fe -> Bit
+valJoin f = val f == ti (join (reverse f))
+
+// The same for limbs known to make a given number.
+valJoinEq : Fe -> [256] -> Bit
+valJoinEq f x = join (reverse f) == x ==> val f == ti x
+
+// limbs_from_be then load64: the 32 bytes' big-endian value; store64
+// then be_from_limbs: the value's 32 big-endian bytes.
+fromBytesBV : [32][8] -> Bit
+fromBytesBV s = join (reverse (load64 (fromBe s))) == join s
+
+toBytesBV : Fe -> Bit
+toBytesBV f = join (toBe (store64 f)) == join (reverse f)
+
+fromBytesInt : [32][8] -> Bit
+fromBytesInt s = val (load64 (fromBe s)) == ti (join s)
+
+toBytesInt : Fe -> Bit
+toBytesInt f = ti (join (toBe (store64 f))) == val f
+
+/* -- Z p ----------------------------------------------------------------------------- */
+
+// Integers equal mod p are equal in Z p; fromInteger is a ring map.
+zEq : Integer -> Integer -> Bit
+zEq a b = a % `P == b % `P ==> (fromInteger a : Z P) == fromInteger b
+
+zAdd : Integer -> Integer -> Bit
+zAdd a b = (fromInteger (a + b) : Z P) == fromInteger a + fromInteger b
+
+zSub : Integer -> Integer -> Bit
+zSub a b = (fromInteger (a - b) : Z P) == fromInteger a - fromInteger b
+
+zMul : Integer -> Integer -> Bit
+zMul a b = (fromInteger (a * b) : Z P) == fromInteger a * fromInteger b
+
+// R and R^-1 (in Z p, with constants: proved by the solver alone).
+zRinv : Bit
+zRinv = cR * rinv == 1
+
+zFromR : Z P -> Z P -> Bit
+zFromR x y = x * cR == y ==> zr x == zr (zr y)
+
+zMv2 : Z P -> Z P -> Bit
+zMv2 a b = zr a * zr b == zr (zr (a * b))
+
+zDistAdd : Z P -> Z P -> Bit
+zDistAdd a b = zr (a + b) == zr a + zr b
+
+zDistSub : Z P -> Z P -> Bit
+zDistSub a b = zr (a - b) == zr a - zr b
+
+zZero : Bit
+zZero = zr 0 == 0
+
+// Out of Montgomery form: x R^-1 R = x; and R^-1 (R^2 mod p) R^-1 = 1.
+// R R^-1 = 1 and (R^2 mod p) R^-1 R^-1 = 1, on any element.
+zRcancel : Z P -> Bit
+zRcancel x = zr (x * cR) == x
+
+zR2cancel : Z P -> Bit
+zR2cancel y = zr (zr (y * fz r2L)) == y
+
+// fromZ of a value below p is the value.
+zFrom : Integer -> Bit
+zFrom a = (0 <= a /\ a < `P) ==> fromZ (fromInteger a : Z P) == a
+
+// The constants' values.
+constVals : Bit
+constVals = val oneL == 1 /\ val r2L == (2 ^^ 512) % `P /\ val (zero : Fe) == 0
+
+// The operations in Z p.
+mulZp : Fe -> Fe -> Bit
+mulZp a b = (canon a /\ canon b) ==> (fz (p256Mul a b) * cR == fz a * fz b /\ canon (p256Mul a b))
+
+sqrZp : Fe -> Bit
+sqrZp a = canon a ==> (fz (p256Sqr a) * cR == fz a * fz a /\ canon (p256Sqr a))
+
+addZp : Fe -> Fe -> Bit
+addZp a b = (canon a /\ canon b) ==> (fz (fxAdd a b pLimbs) == fz a + fz b /\ canon (fxAdd a b pLimbs))
+
+subZp : Fe -> Fe -> Bit
+subZp a b = (canon a /\ canon b) ==> (fz (fxSub a b pLimbs) == fz a - fz b /\ canon (fxSub a b pLimbs))
+
+// And in Montgomery form: the field's operations on the elements the
+// limbs stand for (negation is fx_sub_mod from 0, as fx_neg does it).
+mulMv : Fe -> Fe -> Bit
+mulMv a b = (canon a /\ canon b) ==> (mv (p256Mul a b) == mv a * mv b /\ canon (p256Mul a b))
+
+sqrMv : Fe -> Bit
+sqrMv a = canon a ==> (mv (p256Sqr a) == mv a * mv a /\ canon (p256Sqr a))
+
+addMv : Fe -> Fe -> Bit
+addMv a b = (canon a /\ canon b) ==> (mv (fxAdd a b pLimbs) == mv a + mv b /\ canon (fxAdd a b pLimbs))
+
+subMv : Fe -> Fe -> Bit
+subMv a b = (canon a /\ canon b) ==> (mv (fxSub a b pLimbs) == mv a - mv b /\ canon (fxSub a b pLimbs))
+
+negMv : Fe -> Bit
+negMv b = canon b ==> (mv (fxSub zero b pLimbs) == - mv b /\ canon (fxSub zero b pLimbs))
+
+// Into and out of Montgomery form: from_mont (a product by 1) gives the
+// element itself, to_mont (by R^2 mod p) the element of a plain value.
+fromMontZp : Fe -> Bit
+fromMontZp f = canon f ==> (fz (p256Mul f oneL) == mv f /\ canon (p256Mul f oneL))
+
+toMontZp : Fe -> Bit
+toMontZp x = canon x ==> (mv (p256Mul x r2L) == fz x /\ canon (p256Mul x r2L))
+
+// A canonical element's value is fromZ of fz.
+canonZ : Fe -> Bit
+canonZ f = canon f ==> fromZ (fz f) == val f
