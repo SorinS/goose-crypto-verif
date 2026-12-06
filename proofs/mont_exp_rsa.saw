@@ -12,7 +12,8 @@
 
 include "mont_exp_common.saw";
 
-// The runs of windows 1, 2, 4, ... up to 2^k at n limbs, the last one returned.
+// The runs of windows 1, 2, 4, ... up to 2^k at n limbs (k 256 or 512, or
+// 64 by runs_to64), the last one returned.
 let runs_to n w k = do {
     r1 <- run1 n w;
     r2 <- run_comp n 1 1 r1 r1;
@@ -25,9 +26,19 @@ let runs_to n w k = do {
     r256 <- run_comp n 128 128 r128 r128;
     if eval_bool {{ `k == (256 : Integer) }} then return r256 else run_comp n 256 256 r256 r256;
 };
+let runs_to64 n w = do {
+    r1 <- run1 n w;
+    r2 <- run_comp n 1 1 r1 r1;
+    r4 <- run_comp n 2 2 r2 r2;
+    r8 <- run_comp n 4 4 r4 r4;
+    r16 <- run_comp n 8 8 r8 r8;
+    r32 <- run_comp n 16 16 r16 r16;
+    run_comp n 32 32 r32 r32;
+};
 
-// The theorems first, the C last (its symbolic execution takes longest).
-let exp_width n l mul_name sqr_name exp_name = do {
+// The theorems at n limbs and an l-limb exponent, and the C's, apart: the C's
+// symbolic execution takes longest, so it goes last.
+let exp_math n l = do {
     (sq, mu) <- cite_mod n;
     sb <- select_bv n;
     ts <- tab_sel n;
@@ -35,20 +46,27 @@ let exp_width n l mul_name sqr_name exp_name = do {
     vr <- val_range n;
     vo <- val_one n;
     w <- window_i n sq mu sb ts vp;
-    r <- runs_to n w (eval_int {{ 8 * `l : [64] }});
+    r <- if eval_bool {{ `l == (8 : Integer) }} then runs_to64 n w else runs_to n w (eval_int {{ 8 * `l : [64] }});
     tb <- table_i n mu vp vo;
     ld <- load64_i n;
     st <- store64_i n;
     lw <- loop_windows n l;
     ew <- exp_windows_bv l;
     pw <- pow_windows l;
-    me <- mod_exp_i n l mu ld st tb r vr vo lw ew pw;
+    mod_exp_i n l mu ld st tb r vr vo lw ew pw;
+};
+let exp_c n l mul_name sqr_name exp_name = do {
     ovs <- cite_mont n mul_name sqr_name;
-    c <- modexp64 n l exp_name ovs;
-    return (me, c);
+    modexp64 n l exp_name ovs;
 };
 
-e16 <- exp_width 16 32 "bignum_mont_mul64_g6_16" "bignum_mont_sqr64_g6_55" "bignum_mont_modexp64_g6_50";
-e32 <- exp_width 32 64 "bignum_mont_mul64_g6_19" "bignum_mont_sqr64_g6_28" "bignum_mont_modexp64_g6_68";
+// 1024-bit prime, 1024-bit exponent; 2048-bit modulus, 256-bit exponent
+// (finite-field DH's shorter exponents); 2048-bit modulus, 2048-bit exponent.
+m16_32 <- exp_math 16 32;
+m32_8 <- exp_math 32 8;
+m32_64 <- exp_math 32 64;
+c16_32 <- exp_c 16 32 "bignum_mont_mul64_g6_16" "bignum_mont_sqr64_g6_55" "bignum_mont_modexp64_g6_50";
+c32_8 <- exp_c 32 8 "bignum_mont_mul64_g6_19" "bignum_mont_sqr64_g6_28" "bignum_mont_modexp64_g6_68";
+c32_64 <- exp_c 32 64 "bignum_mont_mul64_g6_19" "bignum_mont_sqr64_g6_28" "bignum_mont_modexp64_g6_68";
 
-print "Proved: the C of mont_modexp64 at 16 limbs with a 32-limb exponent and at 32 limbs with a 64-limb exponent computes MontExp.cry's modExp64, which is x^e mod m (MontExpProof.cry's modExpI against powMod), given mulInt (through mont_rsa.saw's cited theorems) and ct_barrier_u32";
+print "Proved: the C of mont_modexp64 at 16 limbs with a 32-limb exponent, and at 32 limbs with 8- and 64-limb exponents, computes MontExp.cry's modExp64, which is x^e mod m (MontExpProof.cry's modExpI against powMod), given mulInt (through mont_rsa.saw's cited theorems) and ct_barrier_u32";
