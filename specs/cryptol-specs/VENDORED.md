@@ -8,13 +8,18 @@ Copyright Galois Inc., BSD 3-Clause (LICENSE, beside this file).
 - Source: the cryptol-specs bundled with SAW 1.6 (`saw --version`:
   `1.6 (68eed5f release-1.6)`), in the release archive's `deps/cryptol-specs`.
 - The set is the closure found by loading every spec in `specs/` and the
-  three ML-KEM instantiations with only this directory and `specs/` on
+  three ML-KEM instantiations (and, for RSA, `Primitive/Asymmetric/Cipher/RSA.cry`
+  with `Common/mod_arith.cry` and `Common/bv.cry`, which `specs/RSAPrim.cry`
+  loads) with only this directory and `specs/` on
   CRYPTOLPATH; the test vectors are left out.
 - To update: copy the same paths from a newer cryptol-specs, rerun the
   proofs, and refresh the hashes below (`shasum -a 256`).
 
 ```
 0c33f41483b634afccdf91a085aa3faf0ae8c53fd43ed3a9bef599dc9e0fd7d8  LICENSE
+bec34ae7fcb060542c4cfba5dcbf6d8ffa7720bc3750d05db1060d870d8b7083  Common/bv.cry
+2c3bdb14d7830e3755cf07374029b31ff73723fa60e7e584182f072f3c1f9eb2  Common/mod_arith.cry
+341afce6d21a4a592af8e5a84e1ea792d13e7103e3b703c3d70e19601d3398f4  Primitive/Asymmetric/Cipher/RSA.cry
 cf684124efdfb2aae91b5bbb1d3fa6f9e5ca4544721e4ef157a1cca46459ab04  Primitive/Asymmetric/KEM/ML_KEM/Instantiations/ML_KEM1024.cry
 09ddb27e7d32e4a90353a366d4e71c8d75194b27030f03387fd025e31ddae50f  Primitive/Asymmetric/KEM/ML_KEM/Instantiations/ML_KEM512.cry
 c4900992aa9808d91fc4a9b0adc7a0a6829e7062b7d859beae379119ff8776ac  Primitive/Asymmetric/KEM/ML_KEM/Instantiations/ML_KEM768.cry

@@ -1,0 +1,38 @@
+/*
+ * RSA's primitives (RFC 8017 §5.1.1 RSAEP, §5.1.2 RSADP in its first form,
+ * §5.2.1 RSASP1, §5.2.2 RSAVP1) as the exponentiation MontExpProof.cry's
+ * powMod computes: x^e mod n for a representative x below n. powMod is
+ * x^e mod m by e's bits from the top; cryptol-specs' RSAEP and RSADP
+ * (Primitive::Asymmetric::Cipher::RSA, vendored) are mod_pow, the same
+ * power by the bits from the bottom, on bit-vectors. The two are checked
+ * against each other here by evaluation, on cryptol-specs' own 2048-bit
+ * key and on Integer exponentiation at small sizes (`cryptol -b`, see
+ * proofs/rsa_spec.icry); that powMod is x^e mod m in general is the
+ * definition of exponentiation by squaring.
+ */
+module RSAPrim where
+
+import MontProof (modI)
+import MontExpProof (powMod, bitStep, yb)
+import Primitive::Asymmetric::Cipher::RSA as P
+
+// RSAEP / RSAVP1: m^e mod n; RSADP / RSASP1: c^d mod n, for representatives
+// below n, the exponent as L 32-bit limbs (little-endian, as goose-crypto's
+// keys hold them).
+rsaep : {L} (fin L) => Integer -> [L][32] -> Integer -> Integer
+rsaep n e m = powMod m e n
+
+rsadp : {L} (fin L) => Integer -> [L][32] -> Integer -> Integer
+rsadp n d c = powMod c d n
+
+// A K-bit number as 32-bit limbs, little-endian.
+limbs : {K} (fin K) => [32 * K] -> [K][32]
+limbs x = reverse (split x)
+
+// cryptol-specs' RSAEP, for K-bit n, e, m: powMod's.
+rsaepSpec : {K} (fin K, K >= 1) => [32 * K] -> [32 * K] -> [32 * K] -> Bit
+rsaepSpec n e m = (m < n) ==> toInteger (P::RSAEP ((n, e), m)) == rsaep (toInteger n) (limbs`{K} e) (toInteger m)
+
+// powMod is (x ^^ e) % m, for exponents small enough to compute so.
+powSmall : Integer -> [16] -> Integer -> Bit
+powSmall x e m = m > 0 ==> powMod x [zext e : [32]] m == (x ^^ toInteger e) % m
