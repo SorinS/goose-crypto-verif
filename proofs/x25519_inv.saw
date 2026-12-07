@@ -1,0 +1,185 @@
+// fe_invert's addition chain is z^(p - 2), p = 2^255 - 19: X25519Proof.cry's
+// invChainZ (what proofs/x25519_field.saw proves fe_invert computes, in
+// Z p) is z ^^ `(p - 2), the inversion of RFC 7748 and of cryptol-specs'
+// Curve25519. Statements in specs/X25519Inv.cry, which says why the proof
+// never evaluates a power of z at a large exponent. No admits.
+
+enable_experimental;
+enable_what4_hash_consing;
+import "../specs/X25519Proof.cry" (P, zmul, zsq, sqnZ, invTraceZ, invChainZ);
+import "../specs/X25519Inv.cry";
+
+let step name tac goal = do { print (str_concat "-- " name); time (prove_print tac goal); };
+
+/* -- ^^ at p - 2 is powLR at p - 2 ------------------------------------------------------- */
+
+// At a symbolic exponent SAW evaluates ^^ bit by bit, as powLR does;
+// stated after cryptol_ss so that it rewrites the goal below, where
+// cryptol_ss has made ^^ its definition (expByNat on the exponent as a
+// Nat, either side of a test of its sign).
+let norm t = rewrite (cryptol_ss ()) (unfold_term ["powBV"] t);
+pow_bv <- step "^^ at a symbolic 255-bit exponent" (w4_unint_z3 []) (norm {{ \x e -> powBV x e }});
+
+// p - 2 as an Integer, made a Nat, is p - 2 as 255 bits made a Nat, and is
+// not negative: closed facts, which the solver evaluates.
+let pm2 = "natToInt 57896044618658097711785492504343953926634992332820282019728792003956564819947";
+let pm2bv = "bvNat 255 57896044618658097711785492504343953926634992332820282019728792003956564819947";
+p_nat <- prove_core (w4_unint_z3 []) (str_concats ["EqTrue (equalNat (intToNat (", pm2, ")) (bvToNat 255 (", pm2bv, ")))"]);
+p_pos <- prove_core (w4_unint_z3 []) (str_concats ["EqTrue (boolEq (intLe (natToInt 0) (", pm2, ")) True)"]);
+pow_int <- step "^^ at p - 2 as an Integer, powLR at p - 2" (do {
+    simplify (cryptol_ss ());
+    simplify (addsimps [p_nat, p_pos] (add_core_thms ["ite_true"] empty_ss));
+    simplify (addsimps [pow_bv] empty_ss);
+    w4_unint_z3 ["powLR"];
+  }) (beta_reduce_term (unfold_term ["powInt"] {{ \x -> powInt x }}));
+
+/* -- runs of ones -------------------------------------------------------------------------- */
+
+let ops = ["zmul", "zsq"];
+let alg = ["runStep", "sqnMul", "runM", "sqnZ", "zmul", "zsq"];
+// Every number below is a literal (n, and m = n - 1 beside it), never a
+// sum or difference of type parameters: see X25519Inv.cry's runStep.
+let lit t = eval_int t;
+// Where the powers are small the solver multiplies them out.
+let run_direct n = do {
+    let m = lit {{ `(n - 1) : [16] }};
+    step (str_concat "a run of ones, n = " (show n)) (do { unfolding alg; w4_unint_z3 []; }) {{ \x a -> runStep`{n, m} x a }};
+};
+let sqn_direct n = step (str_concat "squarings of a product, n = " (show n)) (do { unfolding alg; w4_unint_z3 []; }) {{ \u v -> sqnMul`{n} u v }};
+assoc <- step "zmul is associative" (do { unfolding ["zmulAssoc", "zmul"]; w4_unint_z3 []; }) {{ \u v w -> zmulAssoc u v w }};
+let run_split a b = do {
+    let n = lit {{ `(a + b) : [16] }};
+    step (str_concat "  runs split, " (show n)) (do { unfolding ["runSplit", "runM"]; w4_unint_z3 ops; }) {{ \x u -> runSplit`{a, b, n} x u }};
+};
+let sqn_split a b = do {
+    let n = lit {{ `(a + b) : [16] }};
+    step (str_concat "  squarings split, " (show n)) (do { unfolding ["sqnSplit", "sqnZ"]; w4_unint_z3 ops; }) {{ \u -> sqnSplit`{a, b, n} u }};
+};
+
+// Squarings of a product, a + b from a and b.
+let sqn_comp a b da db = do {
+    let n = lit {{ `(a + b) : [16] }};
+    s_split <- sqn_split a b;
+    step (str_concat "squarings of a product, n = " (show n)) (do {
+        u <- goal_intro "u";
+        v <- goal_intro "v";
+        goal_insert_and_specialize s_split [{{ zmul u v }}];
+        goal_insert_and_specialize s_split [u];
+        goal_insert_and_specialize s_split [v];
+        goal_insert_and_specialize da [u, v];
+        goal_insert_and_specialize db [{{ sqnZ`{a} u }}, {{ sqnZ`{a} v }}];
+        unfolding ["sqnMul", "sqnSplit"];
+        w4_unint_z3 ["zmul", "sqnZ"];
+      }) {{ \u v -> sqnMul`{n} u v }};
+};
+// Longer runs from shorter ones, a + b from a and b, everything
+// uninterpreted (O_k = runM`{k - 1} x x):
+//   runM`{a+b} x A = runM`{b} x (runM`{a} x A)
+//                  = (runM`{a} x A)^(2^b) O_b                        (b)
+//                  = (A^(2^a) O_a)^(2^b) O_b                          (a)
+//                  = A^(2^(a+b)) (O_a^(2^b) O_b)                      (squarings of a product, associativity)
+// and O_(a+b) = runM`{a+b-1} x x = runM`{b} x O_a = O_a^(2^b) O_b (b).
+// One substitution per goal: given all of them at once the solvers do
+// not finish (each substitution under an uninterpreted function is a
+// congruence mod p for them).
+let run_comp a b ra rb db = do {
+    let n = lit {{ `(a + b) : [16] }};
+    let m = lit {{ `(a + b - 1) : [16] }};
+    let a1 = lit {{ `(a - 1) : [16] }};
+    let b1 = lit {{ `(b - 1) : [16] }};
+    r_split <- run_split a b;
+    r_split1 <- run_split a1 b;
+    s_split <- sqn_split a b;
+    let tac = w4_unint_z3 ["zmul", "sqnZ", "runM"];
+    lhs1 <- step "  the run split, its second part" (do {
+        x <- goal_intro "x"; u <- goal_intro "a";
+        goal_insert_and_specialize r_split [x, u];
+        goal_insert_and_specialize rb [x, {{ runM`{a} x u }}];
+        unfolding ["runStep", "runSplit"]; tac;
+      }) {{ \x u -> runM`{n} x u == zmul (sqnZ`{b} (runM`{a} x u)) (runM`{b1} x x) }};
+    lhs2 <- step "  its first part" (do {
+        x <- goal_intro "x"; u <- goal_intro "a";
+        goal_insert_and_specialize ra [x, u];
+        unfolding ["runStep"]; tac;
+      }) {{ \x u -> sqnZ`{b} (runM`{a} x u) == sqnZ`{b} (zmul (sqnZ`{a} u) (runM`{a1} x x)) }};
+    lhs3 <- step "  squarings of the product" (do {
+        x <- goal_intro "x"; u <- goal_intro "a";
+        goal_insert_and_specialize db [{{ sqnZ`{a} u }}, {{ runM`{a1} x x }}];
+        goal_insert_and_specialize s_split [u];
+        unfolding ["sqnMul", "sqnSplit"]; tac;
+      }) {{ \x u -> sqnZ`{b} (zmul (sqnZ`{a} u) (runM`{a1} x x)) == zmul (sqnZ`{n} u) (sqnZ`{b} (runM`{a1} x x)) }};
+    rhs <- step "  the shorter run of ones split" (do {
+        x <- goal_intro "x";
+        goal_insert_and_specialize r_split1 [x, x];
+        goal_insert_and_specialize rb [x, {{ runM`{a1} x x }}];
+        unfolding ["runStep", "runSplit"]; tac;
+      }) {{ \x -> runM`{m} x x == zmul (sqnZ`{b} (runM`{a1} x x)) (runM`{b1} x x) }};
+    step (str_concat "a run of ones, n = " (show n)) (do {
+        x <- goal_intro "x"; u <- goal_intro "a";
+        goal_insert_and_specialize lhs1 [x, u];
+        goal_insert_and_specialize lhs2 [x, u];
+        goal_insert_and_specialize lhs3 [x, u];
+        goal_insert_and_specialize assoc [{{ sqnZ`{n} u }}, {{ sqnZ`{b} (runM`{a1} x x) }}, {{ runM`{b1} x x }}];
+        goal_insert_and_specialize rhs [x];
+        unfolding ["runStep", "zmulAssoc"]; tac;
+      }) {{ \x u -> runStep`{n, m} x u }};
+};
+
+r5 <- run_direct 5;
+r10 <- run_direct 10;
+r20 <- run_direct 20;
+d10 <- sqn_direct 10;
+d20 <- sqn_direct 20;
+d40 <- sqn_comp 20 20 d20 d20;
+d50 <- sqn_comp 40 10 d40 d10;
+r40 <- run_comp 20 20 r20 r20 d20;
+r50 <- run_comp 40 10 r40 r10 d10;
+r100 <- run_comp 50 50 r50 r50 d50;
+
+/* -- the chain's values are runs of ones --------------------------------------------------- */
+
+// Value 3 (x^31) outright; then value i from the ones it is made of:
+// z_(a+b) = z_a^(2^b) z_b with z_a = O_a, z_b = O_b, which is
+// runM`{b} x O_a (a run of b), which is O_(a+b) (runs split).
+let cu = ["chainRun", "invTraceZ", "runM", "sqnZ", "zmul", "zsq"];
+c3 <- step "the chain's value 3, x^(2^5 - 1)" (do { unfolding cu; w4_unint_z3 []; }) {{ \x -> chainRun`{4} 3 x }};
+let chain_at i a b ca cb rb = do {
+    let m = lit {{ `(a + b - 1) : [16] }};
+    let a1 = lit {{ `(a - 1) : [16] }};
+    r_split <- run_split a1 b;
+    step (str_concat (str_concat "the chain's value " (show i)) (str_concat ", x^(2^k - 1), k = " (show (lit {{ `(a + b) : [16] }})))) (do {
+        x <- goal_intro "x";
+        goal_insert_and_specialize ca [x];
+        goal_insert_and_specialize cb [x];
+        goal_insert_and_specialize rb [x, {{ runM`{a1} x x }}];
+        goal_insert_and_specialize r_split [x, x];
+        unfolding ["chainRun", "runStep", "runSplit", "invTraceZ"];
+        w4_unint_z3 ["zmul", "zsq", "sqnZ", "runM"];
+      }) {{ \x -> chainRun`{m} (`i : [8]) x }};
+};
+c4 <- chain_at 4 5 5 c3 c3 r5;
+c5 <- chain_at 5 10 10 c4 c4 r10;
+c6 <- chain_at 6 20 20 c5 c5 r20;
+c7 <- chain_at 7 40 10 c6 c4 r10;
+c8 <- chain_at 8 50 50 c7 c7 r50;
+c9 <- chain_at 9 100 100 c8 c8 r100;
+c10 <- chain_at 10 200 50 c9 c7 r50;
+
+/* -- powLR at p - 2 is the chain ------------------------------------------------------------- */
+
+lr_split <- step "powLR at p - 2: a first one, a run of 249, the tail" (do { unfolding ["powLRSplit", "powLR"]; w4_unint_z3 ops; }) {{ \x -> powLRSplit x }};
+one_sq <- step "1^2 x = x" (do { unfolding ["oneSq", "zmul", "zsq"]; w4_unint_z3 []; }) {{ \x -> oneSq x }};
+tail_ok <- step "the tail is the chain's last product" (do { unfolding ["tailChain", "tailZ", "invTraceZ", "sqnZ", "zmul", "zsq"]; w4_unint_z3 []; }) {{ \a x -> tailChain a x }};
+// pow_int rewrites ^^ away first: the solver is never given it.
+inv_pow <- step "the chain is z ^^ (p - 2)" (do {
+    simplify (addsimps [pow_int] empty_ss);
+    z <- goal_intro "z";
+    goal_insert_and_specialize lr_split [z];
+    goal_insert_and_specialize one_sq [z];
+    goal_insert_and_specialize c10 [z];
+    goal_insert_and_specialize tail_ok [{{ runM`{249} z z }}, z];
+    unfolding ["powLRSplit", "oneSq", "chainRun", "tailChain", "invChainZ"];
+    w4_unint_z3 ["zmul", "zsq", "sqnZ", "runM", "invTraceZ", "powLR", "tailZ"];
+  }) (beta_reduce_term (unfold_term ["invPow"] {{ \z -> invPow z }}));
+
+print "Proved: fe_invert's addition chain in Z p (invChainZ) is z ^^ (p - 2), with no admits";

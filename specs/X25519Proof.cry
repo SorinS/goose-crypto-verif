@@ -397,9 +397,8 @@ sqnZ x = foldl (\y _ -> zsq y) x (zero : [n]())
 
 // fe_invert's addition chain in Z p: squarings and products, as the C
 // does them (invTraceZ is invTrace's values). That it is x^^(p - 2)
-// (RFC 7748's inversion) is a statement about exponents (x^a x^b =
-// x^(a + b), (x^a)^(2^n) = x^(a 2^n)) that the solvers do not prove; it is
-// not proved here yet.
+// (RFC 7748's inversion) is proved in proofs/x25519_inv.saw
+// (X25519Inv.cry), through runs of one bits rather than exponent laws.
 invTraceZ : Z P -> [11](Z P)
 invTraceZ z = [z2, z9, z11, z5, z10, z20, z40, z50, z100, z200, z250]
   where

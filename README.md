@@ -13,10 +13,10 @@ seed, encapsulation and decapsulation, in C, equal to FIPS 203's internal
 algorithms, given its matrix sampling and three runtime primitives SAW
 cannot execute), and SHA-256, SHA-512, SHA-384, SHA-512/224, SHA-512/256,
 SHA-1 and their HMACs, ChaCha20 encryption, Poly1305 and ChaCha20-Poly1305
-encryption at the lengths proved, X25519's field arithmetic mod
-2^255 - 19, and P-256's field arithmetic and point formulas, the latter
-against its group law (Poly1305 and the two fields given one admitted
-fact, the integer value of a 64 x 64 product):
+encryption at the lengths proved, X25519 whole (RFC 7748's, for every
+scalar and u-coordinate), and P-256's field arithmetic and point formulas,
+the latter against its group law (Poly1305, X25519 and P-256's field
+given one admitted fact, the integer value of a 64 x 64 product):
 [Status](#status) lists what is proved and what is assumed.
 
 ## Layout
@@ -135,8 +135,8 @@ compiler lives beside this repository in `goose-verif.git` (goose's
 ```sh
 make                    # the targets and what they do
 make list               # the proofs: what each proves, how long it takes, whether it holds now
-make quick              # the quick proofs (about 38 min)
-make all                # every proof (about 7 h 45 min)
+make quick              # the quick proofs (about 42 min)
+make all                # every proof (about 8 h)
 make poly1305_fips      # one proof, by its name in proofs/
 make status             # which proofs hold for the current files
 ```
@@ -195,7 +195,10 @@ an override:
 | ML-KEM K-PKE (Cryptol level) | `MLKEMKPKE.cry`'s `kpkeKeyGenWithBV` (with `mlkem_matrix`'s matrix), `kpkeEncryptBV` and `kpkeDecryptBV`, for k = 2, 3, 4 | FIPS 203's K-PKE.KeyGen, K-PKE.Encrypt and K-PKE.Decrypt (`MLKEMFIPS.cry`): rewriting FIPS 203's side into goose-crypto's one step at a time (sampling, CBD, NTT, base multiplication and the R^2 fqmul, NTT^-1's linearity, NTT^-1, the encodings, compression of sums), citing the NTT, base multiplication and CBD theorems from their files (`proofs/mlkem_kpke_fips.saw`) | 31 min |
 | ML-KEM (Cryptol level) | `MLKEMKEM.cry`'s `keysFromSeedBV`, `encapsBV`, `decapsBV` (goose-crypto's `mlkem_keys_from_seed`, `mlkem_encaps_with`, `mlkem_decaps_dk`), for k = 2, 3, 4 | FIPS 203's ML-KEM.KeyGen_internal, Encaps_internal and Decaps_internal (`MLKEMFIPS.cry`): G, H and J as the lane sponges through `proofs/sha3.saw`'s lemmas, then the K-PKE theorems above; and `ekOK`, `dkOK` are FIPS 203's input checks (`proofs/mlkem_kem_fips.saw`) | 10 min |
 | ML-KEM (C) | `mlkem_keys_from_seed_into`, `mlkem_encaps_with_into`, `mlkem_decaps_dk_into`, for k = 2, 3, 4, with `mlkem_ek_ok` proved and the K-PKE, matrix, decode12 and hash overrides cited from their files | `MLKEMKEM.cry`'s forms on the inputs they accept; false and nothing written for the others (`proofs/mlkem_kem.saw`) | 37 min |
-| X25519 field arithmetic | `fe_add`, `fe_sub`, `fe_sub_lazy`, `fe_carry` (`fe_carry_limbs`), `fe_mul`, `fe_sq`, `fe_mul_a24` (with `fe_mac`, `fe_reduce_wide`, `cpu::mul_wide`, `cpu::add_carry`), `fe_cswap`, `fe_from_bytes`, `fe_to_bytes`, `fe_sqn`, `fe_invert` | `X25519Limbs.cry`'s limb forms, each proved to be its operation mod p = 2^255 - 19 in Z p (`X25519Proof.cry`): `fe_mul`, `fe_sq` and `fe_mul_a24` for limbs below 2^54, `fe_sub` for a minuend below 2^63 and a subtrahend up to 2^55 - 304, `fe_add` (exact) below 2^63, `fe_carry` for any limbs, each returning limbs below 2^51 + 2^18 (two such added are below 2^54 again); `fe_to_bytes` the canonical encoding, the value mod p, for any limbs; `fe_from_bytes` the 32 bytes' value with the top bit dropped; `fe_cswap` a swap for bit 1 and none for 0. And `fe_sqn` (at the n `fe_invert` passes) and `fe_invert`: for limbs below 2^54, `fe_invert`'s ref10 addition chain of squarings and products in Z p (`invChainZ`), each value reduced; that the chain is z^(p - 2) is not proved yet. A 64 x 64 product's integer value ADMITTED (Poly1305's `mulInt`) (`proofs/x25519_field.saw`) | 3 min 40 s |
+| X25519 field arithmetic | `fe_add`, `fe_sub`, `fe_sub_lazy`, `fe_carry` (`fe_carry_limbs`), `fe_mul`, `fe_sq`, `fe_mul_a24` (with `fe_mac`, `fe_reduce_wide`, `cpu::mul_wide`, `cpu::add_carry`), `fe_cswap`, `fe_from_bytes`, `fe_to_bytes`, `fe_sqn`, `fe_invert` | `X25519Limbs.cry`'s limb forms, each proved to be its operation mod p = 2^255 - 19 in Z p (`X25519Proof.cry`): `fe_mul`, `fe_sq` and `fe_mul_a24` for limbs below 2^54, `fe_sub` for a minuend below 2^63 and a subtrahend up to 2^55 - 304, `fe_add` (exact) below 2^63, `fe_carry` for any limbs, each returning limbs below 2^51 + 2^18 (two such added are below 2^54 again); `fe_to_bytes` the canonical encoding, the value mod p, for any limbs; `fe_from_bytes` the 32 bytes' value with the top bit dropped; `fe_cswap` a swap for bit 1 and none for 0. And `fe_sqn` (at the n `fe_invert` passes) and `fe_invert`: for limbs below 2^54, `fe_invert`'s ref10 addition chain of squarings and products in Z p (`invChainZ`), each value reduced. A 64 x 64 product's integer value ADMITTED (Poly1305's `mulInt`) (`proofs/x25519_field.saw`) | 3 min 40 s |
+| X25519 (C) | `x25519` (clamping, `fe_from_bytes`, the 255 ladder steps, the last swaps, `fe_invert`, `fe_mul`, `fe_to_bytes`), with the field operations of the row above as overrides (`proofs/x25519.saw`, which includes `proofs/x25519_field.saw` and `proofs/x25519_inv.saw`) | `X25519Ladder.cry`'s `x25519L`, the C's steps over the limb forms; and that is RFC 7748's X25519 for every scalar and u: the ladder's arithmetic (5M + 4S + a24) on reduced limbs is RFC 7748's in Z p, a value at a time; a step commutes with taking values; runs of steps of any bits, from 1 to 255, from shorter runs; the C's bits are the clamped scalar's; `fe_from_bytes` and `fe_to_bytes` are `decodeUCoordinate` and `encodeUCoordinate`; the inversion is z ^^ (p - 2). RFC 7748's X25519 is cryptol-specs' `Common::EC::Curve25519` `X25519` (term for term, by conversion) whenever the clamped scalar is below p; for the other 32 scalars cryptol-specs' reduces the scalar mod p and is not RFC 7748's (`X25519Rfc.cry`) | 7 min |
+| X25519 inversion (Cryptol level) | `X25519Proof.cry`'s `invChainZ` (`fe_invert`'s chain in Z p, above) | z ^^ (p - 2) in Z p, as RFC 7748 and cryptol-specs' Curve25519 write the inversion: ^^ at p - 2 is the left-to-right binary method (`powLR`, proved at a symbolic 255-bit exponent, and p - 2 as an Integer taken to 255 bits by rewriting, so that no power is multiplied out), and the chain's values are runs of one bits, x^(2^k - 1), longer runs proved from shorter ones (`proofs/x25519_inv.saw`) | 11 s |
+| Ed25519 point arithmetic (C) | `ed_add` (with `ed_cached`, `ed_add_p1p1`, `ed_to_p3`) and `ed_dbl` (with `ed_p3_to_p2`, `ed_dbl_p1p1`, `ed_to_p3`), over the field operations, proved again on `harness/ed25519.goose`'s bitcode with `proofs/x25519_field.saw`'s specs (included); `ED_D2` assumed in the table of constants the start-up fills | `Ed25519Point.cry`'s limb forms, and those, for reduced coordinates, RFC 8032 §5.1.4's `point_add` exactly and its doubling with every coordinate negated (the same point), in Z p with d = -121665/121666, results reduced: a value at a time through the field operations' theorems, then a polynomial identity (`proofs/ed25519_point.saw`) | 5 min |
 | P-256 field arithmetic | `p256_mul`, `p256_sqr` (with `p256_reduce`, `p256_step`, `p256_out`, `cond_sub64`, `cpu::mul_wide`, `cpu::add_carry`, `cpu::sub_borrow`), `fx_add_mod` and `fx_sub_mod` at u64[4] (the engine's `fxa`, `fxs`; negation is `fx_sub_mod` from 0), `fx_mont` and `fx_sqr` at u64[4] with P-256's flag set, `limbs_from_be`, `be_from_limbs` (32 bytes, 8 limbs), `load64`, `store64`, and `fx_pow` at e = p − 2 (`finv`) and (p + 1)/4 (point decompression's square root) | `P256Limbs.cry`'s limb forms, each proved to be its operation in Z p (`P256Proof.cry`), p = 2^256 − 2^224 + 2^192 + 2^96 − 1: for canonical inputs (below p), canonical outputs, and `p256_mul` a b R^-1 (p256_reduce: t R^-1 for t < p R), `p256_sqr` a^2 R^-1, so that on the elements limbs stand for in Montgomery form (mv f = f R^-1) they are the product and square; `fx_add_mod` and `fx_sub_mod` the sum and difference mod p (in either form), negation; from_mont and to_mont (`p256_mul` by 1 and by R^2 mod p) out of and into Montgomery form; the byte conversions the 32 bytes' big-endian value and back. `fx_pow` computes its windowed form over `p256_mul` and `p256_sqr`, whose value is x^e (`p256_pow`, below). A 64 x 64 product's integer value ADMITTED (Poly1305's `mulInt`) (`proofs/p256_field.saw`) | 1 min 45 s |
 | P-256 point formulas | `fx_jdbl`, `fx_jadd` (with `fx_jadd_hr`), `fx_jadd_complete`, `fx_jmadd` (with `fx_jmadd_hr`), `fx_to_jac`, `fx_from_jac` at u64[4], over `fxm`, `fxq`, `fxa`, `fxs` (proved here over the field's proofs, `fxa` also with both operands the same), with `fx_is_zero`, `fx_select` and `ct_mask` executed | `P256Point.cry`'s limb forms; on canonical limbs, the formulas in Z p on the elements the limbs stand for (`jdblZ`, `jaddZ`, `jmaddZ`, `toJacZ`, `fromJacZ`), `fx_jadd` and `fx_jmadd` returning the other point when one is at infinity; in limbs, `fx_jadd_complete` is `fx_jdbl` when H = r1 = 0 with neither point at infinity and `fx_jadd` otherwise; and those formulas against P-256's group law (`P256Group.cry`, a = −3), division-free: for points (x z², y z³, z), the result's X3·d² = nx·Z3² and Y3·d³ = ny·Z3³, where the law's x3 = nx/d², y3 = ny/d³ (d = 2y for a doubling, x2 − x1 for a sum), and Z3 = d z⁴ for a doubling, 2(z1 z2)³(x2 − x1) for a sum (0 when x1 = x2), 2 z1³(x2 − x1) for a mixed sum. The affine law is tested equal to cryptol-specs' P-256 on random multiples of G. ASSUMES `ct_barrier_u32` returns its input; `mulInt` as above (`proofs/p256_point.saw`, which includes `p256_field.saw`) | 4 min 26 s |
 | P-256 exponentiation | `fx_pow` at u64[4] with P-256's flag set, at e = p − 2 (`finv`'s inversion) and e = (p + 1)/4 (point decompression's square root), through the C proof of `p256_field.saw` (included) | `P256Pow.cry`: on canonical x, with r2 = R^2 mod p (the curve's `r2p`), canonical limbs whose value is x^e in Z p, x^e stated by e's bits as square-and-multiply (`powBits`: from 1, each bit squares and a 1 bit multiplies by x). The windowed chain is taken there a window at a time: a window on limbs is four squarings and a product in Z p (the field theorems), and for each of the 16 window values d, a^16 x^d equals the window's four bits of square-and-multiply on a (a polynomial identity in two variables, cvc5); the table's entries are x^0 .. x^15 and the accumulator before each of the 64 windows the bit chain's, by induction over the concrete exponent. No exponent laws over symbolic exponents and no new admits; `powBits` against Cryptol's `^^` is tested (`P256PowCheck.cry`), as are Fermat's x^(p−2) x = 1 and the square root, which need p prime. `mulInt` as above (`proofs/p256_pow.saw`) | 4 min 31 s |
@@ -227,14 +230,22 @@ What is checked rather than proved:
   nothing else: the columns, carries and reductions are proved as for
   Poly1305. Its theorems hold for the limb bounds stated in
   `X25519Proof.cry` (fe_mul, fe_sq, fe_mul_a24 below 2^54; fe_sub's
-  minuend below 2^63 and subtrahend up to 2^55 - 304); that goose-crypto's
-  ladder stays within them is shown by the output bounds (every carried
-  result below 2^51 + 2^18, two of them added below 2^54) but the ladder
-  itself and `x25519` are not proved yet. `fe_invert` is proved to compute
-  its addition chain in Z p (`X25519Proof.cry`'s `invChainZ`, squarings
-  and products as the C does them); that the chain is z^(p - 2), RFC
-  7748's inversion, is a fact about exponents the solvers do not prove,
-  and is not proved yet.
+  minuend below 2^63 and subtrahend up to 2^55 - 304), and
+  `proofs/x25519.saw` shows that goose-crypto's ladder stays within them
+  for every input. `fe_invert` is proved to compute its addition chain in
+  Z p (`X25519Proof.cry`'s `invChainZ`, squarings and products as the C
+  does them), and the chain to be z^(p - 2), RFC 7748's inversion
+  (`proofs/x25519_inv.saw`, no admits).
+- X25519 is proved against RFC 7748 as `X25519Rfc.cry` writes it:
+  cryptol-specs' `X25519` with the clamped scalar decoded as an integer,
+  as RFC 7748 §5 does. cryptol-specs' `decodeScalar25519` returns it in
+  Z p, so for the two clamped scalars above p (2^255 - 16 and
+  2^255 - 8, 32 byte strings) its `X25519` computes with 3 and 11
+  instead, and differs from RFC 7748, from Python's reference code and
+  from goose-crypto: for the scalar of 32 bytes 0xff and u = 9 it gives
+  a2235435...4c066f where RFC 7748 gives 847c0d2c...aa5a22. The proof
+  shows goose-crypto equal to cryptol-specs' `X25519` for every other
+  scalar.
 - The P-256 field proof admits the same fact, `mulInt`, for the 16
   products of a multiplication's rows, the 10 of a squaring and the one of
   each reduction step (a product by the constant 2^64 - 2^32 + 1), and
@@ -403,10 +414,12 @@ pieces of ChaCha20, SHA-256, the SHA-512 family and SHA-1, and X25519's field ar
 - **Every other algorithm:** SHA-224,
   BLAKE2, HMAC over other hashes, `hmac_sha512_3` and its fixed-size
   callers (`hmac_sha384_48`, `hmac_sha512_64`, HKDF's `_into` paths), CMAC, Poly1305; AES, GCM, Camellia, AES Key Wrap and the
-  legacy ciphers; HKDF, PBKDF2, scrypt, Argon2, bcrypt; X25519 (its field
-  arithmetic is proved, and the inversion as its addition chain, not as
-  z^(p - 2); not the ladder or the function),
-  Ed25519, X448, Ed448, the NIST and brainpool curves (ECDH, ECDSA), RSA, DSA,
+  legacy ciphers; HKDF, PBKDF2, scrypt, Argon2, bcrypt; X25519's
+  convenience wrappers (`x25519_base`, `x25519_keypair`, `x25519_shared`:
+  each calls the proved `x25519`),
+  Ed25519 beyond its point addition and doubling (scalar multiplication,
+  encoding and decoding, the scalar arithmetic mod L, signing and
+  verifying), X448, Ed448, the NIST and brainpool curves (ECDH, ECDSA), RSA, DSA,
   ML-DSA, SLH-DSA, HPKE, NaCl; the bignum arithmetic under RSA and the
   curves (Montgomery multiplication, exponentiation, inversion).
 - **Constant time.** The proofs are about values, not timing; goose-crypto's

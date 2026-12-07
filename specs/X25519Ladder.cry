@@ -1,0 +1,268 @@
+/*
+ * goose-crypto's x25519 (bignum/x25519.goose) as its C computes it, over
+ * X25519Limbs.cry's field operations, and the statements
+ * proofs/x25519.saw proves to take it to RFC 7748's X25519 (X25519Rfc.cry).
+ *
+ * The C clamps the scalar, decodes u, runs the Montgomery ladder for bits
+ * 254 down to 0, swaps a last time, inverts z_2 and encodes x_2 / z_2.
+ * x25519L is those steps over the limb forms, so that the C proof only
+ * matches them; the rest of this file is how they are RFC 7748's:
+ *
+ *   - the ladder's arithmetic (arithL, the C's 5M + 4S + a24) on reduced
+ *     limbs is arithRfc on their values in Z p, with reduced results,
+ *     a value at a time through the field operations' theorems
+ *     (arithTrace, arithTraceZ, with the operations in Z p named);
+ *   - a step (stepLB: the swaps by the bit, then arithL) commutes with
+ *     taking values (absS), so runs of steps do, longer runs from
+ *     shorter ones, over any bits;
+ *   - the bits the C takes from the clamped scalar's bytes are those
+ *     RFC 7748's ladder takes from the clamped scalar;
+ *   - decoding u and encoding the result are RFC 7748's.
+ */
+module X25519Ladder where
+
+import X25519Limbs
+import X25519Proof (P, fz, val5, le32, reduced, b51, b54, b63, zmul, zsq, invChainZ)
+import X25519Rfc (St, stepB, arithRfc, clampBits)
+import Common::EC::Curve25519 (decodeUCoordinate, encodeUCoordinate, decodeScalar25519, cswap')
+import Common::utils (ZtoBV)
+
+/* -- the C's x25519 -------------------------------------------------------------------- */
+
+feZero : Fe
+feZero = zero
+
+feOne : Fe
+feOne = [1, 0, 0, 0, 0]
+
+// The scalar clamped, as the C does it in its copy k.
+clampK : [32][8] -> [32][8]
+clampK s = update (update s 0 ((s @ 0) && 248)) 31 (((s @ 31) && 127) || 64)
+
+// Bit t of k (t from 254 down to 0): (k[t / 8] >> (t % 8)) & 1.
+kbit : [32][8] -> [64] -> [64]
+kbit k t = zext (((k @ (t / 8)) >> (t % 8)) && 1)
+
+// The ladder's state in the C: x_2, z_2, x_3, z_3 and the pending swap.
+type LSt = (Fe, Fe, Fe, Fe, [64])
+
+// The loop body's arithmetic, in the C's order: x_1 and the swapped
+// x_2, z_2, x_3, z_3 to the new x_2, z_2, x_3, z_3.
+arithL : Fe -> (Fe, Fe, Fe, Fe) -> (Fe, Fe, Fe, Fe)
+arithL x1 (x2, z2, x3, z3) = (x2', z2', x3', z3')
+  where
+    a = feAdd x2 z2
+    aa = feSq a
+    b = feSubLazy x2 z2
+    bb = feSq b
+    e = feSubLazy aa bb
+    c = feAdd x3 z3
+    d = feSubLazy x3 z3
+    da = feMul d a
+    cb = feMul c b
+    x3' = feSq (feAdd da cb)
+    z3' = feMul x1 (feSq (feSubLazy da cb))
+    x2' = feMul aa bb
+    z2' = feMul e (feAdd aa (feMulA24 e))
+
+// A step given the scalar's bit: swap ^= bit, the two swaps, swap = bit,
+// the arithmetic.
+stepLB : Fe -> LSt -> [64] -> LSt
+stepLB x1 (x2, z2, x3, z3, swap) bit = (x2', z2', x3', z3', bit)
+  where
+    s = swap ^ bit
+    (x2s, x3s) = feCswap x2 x3 s
+    (z2s, z3s) = feCswap z2 z3 s
+    (x2', z2', x3', z3') = arithL x1 (x2s, z2s, x3s, z3s)
+
+x25519L : [32][8] -> [32][8] -> [32][8]
+x25519L scalar u = feToBytes (feMul x2f (feInvert z2f))
+  where
+    k = clampK scalar
+    x1 = feFromBytes u
+    (x2, z2, x3, z3, swap) = runL x1 (feOne, feZero, x1, feOne, 0) [ kbit k t | t <- [254, 253 .. 0] ]
+    (x2f, x3f) = feCswap x2 x3 swap
+    (z2f, z3f) = feCswap z2 z3 swap
+
+/* -- the arithmetic, a value at a time ----------------------------------------------------- */
+
+// The operations in Z p, named (as X25519Proof.cry's zmul and zsq) so
+// that the step's proof can keep them uninterpreted.
+zadd : Z P -> Z P -> Z P
+zadd x y = x + y
+
+zsub : Z P -> Z P -> Z P
+zsub x y = x - y
+
+za24 : Z P -> Z P
+za24 x = 121665 * x
+
+// arithL's values in order, and the same in Z p with the named
+// operations. The last four are the results.
+arithTrace : Fe -> (Fe, Fe, Fe, Fe) -> [18]Fe
+arithTrace x1 (x2, z2, x3, z3) = [a, aa, b, bb, e, c, d, da, cb, s1, s2, s3, s4, s5, x3', z3', x2', z2']
+  where
+    a = feAdd x2 z2
+    aa = feSq a
+    b = feSubLazy x2 z2
+    bb = feSq b
+    e = feSubLazy aa bb
+    c = feAdd x3 z3
+    d = feSubLazy x3 z3
+    da = feMul d a
+    cb = feMul c b
+    s1 = feAdd da cb
+    s2 = feSubLazy da cb
+    s3 = feSq s2
+    s4 = feMulA24 e
+    s5 = feAdd aa s4
+    x3' = feSq s1
+    z3' = feMul x1 s3
+    x2' = feMul aa bb
+    z2' = feMul e s5
+
+arithTraceZ : Z P -> (Z P, Z P, Z P, Z P) -> [18](Z P)
+arithTraceZ x1 (x2, z2, x3, z3) = [a, aa, b, bb, e, c, d, da, cb, s1, s2, s3, s4, s5, x3', z3', x2', z2']
+  where
+    a = zadd x2 z2
+    aa = zsq a
+    b = zsub x2 z2
+    bb = zsq b
+    e = zsub aa bb
+    c = zadd x3 z3
+    d = zsub x3 z3
+    da = zmul d a
+    cb = zmul c b
+    s1 = zadd da cb
+    s2 = zsub da cb
+    s3 = zsq s2
+    s4 = za24 e
+    s5 = zadd aa s4
+    x3' = zsq s1
+    z3' = zmul x1 s3
+    x2' = zmul aa bb
+    z2' = zmul e s5
+
+// The bound each value has: the products reduced, the sums and lazy
+// differences of reduced values below 2^54.
+bndAt : [8] -> Fe -> Bit
+bndAt i f = if elem i [0, 2, 4, 5, 6, 9, 10, 13] then b54 f else reduced f
+
+redAll : (Fe, Fe, Fe, Fe) -> Bit
+redAll (a, b, c, d) = reduced a /\ reduced b /\ reduced c /\ reduced d
+
+fzs : (Fe, Fe, Fe, Fe) -> (Z P, Z P, Z P, Z P)
+fzs (a, b, c, d) = (fz a, fz b, fz c, fz d)
+
+// Value i of arithL in Z p, with its bound, for reduced inputs.
+arithAt : [8] -> Fe -> (Fe, Fe, Fe, Fe) -> Bit
+arithAt i x1 v = (reduced x1 /\ redAll v) ==>
+    (fz (arithTrace x1 v @ i) == arithTraceZ (fz x1) (fzs v) @ i /\ bndAt i (arithTrace x1 v @ i))
+
+// The field operations' theorems with the named operations, for reduced
+// (or below 2^54) inputs.
+addZm : Fe -> Fe -> Bit
+addZm f g = (reduced f /\ reduced g) ==> (fz (feAdd f g) == zadd (fz f) (fz g) /\ b54 (feAdd f g))
+
+subLazyZm : Fe -> Fe -> Bit
+subLazyZm f g = (reduced f /\ reduced g) ==> (fz (feSubLazy f g) == zsub (fz f) (fz g) /\ b54 (feSubLazy f g))
+
+a24Zm : Fe -> Bit
+a24Zm f = b54 f ==> (fz (feMulA24 f) == za24 (fz f) /\ reduced (feMulA24 f))
+
+// arithL is arithRfc, its results reduced.
+arithOK : Fe -> (Fe, Fe, Fe, Fe) -> Bit
+arithOK x1 v = (reduced x1 /\ redAll v) ==> (redAll r /\ (fz x1, f.0, f.1, f.2, f.3) == arithRfc (fz x1, w.0, w.1, w.2, w.3))
+  where
+    r = arithL x1 v
+    f = fzs r
+    w = fzs v
+
+// The named trace's results are arithRfc's (a polynomial identity).
+arithNamed : Z P -> (Z P, Z P, Z P, Z P) -> Bit
+arithNamed x1 v = (x1, t @ 16, t @ 17, t @ 14, t @ 15) == r
+  where
+    t = arithTraceZ x1 v
+    r = arithRfc (x1, v.0, v.1, v.2, v.3)
+
+/* -- a step, and runs of steps ----------------------------------------------------------------- */
+
+// The C's state's values: RFC 7748's ladder state, the swap as 255 bits.
+absS : Fe -> LSt -> St
+absS x1 (x2, z2, x3, z3, swap) = (fz x1, fz x2, fz z2, fz x3, fz z3, zext swap)
+
+// What the C's state keeps: reduced limbs, a swap of 0 or 1.
+invL : LSt -> Bit
+invL (x2, z2, x3, z3, swap) = reduced x2 /\ reduced z2 /\ reduced x3 /\ reduced z3 /\ swap <= 1
+
+// A step commutes with taking values, for a bit of 0 or 1.
+stepOK : Fe -> LSt -> [64] -> Bit
+stepOK x1 s bit = (reduced x1 /\ invL s /\ bit <= 1) ==>
+    (invL (stepLB x1 s bit) /\ absS x1 (stepLB x1 s bit) == stepB (zext bit) (absS x1 s))
+
+// Runs of steps over bits, in the C's state and in RFC 7748's.
+runL : {n} (fin n) => Fe -> LSt -> [n][64] -> LSt
+runL x1 s bits = foldl (stepLB x1) s bits
+
+runZ : {n} (fin n) => St -> [n][255] -> St
+runZ s ks = foldl (\st k -> stepB k st) s ks
+
+runOK : {n} (fin n) => Fe -> LSt -> [n][64] -> Bit
+runOK x1 s bits = (reduced x1 /\ invL s /\ all (\b -> b <= 1) bits) ==>
+    (invL (runL x1 s bits) /\ absS x1 (runL x1 s bits) == runZ (absS x1 s) [ zext b | b <- bits ])
+
+/* -- the scalar's bits, u, the result ------------------------------------------------------------- */
+
+// The C's bits are RFC 7748's: bit t of the clamped bytes is bit t of
+// the clamped scalar, for t from 254 down to 0.
+bitsOK : [32][8] -> Bit
+bitsOK s = [ zext (kbit (clampK s) t) | t <- [254, 253 .. 0] ] == [ (clampBits s >> t) && 1 | t <- reverse [0 .. 255 - 1] : [255]Integer ]
+
+// fe_from_bytes is RFC 7748's decodeUCoordinate.
+decodeOK : [32][8] -> Bit
+decodeOK u = fz (feFromBytes u) == decodeUCoordinate `{255} u /\ reduced (feFromBytes u)
+
+// fe_to_bytes is RFC 7748's encodeUCoordinate.
+encodeOK : Fe -> Bit
+encodeOK f = feToBytes f == encodeUCoordinate `{255, 32} (fz f)
+
+// fe_one and fe_zero: reduced, 1 and 0.
+constsOK : Bit
+constsOK = fz feOne == 1 /\ fz feZero == 0 /\ reduced feOne /\ reduced feZero
+
+// decodeUCoordinate's sum of bytes is the little-endian value, top bit
+// dropped.
+decodeInt : [32][8] -> Bit
+decodeInt u = decodeUCoordinate `{255} u == fromInteger (le32 u % 2 ^^ 255)
+
+// decodeLittleEndian's sum, for 32 bytes, as cryptol-specs writes it.
+leSum : [32][8] -> Integer
+leSum x = sum iterates
+    where
+        lshft y i = y * 256 ^^ i
+        iterates = [lshft (toInteger b) i | b <- x | i <- [0 .. 255 /^ 8]]
+
+// For a clamped scalar below p, cryptol-specs' decodeScalar25519 is RFC
+// 7748's.
+scalarOK : [32][8] -> Bit
+scalarOK kb = clampBits kb < `P ==> ZtoBV (decodeScalar25519 kb) == clampBits kb
+
+// 255 bits below p, in Z p and back.
+zbvOK : [255] -> Bit
+zbvOK c = c < `P ==> (ZtoBV (fromInteger (toInteger c) : Z P) : [255]) == c
+
+// The theorem: goose-crypto's x25519 is RFC 7748's X25519, with the
+// inversion as its chain.
+x25519OK : [32][8] -> [32][8] -> Bit
+x25519OK s u = x25519L s u == x25519RfcChain s u
+
+// RFC 7748's X25519 (X25519Rfc.cry's x25519Rfc) with the inversion as
+// fe_invert's chain (proofs/x25519_inv.saw's theorem rewrites the one into
+// the other), its ladder a run of steps.
+x25519RfcChain : [32][8] -> [32][8] -> [32][8]
+x25519RfcChain kb ub = encodeUCoordinate `{255, 32} (zmul x2ls (invChainZ z2ls))
+  where
+    (x1l, x2l, z2l, x3l, z3l, swapl) = runZ (u, 1, 0, u, 1, 0) [ (clampBits kb >> t) && 1 | t <- reverse [0 .. 255 - 1] : [255]Integer ]
+    u = decodeUCoordinate `{255} ub
+    (x2ls, x3ls) = cswap' swapl (x2l, x3l)
+    (z2ls, z3ls) = cswap' swapl (z2l, z3l)

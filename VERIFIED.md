@@ -41,7 +41,10 @@ optimizer and goose's C generation.
 | ML-KEM K-PKE (Cryptol level) | `mlkem_kpke_fips` | FIPS 203 | cites the NTT, basemul and CBD proofs (8 citations) | 2026-12-06, Linux x86-64, 35 min |
 | ML-KEM KeyGen, Encaps, Decaps (C) | `mlkem_kem` | their Cryptol forms | cites the K-PKE, matrix, decode12 and hash proofs | 2026-12-06, Linux x86-64, 49 min |
 | ML-KEM (Cryptol level) | `mlkem_kem_fips` | FIPS 203's internal algorithms and input checks | cites the K-PKE and SHA-3 proofs (25 citations) | 2026-12-06, Linux x86-64, 15 min |
-| X25519 field arithmetic mod 2²⁵⁵−19 (`fe_add`, `fe_sub`, `fe_sub_lazy`, `fe_carry`, `fe_mul`, `fe_sq`, `fe_mul_a24`, `fe_cswap`, `fe_from_bytes`, `fe_to_bytes`), and `fe_sqn`, `fe_invert` as their addition chain | `x25519_field` | Z p (`X25519Proof.cry`); `fe_to_bytes` the canonical encoding; `fe_invert` the ref10 chain in Z p (`invChainZ`), not yet shown to be z^(p−2) | limb bounds per operation (`fe_mul`, `fe_sq`, `fe_mul_a24`, `fe_invert` below 2⁵⁴; `fe_sub` minuend below 2⁶³, subtrahend up to 2⁵⁵−304; outputs below 2⁵¹+2¹⁸); **admits** `mulInt`: a 64×64-bit product's integer value (Poly1305's) | 2026-12-06, macOS arm64, 3 min 40 s |
+| X25519 field arithmetic mod 2²⁵⁵−19 (`fe_add`, `fe_sub`, `fe_sub_lazy`, `fe_carry`, `fe_mul`, `fe_sq`, `fe_mul_a24`, `fe_cswap`, `fe_from_bytes`, `fe_to_bytes`), and `fe_sqn`, `fe_invert` as their addition chain | `x25519_field` | Z p (`X25519Proof.cry`); `fe_to_bytes` the canonical encoding; `fe_invert` the ref10 chain in Z p (`invChainZ`), which `x25519_inv` shows is z^(p−2) | limb bounds per operation (`fe_mul`, `fe_sq`, `fe_mul_a24`, `fe_invert` below 2⁵⁴; `fe_sub` minuend below 2⁶³, subtrahend up to 2⁵⁵−304; outputs below 2⁵¹+2¹⁸); **admits** `mulInt`: a 64×64-bit product's integer value (Poly1305's) | 2026-12-07, macOS arm64, 3 min 34 s |
+| X25519 inversion: `fe_invert`'s addition chain is z^(p−2) (Cryptol level) | `x25519_inv` | z ^^ (p−2) in Z p, as cryptol-specs' Curve25519 writes it | | 2026-12-07, macOS arm64, 8 s |
+| X25519 (`x25519`: clamping, the ladder, the inversion, the encoding) | `x25519` | RFC 7748 for every scalar and u; cryptol-specs' `Common::EC::Curve25519` for every scalar whose clamped value is below p (cryptol-specs reduces the scalar mod p, RFC 7748 does not: they differ on 32 scalars) | **admits** `mulInt` (through `x25519_field`, which it includes) | 2026-12-07, macOS arm64, 7 min 10 s |
+| Ed25519 point addition and doubling (`ed_add`, `ed_dbl`) | `ed25519_point` | RFC 8032 §5.1.4 (`point_add`; the doubling up to the factor −1 on every coordinate, the same point), for reduced coordinates | **admits** `mulInt` (through `x25519_field`); `ED_D2` (2d) assumed in the start-up's table of constants, and checked to be 2d | 2026-12-07, macOS arm64, 4 min 11 s |
 | P-256 field arithmetic mod p in Montgomery form (`p256_mul`, `p256_sqr`, `p256_reduce`, `fx_add_mod`, `fx_sub_mod`, negation, to/from Montgomery form, bytes to and from limbs), and `fx_pow` as its windowed form | `p256_field` | Z p (`P256Proof.cry`): products and squares times R^-1, sums and differences mod p, the byte encodings; `fx_pow` (the inversion, the square root) its windows over the proved multiplication (their value: `p256_pow`) | canonical inputs (below p); **admits** `mulInt`: a 64×64-bit product's integer value (Poly1305's) | 2026-12-06, macOS arm64, 1 min 45 s |
 | P-256 point formulas: `fx_jdbl`, `fx_jadd`, `fx_jadd_complete`, `fx_jmadd`, `fx_to_jac`, `fx_from_jac` (Jacobian, a = −3) | `p256_point` | P-256's group law in Z p (`P256Group.cry`, division-free; the affine law tested against cryptol-specs' P-256) | canonical limbs, points not at infinity for the law (the selections around infinity proved); **assumes** `ct_barrier_u32` returns its input; **admits** `mulInt` | 2026-12-06, macOS arm64, 4 min 26 s |
 | P-256 exponentiation: `fx_pow` at e = p − 2 (inversion) and (p + 1)/4 (square root) | `p256_pow` | x^e in Z p, by e's bits (square-and-multiply; tested against Cryptol's `^^`) | canonical x, r2 = R² mod p; **admits** `mulInt` (through `p256_field`) | 2026-12-06, macOS arm64, 4 min 31 s |
@@ -53,6 +56,11 @@ optimizer and goose's C generation.
 the Linux test machine, four proofs at a time (so times there are under
 load, and longer than alone).
 
+The X25519 and Ed25519 proofs have been run on macOS only: on the Linux
+machine `x25519_field`'s integer step for `fe_sub` (`subInt`, 17 s on
+macOS arm64) did not finish in 35 minutes (2026-12-07), and `x25519` and
+`ed25519_point` include `x25519_field`.
+
 **Admitted** goals are of two kinds, and the log counts both as admitted.
 A **citation** states a theorem proved in another file, named in the
 admit (`cite "proofs/sha3.saw: …"`), so that a proof can use it without
@@ -61,6 +69,9 @@ real **admit** is a fact no proof here establishes; there are two, in
 bold in the Assumes column: `mulInt` and `recip 128 == 3303`.
 
 ## Partly verified
+
+- **X25519's wrappers** `x25519_base`, `x25519_keypair` and
+  `x25519_shared` are not proved; each calls the proved `x25519`.
 
 - **ChaCha20-Poly1305 decryption**: proved down to `Poly1305Limbs.cry`'s
   `aeadDecryptImpl`, not compared with an RFC 8439 decryption, which
@@ -84,8 +95,7 @@ the Linux box as they are written):
 
 | Primitive | goose-crypto | Notes |
 |---|---|---|
-| X25519 | `x25519` | the field arithmetic and the inversion's chain are proved (above); next the chain as z^(p−2) (exponent laws), the ladder step, and `x25519` against RFC 7748 (cryptol-specs' `Common::EC::Curve25519`) |
-| Ed25519 | `ed25519` | shares X25519's field; its SHA-512 is proved (`sha512_hash`'s `sha512_blocks` override, `sha512_hash_lengths`'s `hash512IsSpec` for messages up to 447 bytes) |
+| Ed25519 | `ed25519` | point addition and doubling proved (above); next the scalar multiplications (`ed_mul_base` with its table, `ed_mul`), which compose them and need the group law's associativity in some form, then encoding, decoding, the scalar arithmetic mod L and signing/verifying over SHA-512 (proved on main); its SHA-512 is proved (`sha512_hash`'s `sha512_blocks` override, `sha512_hash_lengths`'s `hash512IsSpec` for messages up to 447 bytes) |
 | P-256 (ECDH, ECDSA) | `ec`, `p256_table` | the field, the point formulas, the inversion as x^(p−2), the constant-time scalar multiplications down to their limb forms, the table and the scalars' p = q facts are proved (above); next the loops as s P in the group (to admit by name: p prime, the group law's associativity, the group's order n), `fx_mul2_jac_vartime`'s loop and NAF (`ec_wnaf_vartime`), then ECDH and ECDSA verification (arithmetic mod n is `mont`'s) |
 | P-384 | `ec`, `mont` | the generic Montgomery multiplication (`mont_mul64`) first |
 | RSA | `rsa`, `mont` | Montgomery multiplication and exponentiation |

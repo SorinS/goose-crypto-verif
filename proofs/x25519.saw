@@ -1,0 +1,364 @@
+// X25519 whole: goose-crypto's x25519 (bignum/x25519.goose) computes RFC
+// 7748's X25519, and cryptol-specs' Common::EC::Curve25519 X25519 for
+// every scalar but the 32 on which that one is not RFC 7748's
+// (specs/X25519Rfc.cry says which and why). In three parts:
+//
+//   1. the C of x25519 computes specs/X25519Ladder.cry's x25519L: the
+//      clamping, the decoding, 255 ladder steps, the last swaps, the
+//      inversion and the encoding over the field operations, which are
+//      overrides proved in proofs/x25519_field.saw (included);
+//   2. x25519L is RFC 7748's X25519 with the inversion as fe_invert's
+//      chain: the ladder's arithmetic in Z p a value at a time, a step,
+//      runs of steps from shorter runs, the scalar's bits, u, the result;
+//   3. that is RFC 7748's X25519 (proofs/x25519_inv.saw's theorem, the
+//      chain is z^(p - 2), included) and cryptol-specs' X25519 (term for
+//      term, for scalars whose clamped value is below p).
+//
+// Admits only proofs/x25519_field.saw's: mulInt.
+//
+// Build: GOOSE_FLAGS="--no-inline-fns -O0" scripts/bitcode.sh x25519
+
+include "x25519_field.saw";
+include "x25519_inv.saw";
+import "../specs/X25519Rfc.cry";
+import "../specs/X25519Ladder.cry";
+import "../specs/cryptol-specs/Common/EC/Curve25519.cry" (X25519, decodeLittleEndian, decodeUCoordinate, encodeUCoordinate, decodeScalar25519, cswap');
+
+let step name tac goal = do { print (str_concat "-- " name); time (prove_print tac goal); };
+
+/* -- part 1: the C ------------------------------------------------------------------------------ */
+
+// x25519(scalar, u): two 32-byte slices, the result through sret. Its
+// callees are proofs/x25519_field.saw's overrides (fe_one and fe_zero
+// are executed); the ladder's 255 steps unroll, each a dozen of them.
+let x25519_spec = do {
+    s <- llvm_fresh_var "scalar" (llvm_array 32 (llvm_int 8));
+    sp <- llvm_alloc_readonly_aligned 1 (llvm_array 32 (llvm_int 8));
+    llvm_points_to sp (llvm_term s);
+    u <- llvm_fresh_var "u" (llvm_array 32 (llvm_int 8));
+    up <- llvm_alloc_readonly_aligned 1 (llvm_array 32 (llvm_int 8));
+    llvm_points_to up (llvm_term u);
+    out <- llvm_alloc_aligned 1 (llvm_alias "struct.a32_u8");
+    llvm_execute_func [out, sp, llvm_term {{ 32 : [64] }}, up, llvm_term {{ 32 : [64] }}];
+    llvm_points_to (llvm_field out "e") (llvm_term {{ x25519L s u }});
+};
+let fe_ops = ["feAdd", "feSq", "feSubLazy", "feMul", "feMulA24", "feCswap", "feFromBytes", "feToBytes", "feInvert"];
+// feCswap is left interpreted (masks and xors): SAW evaluates an override
+// whose arguments are all concrete, which the first step's swap of z_2 = 0
+// and z_3 = 1 by the always-set bit 254 is, so on the C's side it is a
+// value, and an uninterpreted feCswap on the other side would not be.
+fx25519 <- cstep "x25519" (llvm_verify m "bignum_x25519_g6" [fmul, fsq, fa24, fadd, fsubl, fcswap, ffrom, fto, finv] true x25519_spec
+                             (w4_unint_z3 ["feAdd", "feSq", "feSubLazy", "feMul", "feMulA24", "feFromBytes", "feToBytes", "feInvert"]));
+
+/* -- part 2: the ladder's arithmetic ------------------------------------------------------- */
+
+let z_ops = ["zadd", "zsub", "zmul", "zsq", "za24"];
+
+// The field operations with the named operations in Z p.
+red_b51 <- step "limbs below 2^51 are reduced" (w4_unint_z3 []) {{ \(f : Fe) -> b51 f ==> reduced f }};
+red_min <- step "a reduced value may be fe_sub_lazy's minuend" (w4_unint_z3 []) {{ \(f : Fe) -> reduced f ==> (b63 f /\ all (\x -> x < 2 ^^ 63 - 2 ^^ 52) f) }};
+add_zm <- step "fe_add of reduced values, named" (do {
+    f <- goal_intro "f"; g <- goal_intro "g";
+    goal_insert_and_specialize add_zp [f, g];
+    goal_insert_and_specialize add_red [f, g];
+    goal_insert_and_specialize red_min [f];
+    goal_insert_and_specialize red_min [g];
+    unfolding ["addZm", "addZp", "addReduced", "zadd"];
+    w4_unint_z3 ["feAdd", "fz", "reduced", "b54", "b63"];
+  }) {{ \f g -> addZm f g }};
+subl_zm <- step "fe_sub_lazy of reduced values, named" (do {
+    f <- goal_intro "f"; g <- goal_intro "g";
+    goal_insert_and_specialize subl_int [f, g];
+    goal_insert_and_specialize red_min [f];
+    goal_insert_and_specialize z_eq [{{ val5 (feSubLazy f g) }}, {{ val5 f - val5 g }}];
+    goal_insert_and_specialize z_sub [{{ val5 f }}, {{ val5 g }}];
+    unfolding ["subLazyZm", "subLazyInt", "zsub", "fz", "zEq", "zSub", "reduced", "b54"];
+    w4_unint_z3 ["feSubLazy", "val5"];
+  }) {{ \f g -> subLazyZm f g }};
+a24_zm <- step "fe_mul_a24, named" (do {
+    f <- goal_intro "f";
+    goal_insert_and_specialize a24_zp [f];
+    unfolding ["a24Zm", "a24Zp", "za24"];
+    w4_unint_z3 ["feMulA24", "fz", "reduced", "b54"];
+  }) {{ \f -> a24Zm f }};
+
+// arithL's values a value at a time: each from the values it is made of
+// (their arithAt) and its operation's theorem at them.
+let tr x1 v i = {{ arithTrace x1 v @ (`i : [8]) }};
+let arith_tac = do {
+    unfolding ["arithAt", "arithTrace", "arithTraceZ", "bndAt", "redAll", "fzs", "addZm", "subLazyZm", "a24Zm", "mulZm", "sqZm", "reducedB54"];
+    beta_reduce_goal;
+    w4_unint_z3 (concat fe_ops (concat z_ops ["fz", "reduced", "b54"]));
+};
+let arith_at i deps body = step (str_concat "the ladder's arithmetic, value " (show i)) (do {
+    x1 <- goal_intro "x1";
+    v <- goal_intro "v";
+    for deps (\d -> goal_insert_and_specialize d [x1, v]);
+    body x1 v;
+    arith_tac;
+  }) {{ \x1 v -> arithAt (`i : [8]) x1 v }};
+let b x = goal_insert_and_specialize red_b54 [x];
+let add x y = goal_insert_and_specialize add_zm [x, y];
+let subl x y = goal_insert_and_specialize subl_zm [x, y];
+let sq x = do { goal_insert_and_specialize sq_zm [x]; b x; };
+let mul x y = do { goal_insert_and_specialize mul_zm [x, y]; b x; b y; };
+let a24 x = goal_insert_and_specialize a24_zm [x];
+let v0 v = {{ v.0 }};
+let v1 v = {{ v.1 }};
+let v2 v = {{ v.2 }};
+let v3 v = {{ v.3 }};
+t0 <- arith_at 0 [] (\x1 v -> add (v0 v) (v1 v));
+t1 <- arith_at 1 [t0] (\x1 v -> sq (tr x1 v 0));
+t2 <- arith_at 2 [] (\x1 v -> subl (v0 v) (v1 v));
+t3 <- arith_at 3 [t2] (\x1 v -> sq (tr x1 v 2));
+t4 <- arith_at 4 [t1, t3] (\x1 v -> subl (tr x1 v 1) (tr x1 v 3));
+t5 <- arith_at 5 [] (\x1 v -> add (v2 v) (v3 v));
+t6 <- arith_at 6 [] (\x1 v -> subl (v2 v) (v3 v));
+t7 <- arith_at 7 [t6, t0] (\x1 v -> mul (tr x1 v 6) (tr x1 v 0));
+t8 <- arith_at 8 [t5, t2] (\x1 v -> mul (tr x1 v 5) (tr x1 v 2));
+t9 <- arith_at 9 [t7, t8] (\x1 v -> add (tr x1 v 7) (tr x1 v 8));
+t10 <- arith_at 10 [t7, t8] (\x1 v -> subl (tr x1 v 7) (tr x1 v 8));
+t11 <- arith_at 11 [t10] (\x1 v -> sq (tr x1 v 10));
+t12 <- arith_at 12 [t4] (\x1 v -> a24 (tr x1 v 4));
+t13 <- arith_at 13 [t1, t12] (\x1 v -> add (tr x1 v 1) (tr x1 v 12));
+t14 <- arith_at 14 [t9] (\x1 v -> sq (tr x1 v 9));
+t15 <- arith_at 15 [t11] (\x1 v -> mul x1 (tr x1 v 11));
+t16 <- arith_at 16 [t1, t3] (\x1 v -> mul (tr x1 v 1) (tr x1 v 3));
+t17 <- arith_at 17 [t4, t13] (\x1 v -> mul (tr x1 v 4) (tr x1 v 13));
+arith_named <- step "the named values are RFC 7748's" (do {
+    unfolding (concat ["arithNamed", "arithTraceZ", "arithRfc"] z_ops);
+    w4_unint_z3 [];
+  }) {{ \x1 v -> arithNamed x1 v }};
+arith_ok <- step "the ladder's arithmetic is RFC 7748's" (do {
+    x1 <- goal_intro "x1";
+    v <- goal_intro "v";
+    for [t14, t15, t16, t17] (\t -> goal_insert_and_specialize t [x1, v]);
+    goal_insert_and_specialize arith_named [{{ fz x1 }}, {{ fzs v }}];
+    unfolding ["arithOK", "arithAt", "arithNamed", "arithL", "arithTrace", "bndAt", "redAll", "fzs"];
+    beta_reduce_goal;
+    w4_unint_z3 (concat fe_ops ["fz", "reduced", "b54", "arithTraceZ", "arithRfc"]);
+  }) {{ \x1 v -> arithOK x1 v }};
+
+/* -- part 2: a step, and runs of steps ------------------------------------------------------- */
+
+// A step: the swaps by swap ^ bit (0 or 1: fe_cswap swaps or not, as
+// cswap' does on the values), then the arithmetic.
+step_ok <- step "a ladder step is RFC 7748's" (do {
+    x1 <- goal_intro "x1";
+    s <- goal_intro "s";
+    bit <- goal_intro "bit";
+    let sw = {{ s.4 ^ bit }};
+    goal_insert_and_specialize cswap_ok [{{ s.0 }}, {{ s.2 }}];
+    goal_insert_and_specialize cswap_ok [{{ s.1 }}, {{ s.3 }}];
+    goal_insert_and_specialize arith_ok [x1, {{ ((feCswap s.0 s.2 (s.4 ^ bit)).0, (feCswap s.1 s.3 (s.4 ^ bit)).0, (feCswap s.0 s.2 (s.4 ^ bit)).1, (feCswap s.1 s.3 (s.4 ^ bit)).1) }}];
+    unfolding ["stepOK", "stepLB", "stepB", "invL", "absS", "arithOK", "cswapOK", "redAll", "fzs", "cswap'"];
+    beta_reduce_goal;
+    w4_unint_z3 ["feCswap", "arithL", "arithRfc", "fz", "reduced"];
+  }) {{ \x1 s bit -> stepOK x1 s bit }};
+
+// Runs of steps over any bits (of 0 or 1): one step, then a run of a + b
+// from a run of a and a run of b after it, with the runs uninterpreted
+// and split by unfolding (stepLB and stepB uninterpreted): unrolled in
+// the composition itself, a run of 128 takes the solver minutes.
+let run_tac = do {
+    unfolding ["runOK"];
+    beta_reduce_goal;
+    w4_unint_z3 ["runL", "runZ", "absS", "invL", "reduced"];
+};
+run1 <- step "a run of 1 step" (do {
+    x1 <- goal_intro "x1"; s <- goal_intro "s"; bs <- goal_intro "bits";
+    goal_insert_and_specialize step_ok [x1, s, {{ bs @ 0 }}];
+    unfolding ["runOK", "runL", "runZ", "stepOK"];
+    beta_reduce_goal;
+    w4_unint_z3 ["stepLB", "stepB", "absS", "invL", "reduced"];
+  }) {{ \x1 s (bs : [1][64]) -> runOK x1 s bs }};
+let run_comp a b ra rb = do {
+    let n = eval_int {{ `(a + b) : [16] }};
+    l_split <- step "  the C's run split" (do { unfolding ["runL"]; w4_unint_z3 ["stepLB"]; })
+        {{ \x1 s (bs : [n][64]) -> runL x1 s bs == runL x1 (runL x1 s (take`{a} bs)) (drop`{a} bs) }};
+    z_split <- step "  RFC 7748's run split" (do { unfolding ["runZ"]; w4_unint_z3 ["stepB"]; })
+        {{ \z (ks : [n][255]) -> runZ z ks == runZ (runZ z (take`{a} ks)) (drop`{a} ks) }};
+    step (str_concat "a run of steps, n = " (show n)) (do {
+        x1 <- goal_intro "x1"; s <- goal_intro "s"; bs <- goal_intro "bits";
+        goal_insert_and_specialize ra [x1, s, {{ take`{a} bs }}];
+        goal_insert_and_specialize rb [x1, {{ runL x1 s (take`{a} bs) }}, {{ drop`{a} bs }}];
+        goal_insert_and_specialize l_split [x1, s, bs];
+        goal_insert_and_specialize z_split [{{ absS x1 s }}, {{ [ zext b | b <- bs ] : [n][255] }}];
+        run_tac;
+      }) {{ \x1 s (bs : [n][64]) -> runOK x1 s bs }};
+};
+run2 <- run_comp 1 1 run1 run1;
+run4 <- run_comp 2 2 run2 run2;
+run8 <- run_comp 4 4 run4 run4;
+run16 <- run_comp 8 8 run8 run8;
+run32 <- run_comp 16 16 run16 run16;
+run64 <- run_comp 32 32 run32 run32;
+run128 <- run_comp 64 64 run64 run64;
+run3 <- run_comp 2 1 run2 run1;
+run7 <- run_comp 4 3 run4 run3;
+run15 <- run_comp 8 7 run8 run7;
+run31 <- run_comp 16 15 run16 run15;
+run63 <- run_comp 32 31 run32 run31;
+run127 <- run_comp 64 63 run64 run63;
+run255 <- run_comp 128 127 run128 run127;
+
+/* -- part 2: the scalar's bits, u, the result, the whole ------------------------------------------- */
+
+bits_ok <- step "the C's scalar bits are RFC 7748's" (do {
+    unfolding ["bitsOK", "kbit", "clampK", "clampBits"];
+    w4_unint_z3 [];
+  }) {{ \s -> bitsOK s }};
+consts_ok <- step "fe_one and fe_zero" (do {
+    unfolding ["constsOK", "feOne", "feZero", "fz", "val5", "ti", "reduced"];
+    w4_unint_z3 [];
+  }) {{ constsOK }};
+dec_int <- step "decodeUCoordinate is the bytes' value, top bit dropped" (do {
+    unfolding ["decodeInt", "decodeUCoordinate", "decodeLittleEndian", "le32", "ti"];
+    w4_unint_z3 [];
+  }) {{ \u -> decodeInt u }};
+decode_ok <- step "fe_from_bytes is decodeUCoordinate" (do {
+    u <- goal_intro "u";
+    goal_insert_and_specialize from_int [u];
+    goal_insert_and_specialize dec_int [u];
+    goal_insert_and_specialize red_b51 [{{ feFromBytes u }}];
+    unfolding ["decodeOK", "fromBytesInt", "decodeInt", "fz"];
+    w4_unint_z3 ["feFromBytes", "val5", "le32", "reduced", "b51", "decodeUCoordinate"];
+  }) {{ \u -> decodeOK u }};
+// By rewriting: the solvers do not relate a symbolic Integer to 256 bits
+// (fromInteger n == fromInteger m for n == m does not finish).
+rt256 <- step "a 256-bit number from its integer value" (w4_unint_z3 []) {{ \(w : [256]) -> fromInteger (toInteger w) == w }};
+split_join <- step "bytes from their join" (w4_unint_z3 []) {{ \(s : [32][8]) -> reverse (split (join (reverse s))) == s }};
+to_rev <- step "fe_to_bytes's value, the other way round" (do {
+    f <- goal_intro "f";
+    goal_insert_and_specialize to_zp [f];
+    unfolding ["toBytesZp"];
+    w4_unint_z3 ["feToBytes", "fz", "le32"];
+  }) {{ \f -> fromZ (fz f) == le32 (feToBytes f) }};
+encode_ok <- step "fe_to_bytes is encodeUCoordinate" (do {
+    unfolding ["encodeOK", "encodeUCoordinate", "ZtoBV"];
+    simplify (addsimps [to_rev] empty_ss);
+    unfolding ["le32", "ti"];
+    simplify (addsimps [rt256] empty_ss);
+    simplify (addsimps [split_join] empty_ss);
+    w4_unint_z3 ["feToBytes", "fz"];
+  }) {{ \f -> encodeOK f }};
+
+// The whole ladder, in the C's state, is RFC 7748's: the first state's
+// values are (u, 1, 0, u, 1, 0), the 255 steps a run, the bits RFC
+// 7748's; then the last swaps, fe_invert (its chain, proofs/x25519_field.saw),
+// the product and the encoding.
+x25519_ok <- step "x25519L is RFC 7748's X25519, with the inversion as its chain" (do {
+    s <- goal_intro "s";
+    u <- goal_intro "u";
+    let k = {{ clampK s }};
+    let x1 = {{ feFromBytes u }};
+    let init = {{ (feOne, feZero, feFromBytes u, feOne, 0 : [64]) }};
+    let bits = {{ [ kbit (clampK s) t | t <- [254, 253 .. 0] ] }};
+    let fin = {{ runL (feFromBytes u) (feOne, feZero, feFromBytes u, feOne, 0 : [64]) [ kbit (clampK s) t | t <- [254, 253 .. 0] ] }};
+    let x2f = {{ (feCswap fin.0 fin.2 fin.4).0 }};
+    let z2f = {{ (feCswap fin.1 fin.3 fin.4).0 }};
+    goal_insert_and_specialize decode_ok [u];
+    goal_insert consts_ok;
+    goal_insert_and_specialize bits_ok [s];
+    goal_insert_and_specialize run255 [x1, init, bits];
+    goal_insert_and_specialize cswap_ok [{{ fin.0 }}, {{ fin.2 }}];
+    goal_insert_and_specialize cswap_ok [{{ fin.1 }}, {{ fin.3 }}];
+    goal_insert_and_specialize red_b54 [x2f];
+    goal_insert_and_specialize red_b54 [z2f];
+    goal_insert_and_specialize inv_zp [z2f];
+    goal_insert_and_specialize red_b54 [{{ feInvert (feCswap fin.1 fin.3 fin.4).0 }}];
+    goal_insert_and_specialize mul_zm [x2f, {{ feInvert (feCswap fin.1 fin.3 fin.4).0 }}];
+    goal_insert_and_specialize encode_ok [{{ feMul (feCswap fin.0 fin.2 fin.4).0 (feInvert (feCswap fin.1 fin.3 fin.4).0) }}];
+    unfolding ["x25519OK", "x25519L", "x25519RfcChain", "decodeOK", "constsOK", "bitsOK", "runOK", "cswapOK", "reducedB54",
+               "invertZp", "mulZm", "encodeOK", "invL", "absS", "cswap'", "kbit"];
+    beta_reduce_goal;
+    w4_unint_z3 (concat fe_ops ["fz", "reduced", "b54", "runL", "runZ", "zmul", "invChainZ", "decodeUCoordinate", "encodeUCoordinate", "clampBits", "clampK"]);
+  }) {{ \s u -> x25519OK s u }};
+
+/* -- part 3: RFC 7748's X25519 and cryptol-specs' ----------------------------------------------- */
+
+// x25519RfcChain is X25519Rfc.cry's x25519Rfc: ^^ (p - 2) rewritten to
+// fe_invert's chain by proofs/x25519_inv.saw's theorem, the ladder's
+// foldl a run of stepB on the bits it takes.
+chain_rfc <- step "RFC 7748's X25519, with the inversion as its chain" (do {
+    unfolding ["x25519Rfc", "ladderRfc"];
+    simplify (addsimps [inv_pow] empty_ss);
+    unfolding ["x25519RfcChain", "runZ", "stepRfc", "zmul"];
+    w4_unint_z3 ["stepB", "invChainZ", "decodeUCoordinate", "encodeUCoordinate", "clampBits"];
+  }) {{ \kb ub -> x25519Rfc kb ub == x25519RfcChain kb ub }};
+rfc_ok <- step "goose-crypto's x25519 (x25519L) is RFC 7748's X25519" (do {
+    s <- goal_intro "s"; u <- goal_intro "u";
+    goal_insert_and_specialize x25519_ok [s, u];
+    goal_insert_and_specialize chain_rfc [s, u];
+    unfolding ["x25519OK"];
+    w4_unint_z3 ["x25519L", "x25519Rfc", "x25519RfcChain"];
+  }) {{ \s u -> x25519L s u == x25519Rfc s u }};
+
+// cryptol-specs' X25519 is x25519Spec term for term: an equation of
+// SAWCore terms, proved by conversion (both sides unfold to the same
+// term; nothing is evaluated).
+let B32 = "Vec 32 (Vec 8 Bool)";
+let eq2 = parse_core (str_concats ["\\(f : ", B32, " -> ", B32, " -> ", B32, ") -> \\(g : ", B32, " -> ", B32, " -> ", B32,
+                                   ") -> (kb : ", B32, ") -> (ub : ", B32, ") -> Eq (", B32, ") (f kb ub) (g kb ub)"]);
+spec_eq <- step "cryptol-specs' X25519, its step named" (do {
+    unfolding ["X25519", "x25519Spec", "ladderRfc", "stepRfc", "stepB", "arithRfc"];
+    goal_normalize ["ZtoBV", "decodeUCoordinate", "encodeUCoordinate", "decodeScalar25519", "cswap'"];
+    trivial;
+  }) (beta_reduce_term (term_apply eq2 [{{ X25519 }}, {{ x25519Spec }}]));
+// decodeScalar25519's value is the clamped bits' (as dec_int), and
+// ZtoBV of it, by rewriting (the solvers do not take a symbolic Integer
+// back to bits): mod p of 255 bits is a subtraction or nothing, and
+// fromInteger undoes toInteger.
+dec_sum <- step "decodeLittleEndian is its sum" (do {
+    unfolding ["decodeLittleEndian", "leSum"];
+    w4_unint_z3 [];
+  }) {{ \(x : [32][8]) -> decodeLittleEndian `{255} x == fromInteger (leSum x) }};
+le_sum <- step "the sum is the bytes' value" (do {
+    unfolding ["leSum"];
+    w4_unint_z3 [];
+  }) {{ \(x : [32][8]) -> leSum x == toInteger (join (reverse x)) }};
+dec_s <- step "decodeScalar25519 is the clamped bits' value" (do {
+    unfolding ["decodeScalar25519"];
+    simplify (addsimps [dec_sum] empty_ss);
+    simplify (addsimps [le_sum] empty_ss);
+    unfolding ["clampBits"];
+    w4_unint_z3 [];
+  }) {{ \kb -> decodeScalar25519 kb == fromInteger (toInteger (clampBits kb)) }};
+// The solvers relate a symbolic Integer to bits only through SBV, and
+// only by congruence (n == m gives fromInteger n == fromInteger m); so
+// ZtoBV of a value below p is the value from three facts: mod p does
+// nothing below p, fromInteger undoes toInteger, and that congruence.
+mod_p <- step "255 bits mod p, below p" (w4_unint_z3 []) {{ \(c : [255]) -> c < `P ==> fromZ (fromInteger (toInteger c) : Z P) == toInteger c }};
+rt255 <- step "a 255-bit number from its integer value" (w4_unint_z3 []) {{ \(w : [255]) -> fromInteger (toInteger w) == w }};
+fi_cong <- step "fromInteger of equal integers" (unint_z3 []) {{ \(n : Integer) m -> n == m ==> (fromInteger n : [255]) == fromInteger m }};
+zbv_ok <- step "255 bits below p, in Z p and back" (do {
+    c <- goal_intro "c";
+    goal_insert_and_specialize mod_p [c];
+    goal_insert_and_specialize rt255 [c];
+    goal_insert_and_specialize fi_cong [{{ fromZ (fromInteger (toInteger c) : Z P) }}, {{ toInteger c }}];
+    unfolding ["zbvOK", "ZtoBV"];
+    unint_z3 [];
+  }) {{ \c -> zbvOK c }};
+scalar_ok <- step "decodeScalar25519 is RFC 7748's, for a clamped scalar below p" (do {
+    unfolding ["scalarOK"];
+    simplify (addsimps [dec_s] empty_ss);
+    kb <- goal_intro "kb";
+    goal_insert_and_specialize zbv_ok [{{ clampBits kb }}];
+    unfolding ["zbvOK"];
+    unint_z3 ["clampBits", "ZtoBV"];
+  }) {{ \kb -> scalarOK kb }};
+spec_ok <- step "RFC 7748's X25519 is cryptol-specs', for a clamped scalar below p" (do {
+    simplify (addsimps [spec_eq] empty_ss);
+    kb <- goal_intro "kb"; ub <- goal_intro "ub";
+    goal_insert_and_specialize scalar_ok [kb];
+    unfolding ["x25519Spec", "x25519Rfc", "scalarOK"];
+    w4_unint_z3 ["ladderRfc", "decodeScalar25519", "decodeUCoordinate", "clampBits", "ZtoBV"];
+  }) {{ \kb ub -> toInteger (clampBits kb) < `P ==> x25519Rfc kb ub == X25519 kb ub }};
+
+// Where they differ (evaluated): the 32 bytes 0xff, clamped to 2^255 - 8,
+// with u = 9.
+print "RFC 7748's X25519 and cryptol-specs' at the scalar 0xff...ff, u = 9 (evaluated):";
+print {{ x25519Rfc (repeat 0xff) ([9] # zero) }};
+print {{ X25519 (repeat 0xff) ([9] # zero) }};
+
+print "Proved: goose-crypto's x25519 computes RFC 7748's X25519 for every scalar and u, and cryptol-specs' X25519 for every scalar whose clamped value is below p (given mulInt)";
