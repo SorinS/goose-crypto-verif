@@ -39,6 +39,7 @@ import "../specs/P256Point.cry";
 import "../specs/P256Group.cry";
 import "../specs/P256Mul.cry";
 import "../specs/P256Ec.cry";
+import "../specs/P256Smul.cry";
 
 let step name tac goal = do { print (str_concat "-- " name); time (prove_print tac goal); };
 let cite file goal = prove_print (admit file) goal;
@@ -52,6 +53,8 @@ order <- prove_print (admit "P256Ec.cry's orderN, [k]P = inf iff n | k for P != 
 /* -- cited: proved in proofs/p256_point.saw ------------------------------------------- */
 
 let pt_cite name goal = cite (str_concat "proofs/p256_point.saw: " name) goal;
+mul_f <- pt_cite "fxm in Z p" {{ \a b -> mulF a b }};
+sqr_f <- pt_cite "fxq in Z p" {{ \a -> sqrF a }};
 sub_f <- pt_cite "fxs in Z p" {{ \a b -> subF a b }};
 zero_mv <- pt_cite "0's limbs, 0" {{ \f -> zeroMv f }};
 canon_zero <- pt_cite "a canonical 0" {{ \f -> canonZero f }};
@@ -322,3 +325,143 @@ dbl_step <- step "a doubling of a multiple" (do {
     unfolding ["dblStep", "ldbl", "multiples"];
     w4_unint_z3 ["mulA", "addA", "onCurveA", "repL", "jdblL"];
   }) {{ \a k p -> dblStep a k p }};
+
+/* -- 5. fx_mul_jac ------------------------------------------------------------------ */
+
+booth_range <- cite "proofs/p256_mul.saw: ec_booth's digits" {{ \s w -> w <= 51 ==> boothRange s w }};
+
+// fx_jadd_complete: H and r1 in Z p, and on Jacobian coordinates.
+pre_zp <- step "fx_jadd's H and r1 in Z p" (do {
+    p <- goal_intro "p"; q <- goal_intro "q";
+    let z1z1 = {{ fSqr p.2 }};
+    let z2z2 = {{ fSqr q.2 }};
+    goal_insert_and_specialize sqr_f [{{ p.2 }}];
+    goal_insert_and_specialize sqr_f [{{ q.2 }}];
+    goal_insert_and_specialize mul_f [{{ p.0 }}, z2z2];
+    goal_insert_and_specialize mul_f [{{ q.0 }}, z1z1];
+    goal_insert_and_specialize mul_f [{{ p.1 }}, {{ q.2 }}];
+    goal_insert_and_specialize mul_f [{{ fMul p.1 q.2 }}, z2z2];
+    goal_insert_and_specialize mul_f [{{ q.1 }}, {{ p.2 }}];
+    goal_insert_and_specialize mul_f [{{ fMul q.1 p.2 }}, z1z1];
+    goal_insert_and_specialize sub_f [{{ fMul q.0 (fSqr p.2) }}, {{ fMul p.0 (fSqr q.2) }}];
+    goal_insert_and_specialize sub_f [{{ fMul (fMul q.1 p.2) (fSqr p.2) }}, {{ fMul (fMul p.1 q.2) (fSqr q.2) }}];
+    unfolding ["preZp", "jaddPre", "jaddPreZ", "ptZ", "ptCanon", "mulF", "sqrF", "subF"];
+    w4_unint_z3 ["fMul", "fSqr", "fSub", "zmul", "zsq", "zsub", "mv", "canon"];
+  }) {{ \p q -> preZp p q }};
+pre_exact <- step "H and r1 on Jacobian coordinates" (do { unfolding ["preExact", "jaddPreZ", "jac", "zmul", "zsq", "zsub"]; w4_unint_cvc5 []; })
+    {{ \x1 y1 z1 x2 y2 z2 -> preExact x1 y1 z1 x2 y2 z2 }};
+lcomp_ok <- step "fx_jadd_complete adds" (do {
+    p <- goal_intro "p"; q <- goal_intro "q"; a <- goal_intro "a"; b <- goal_intro "b";
+    let x1 = {{ a.1 }}; let y1 = {{ a.2 }}; let z1 = {{ mv p.2 }};
+    let x2 = {{ b.1 }}; let y2 = {{ b.2 }}; let z2 = {{ mv q.2 }};
+    let w = {{ mv p.2 * mv q.2 }};
+    goal_insert_and_specialize jcomp_sel [p, q];
+    goal_insert_and_specialize pre_zp [p, q];
+    goal_insert_and_specialize pre_exact [x1, y1, z1, x2, y2, z2];
+    goal_insert_and_specialize canon_zero [{{ (jaddPre p q).4 }}];
+    goal_insert_and_specialize canon_zero [{{ (jaddPre p q).5 }}];
+    goal_insert_and_specialize canon_zero [{{ p.2 }}];
+    goal_insert_and_specialize canon_zero [{{ q.2 }}];
+    goal_insert_and_specialize nz_ok [z1, z2];
+    goal_insert_and_specialize nz_ok [w, w];
+    goal_insert_and_specialize nz_ok [{{ (mv p.2 * mv q.2) * (mv p.2 * mv q.2) }}, w];
+    goal_insert_and_specialize nz_ok [{{ b.1 - a.1 }}, {{ (mv p.2 * mv q.2) * (mv p.2 * mv q.2) }}];
+    goal_insert_and_specialize nz_ok [{{ b.2 - a.2 }}, {{ (mv p.2 * mv q.2) * (mv p.2 * mv q.2) * (mv p.2 * mv q.2) }}];
+    goal_insert_and_specialize mul_def [{{ b.1 - a.1 }}, {{ (mv p.2 * mv q.2) * (mv p.2 * mv q.2) }}];
+    goal_insert_and_specialize mul_def [{{ b.2 - a.2 }}, {{ (mv p.2 * mv q.2) * (mv p.2 * mv q.2) * (mv p.2 * mv q.2) }}];
+    goal_insert_and_specialize z0 [{{ (mv p.2 * mv q.2) * (mv p.2 * mv q.2) }}];
+    goal_insert_and_specialize z0 [{{ (mv p.2 * mv q.2) * (mv p.2 * mv q.2) * (mv p.2 * mv q.2) }}];
+    goal_insert_and_specialize ldbl_ok [p, a];
+    goal_insert_and_specialize ladd_ok [p, q, a, b];
+    unfolding ["lcomp", "jaddCompleteSel", "preZp", "preExact", "canonZero", "nz", "mulDef", "zmul0", "ldbl", "ladd", "repL", "repJ", "ptZ", "ptCanon"];
+    w4_unint_z3 ["jaddCompleteL", "jaddL", "jdblL", "jaddPre", "jaddPreZ", "jac", "addA", "mv", "canon", "zmul"];
+  }) {{ \p q a b -> lcomp p q a b }};
+
+// The table: 0 .. 16 P.
+inf_rep <- step "fx_jinf's point is [0]P" (do {
+    one <- goal_intro "one"; p <- goal_intro "p";
+    goal_insert_and_specialize zero_mv [{{ zero : Fe }}];
+    goal_insert zero_canon;
+    goal_insert_and_specialize mul01 [p];
+    unfolding ["infRep", "jinfL", "repL", "repJ", "ptZ", "ptCanon", "zeroMv", "zeroCanon", "mulA01", "inf"];
+    w4_unint_z3 ["mv", "canon", "mulA"];
+  }) {{ \one p -> infRep one p }};
+tab_ok <- step "fx_mul_jac's table: [j]P" (do {
+    one <- goal_intro "one"; pj <- goal_intro "pj"; p <- goal_intro "p";
+    let t1 = pj;
+    let t2 = {{ jdblL t1 }};    let t3 = {{ jaddL t2 t1 }};
+    let t4 = {{ jdblL t2 }};    let t5 = {{ jaddL t4 t1 }};
+    let t6 = {{ jdblL t3 }};    let t7 = {{ jaddL t6 t1 }};
+    let t8 = {{ jdblL t4 }};    let t9 = {{ jaddL t8 t1 }};
+    let t10 = {{ jdblL t5 }};   let t11 = {{ jaddL t10 t1 }};
+    let t12 = {{ jdblL t6 }};   let t13 = {{ jaddL t12 t1 }};
+    let t14 = {{ jdblL t7 }};   let t15 = {{ jaddL t14 t1 }};
+    let t16 = {{ jdblL t8 }};
+    goal_insert_and_specialize inf_rep [one, p];
+    goal_insert_and_specialize mul01 [p];
+    for [(t1, {{ 1 : Integer }}), (t2, {{ 2 : Integer }}), (t3, {{ 3 : Integer }}), (t4, {{ 4 : Integer }}), (t5, {{ 5 : Integer }}),
+         (t6, {{ 6 : Integer }}), (t7, {{ 7 : Integer }}), (t8, {{ 8 : Integer }})]
+        (\(tk : (Term, Term)) -> goal_insert_and_specialize dbl_step [tk.0, tk.1, p]);
+    for [(t2, {{ 2 : Integer }}), (t4, {{ 4 : Integer }}), (t6, {{ 6 : Integer }}), (t8, {{ 8 : Integer }}), (t10, {{ 10 : Integer }}),
+         (t12, {{ 12 : Integer }}), (t14, {{ 14 : Integer }})]
+        (\(tk : (Term, Term)) -> goal_insert_and_specialize add_step [tk.0, t1, tk.1, {{ 1 : Integer }}, p]);
+    unfolding ["tabLemma", "tabOK", "mulJacTab", "infRep", "mulA01", "dblStep", "addStep"];
+    w4_unint_z3 ["repL", "mulA", "jdblL", "jaddL", "jinfL", "onCurveA"];
+  }) {{ \one pj p -> tabLemma one pj p }};
+
+// A window's entry.
+ct_eq_ok <- step "ct_eq_u32" (do { unfolding ["ctEqOK", "ctEq", "ctIsZero"]; w4_unint_bitwuzla []; }) {{ \a b -> ctEqOK a b }};
+sel_ok <- step "fx_mul_jac's scan selects entry |d|" (do {
+    one <- goal_intro "one"; tab <- goal_intro "tab"; sign <- goal_intro "sign"; digit <- goal_intro "digit";
+    for (eval_list {{ [0 .. 16] : [17][5] }}) (\j -> goal_insert_and_specialize ct_eq_ok [digit, {{ zext j : [32] }}]);
+    unfolding ["selOK", "mulJacSel", "ctEqOK"];
+    w4_unint_bitwuzla ["fSub", "ctEq"];
+  }) {{ \one tab sign digit -> selOK one tab sign digit }};
+sel_rep <- step "fx_mul_jac's entry is [d]P" (do {
+    one <- goal_intro "one"; tab <- goal_intro "tab"; b <- goal_intro "b"; p <- goal_intro "p";
+    goal_insert_and_specialize sel_ok [one, tab, {{ b.0 }}, {{ b.1 }}];
+    goal_insert_and_specialize lneg_ok [{{ tab @ b.1 }}, {{ mulA (toInteger b.1) p }}];
+    goal_insert_and_specialize neg_mul [{{ toInteger b.1 }}, p];
+    unfolding ["selRep", "selOK", "tabOK", "lneg", "negMul", "digI"];
+    w4_unint_z3 ["repL", "mulA", "negA", "mulJacSel", "fSub"];
+  }) {{ \one tab b p -> selRep one tab b p }};
+
+// The windows.
+dbl5_ok <- step "five doublings: [k]P to [32 k]P" (do {
+    acc <- goal_intro "acc"; k <- goal_intro "k"; p <- goal_intro "p";
+    let a1 = {{ jdblL acc }}; let a2 = {{ jdblL a1 }}; let a3 = {{ jdblL a2 }}; let a4 = {{ jdblL a3 }};
+    let k2 = {{ k + k }}; let k4 = {{ k2 + k2 }}; let k8 = {{ k4 + k4 }}; let k16 = {{ k8 + k8 }};
+    for [(acc, k), (a1, k2), (a2, k4), (a3, k8), (a4, k16)] (\(ak : (Term, Term)) -> goal_insert_and_specialize dbl_step [ak.0, ak.1, p]);
+    unfolding ["dbl5", "dblStep"];
+    w4_unint_z3 ["repL", "mulA", "jdblL", "onCurveA"];
+  }) {{ \acc k p -> dbl5 acc k p }};
+let win_unint = ["repL", "mulA", "jdblL", "jaddL", "jaddCompleteL", "mulJacSel", "tabOK", "onCurveA", "boothL", "digI", "addA"];
+win_mid <- step "windows 50 .. 1: [k]P to [32 k + d]P" (do {
+    one <- goal_intro "one"; tab <- goal_intro "tab"; s <- goal_intro "s"; acc <- goal_intro "acc"; w <- goal_intro "w"; k <- goal_intro "k"; p <- goal_intro "p";
+    let a5 = {{ jdblL (jdblL (jdblL (jdblL (jdblL acc)))) }};
+    let sel = {{ mulJacSel one tab (boothL s w).0 (boothL s w).1 }};
+    goal_insert_and_specialize dbl5_ok [acc, k, p];
+    goal_insert_and_specialize sel_rep [one, tab, {{ boothL s w }}, p];
+    goal_insert_and_specialize add_step [a5, sel, {{ 32 * k }}, {{ digI (boothL s w) }}, p];
+    unfolding ["winMid", "winPre", "mulJacWin", "boothRange", "dbl5", "selRep", "addStep"];
+    w4_unint_z3 win_unint;
+  }) {{ \one tab s acc w k p -> winMid one tab s acc w k p }};
+win_top <- step "window 51: [0]P to [d]P" (do {
+    one <- goal_intro "one"; tab <- goal_intro "tab"; s <- goal_intro "s"; acc <- goal_intro "acc"; p <- goal_intro "p";
+    let sel = {{ mulJacSel one tab (boothL s 51).0 (boothL s 51).1 }};
+    goal_insert_and_specialize sel_rep [one, tab, {{ boothL s 51 }}, p];
+    goal_insert_and_specialize add_step [acc, sel, {{ 0 : Integer }}, {{ digI (boothL s 51) }}, p];
+    unfolding ["winTop", "winPre", "mulJacWin", "boothRange", "selRep", "addStep"];
+    w4_unint_z3 win_unint;
+  }) {{ \one tab s acc p -> winTop one tab s acc p }};
+win_bot <- step "window 0: fx_jadd_complete" (do {
+    one <- goal_intro "one"; tab <- goal_intro "tab"; s <- goal_intro "s"; acc <- goal_intro "acc"; k <- goal_intro "k"; p <- goal_intro "p";
+    let a5 = {{ jdblL (jdblL (jdblL (jdblL (jdblL acc)))) }};
+    let sel = {{ mulJacSel one tab (boothL s 0).0 (boothL s 0).1 }};
+    goal_insert_and_specialize dbl5_ok [acc, k, p];
+    goal_insert_and_specialize sel_rep [one, tab, {{ boothL s 0 }}, p];
+    goal_insert_and_specialize lcomp_ok [a5, sel, {{ mulA (32 * k) p }}, {{ mulA (digI (boothL s 0)) p }}];
+    goal_insert_and_specialize mults [p, {{ 32 * k }}, {{ digI (boothL s 0) }}];
+    unfolding ["winBot", "winPre", "mulJacWin", "boothRange", "dbl5", "selRep", "lcomp", "multiples"];
+    w4_unint_z3 win_unint;
+  }) {{ \one tab s acc k p -> winBot one tab s acc k p }};
