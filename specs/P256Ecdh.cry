@@ -25,7 +25,7 @@ module P256Ecdh where
 import P256Limbs
 import P256Proof (P, mv, canon, fz, val, r2L, oneL, cR, zr)
 import P256Point (Pt, fAdd, zmul, zadd)
-import P256Pow (invE)
+import P256Pow (invE, powBits, expBits)
 import P256Mul
 import P256Ec
 import P256Group (bP, proj, onCurve)
@@ -307,10 +307,10 @@ outOK x = canon (load64 x) ==> toBe x == i2os (fromZ (fz (load64 x)))
 
 // x Z (1/Z) = x.
 cancelZ : Z P -> Z P -> Bit
-cancelZ x z = z != 0 ==> zmul (x * z) (inv z) == x
+cancelZ x z = z != 0 ==> zmul (zmul x z) (inv z) == x
 
 cancelId : Z P -> Z P -> Z P -> Bit
-cancelId x z u = zmul (x * z) u == x + zmul x (z * u - 1)
+cancelId x z u = zmul (zmul x z) u == x + zmul x (z * u - 1)
 
 // toInteger is one-to-one on words.
 tiInj : [256] -> [256] -> Bit
@@ -353,3 +353,48 @@ pointOK x y = (canon (load64 x) /\ canon (load64 y)) ==>
 
 os2iTi : [32][8] -> Bit
 os2iTi b = os2i b == ti (join b)
+
+// Ranges in words and in integers.
+rangeTi : [256] -> Bit
+rangeTi x = (x < drop nP) == (ti x < `N) /\ (x != 0) == (1 <= ti x)
+
+// fromInteger undoes toInteger.
+fromTi : [256] -> Bit
+fromTi x = (fromInteger (ti x) : [256]) == x
+
+// proj's definition.
+projDef : Z P -> Z P -> Z P -> Bit
+projDef x y z = proj (x, y) z == (zmul x z, zmul y z, z)
+
+// load64 and store64 of zero.
+zeroLS : Bit
+zeroLS = load64 (zero : L8) == zero /\ store64 (zero : Fe) == zero /\ fz (zero : Fe) == 0
+
+// inv by definition.
+invDef : Z P -> Bit
+invDef x = inv x == powBits x (expBits invE)
+
+// scalarOK with toInteger named.
+scalarOKti : [32][8] -> Bit
+scalarOKti sk = c.1 == (1 <= ti (join sk) /\ ti (join sk) < `N) /\ ti (scalarBits c.0) == ti (join sk)
+  where c = scalarC sk
+
+// affineOK's pieces: Z out of Montgomery form; the infinity test; 1/Z
+// into it; x Z (1/Z) out of it.
+affZ : Fe -> Bit
+affZ rz = canon rz ==> (canon (load64 z) /\ fz (load64 z) == mv rz)
+  where z = fromMontC (store64 rz)
+
+affOk : L8 -> Bit
+affOk z = canon (load64 z) ==> ((isZeroC z == 0) == (fz (load64 z) != 0))
+
+affInv : L8 -> Bit
+affInv z = canon (load64 z) ==> (canon (load64 zi) /\ mv (load64 zi) == inv (fz (load64 z)))
+  where zi = toMontC (finvC z)
+
+affX : Fe -> L8 -> Bit
+affX rx zi = (canon rx /\ canon (load64 zi)) ==> (canon (load64 x) /\ fz (load64 x) == zmul (mv rx) (mv (load64 zi)))
+  where x = fromMontC (fmulC (store64 rx) zi)
+
+i2osTi : [256] -> Bit
+i2osTi w = i2os (ti w) == split w

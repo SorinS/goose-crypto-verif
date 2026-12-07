@@ -729,24 +729,32 @@ row_eqs <- for (eval_list {{ [0 .. 42] : [43][64] }}) (\w ->
 print "-- tabFacts gives each row's";
 tab_rows <- for (eval_list {{ [0 .. 42] : [43][64] }}) (\w ->
     prove_print (do { unfolding ["tabRow", "tabFacts"]; w4_unint_z3 ["rowOK"]; }) {{ \tbl -> tabRow tbl w }});
-bases_def <- step "fx_mul_base_p256's accumulators" (do { unfolding ["basesDef", "mulBaseAccs"]; w4_unint_z3 ["mulBaseWin", "condSubN", "jinfL"]; })
+print "-- fx_mul_base_p256's accumulators, a window at a time";
+bases_def <- step "the accumulators, as the list defines them" (do { unfolding ["basesDef", "mulBaseAccs"]; w4_unint_z3 ["mulBaseWin", "condSubN", "jinfL"]; })
     {{ \tbl one n s0 -> basesDef tbl one n s0 }};
+base_def0 <- prove_print (do { tbl <- goal_intro "tbl"; one <- goal_intro "one"; n <- goal_intro "n"; s0 <- goal_intro "s0";
+    goal_insert_and_specialize bases_def [tbl, one, n, s0]; unfolding ["baseDef0", "basesDef"]; w4_unint_z3 ["mulBaseAccs", "mulBaseWin", "condSubN", "jinfL"]; })
+    {{ \tbl one n s0 -> baseDef0 tbl one n s0 }};
+base_defs <- for (eval_list {{ [0 .. 42] : [43][6] }}) (\k -> prove_print (do {
+    tbl <- goal_intro "tbl"; one <- goal_intro "one"; n <- goal_intro "n"; s0 <- goal_intro "s0";
+    goal_insert_and_specialize bases_def [tbl, one, n, s0]; unfolding ["baseDefAt", "basesDef"]; w4_unint_z3 ["mulBaseAccs", "mulBaseWin", "condSubN", "jinfL"]; })
+    {{ \tbl one n s0 -> baseDefAt tbl one n s0 k }});
 base_0 <- step "before window 0: [0]G" (do {
     tbl <- goal_intro "tbl"; one <- goal_intro "one"; s0 <- goal_intro "s0";
-    goal_insert_and_specialize bases_def [tbl, one, {{ nLimbs }}, s0];
+    goal_insert_and_specialize base_def0 [tbl, one, {{ nLimbs }}, s0];
     goal_insert_and_specialize inf_rep [one, {{ gA }}];
     goal_insert_and_specialize base_ends [{{ condSubN s0 nLimbs }}];
-    unfolding ["base0", "baseAt", "basesDef", "infRep", "baseEndsI"];
-    w4_unint_z3 ["repL", "mulA", "mulBaseAccs", "mulBaseWin", "condSubN", "jinfL", "baseAccI"];
+    unfolding ["base0", "baseAt", "baseDef0", "infRep", "baseEndsI"];
+    w4_unint_z3 ["repL", "mulA", "mulBaseAccs", "condSubN", "jinfL", "baseAccI"];
   }) {{ \tbl one s0 -> base0 tbl one s0 }};
 print "-- the windows, 0 up to 42";
-let bchain_unint = ["repL", "mulA", "mulBaseAccs", "mulBaseWin", "condSubN", "jinfL", "baseAccI", "digI", "booth6L", "booth6Range", "rowOK", "rowEq", "tabFacts", "km", "scalarBits"];
+let bchain_unint = ["repL", "mulA", "mulBaseAccs", "mulBaseWin", "condSubN", "jinfL", "baseAccI", "digI", "booth6L", "booth6Range", "rowOK", "rowEq", "tabFacts", "km", "scalarBits", "mv", "canon"];
 base_steps_ok <- for (eval_list {{ [0 .. 42] : [43][6] }}) (\k -> prove_print (do {
     tbl <- goal_intro "tbl"; one <- goal_intro "one"; s0 <- goal_intro "s0";
     let s = {{ condSubN s0 nLimbs }};
     let w = {{ zext k : [64] }};
     let acc = {{ mulBaseAccs tbl one nLimbs s0 @ k }};
-    goal_insert_and_specialize bases_def [tbl, one, {{ nLimbs }}, s0];
+    goal_insert_and_specialize (nth base_defs (eval_int w)) [tbl, one, {{ nLimbs }}, s0];
     goal_insert_and_specialize base_win [tbl, one, s, acc, w, {{ baseAccI (condSubN s0 nLimbs) (zext k) }}];
     goal_insert_and_specialize (nth base_steps (eval_int w)) [s];
     goal_insert_and_specialize (nth row_eqs (eval_int w)) [tbl, {{ (booth6L (condSubN s0 nLimbs) (zext k)).1 }}];
@@ -759,7 +767,7 @@ base_steps_ok <- for (eval_list {{ [0 .. 42] : [43][6] }}) (\k -> prove_print (d
     } else do {
         goal_insert_and_specialize (nth base_nopqs (eval_int w)) [s];
     };
-    unfolding ["baseStepAt", "baseAt", "basesDef", "baseWin", "baseStepI", "baseNoPQI", "tabRow"];
+    unfolding ["baseStepAt", "baseAt", "baseDefAt", "baseWin", "baseStepI", "baseNoPQI", "tabRow"];
     w4_unint_z3 bchain_unint;
   }) {{ \tbl one s0 -> baseStepAt tbl one s0 k }});
 
@@ -786,15 +794,60 @@ mod_n <- step "[s mod n]G = [s]G" (do {
     unfolding ["modN", "modNti", "ti"];
     w4_unint_z3 ["mulA", "condSubN", "scalarBits"];
   }) {{ \s0 -> modN s0 }};
+// The chain, a window at a time, each from the one before.
+let reach_tac = w4_unint_z3 ["baseAt", "tabFacts", "canon", "mv"];
+reach_0 <- prove_print (do { tbl <- goal_intro "tbl"; one <- goal_intro "one"; s0 <- goal_intro "s0"; goal_insert_and_specialize base_0 [tbl, one, s0]; unfolding ["reach", "base0"]; reach_tac; }) {{ \tbl one s0 -> reach tbl one s0 0 }};
+reach_1 <- prove_print (do { tbl <- goal_intro "tbl"; one <- goal_intro "one"; s0 <- goal_intro "s0"; goal_insert_and_specialize reach_0 [tbl, one, s0]; goal_insert_and_specialize (nth base_steps_ok 0) [tbl, one, s0]; unfolding ["reach", "baseStepAt"]; reach_tac; }) {{ \tbl one s0 -> reach tbl one s0 1 }};
+reach_2 <- prove_print (do { tbl <- goal_intro "tbl"; one <- goal_intro "one"; s0 <- goal_intro "s0"; goal_insert_and_specialize reach_1 [tbl, one, s0]; goal_insert_and_specialize (nth base_steps_ok 1) [tbl, one, s0]; unfolding ["reach", "baseStepAt"]; reach_tac; }) {{ \tbl one s0 -> reach tbl one s0 2 }};
+reach_3 <- prove_print (do { tbl <- goal_intro "tbl"; one <- goal_intro "one"; s0 <- goal_intro "s0"; goal_insert_and_specialize reach_2 [tbl, one, s0]; goal_insert_and_specialize (nth base_steps_ok 2) [tbl, one, s0]; unfolding ["reach", "baseStepAt"]; reach_tac; }) {{ \tbl one s0 -> reach tbl one s0 3 }};
+reach_4 <- prove_print (do { tbl <- goal_intro "tbl"; one <- goal_intro "one"; s0 <- goal_intro "s0"; goal_insert_and_specialize reach_3 [tbl, one, s0]; goal_insert_and_specialize (nth base_steps_ok 3) [tbl, one, s0]; unfolding ["reach", "baseStepAt"]; reach_tac; }) {{ \tbl one s0 -> reach tbl one s0 4 }};
+reach_5 <- prove_print (do { tbl <- goal_intro "tbl"; one <- goal_intro "one"; s0 <- goal_intro "s0"; goal_insert_and_specialize reach_4 [tbl, one, s0]; goal_insert_and_specialize (nth base_steps_ok 4) [tbl, one, s0]; unfolding ["reach", "baseStepAt"]; reach_tac; }) {{ \tbl one s0 -> reach tbl one s0 5 }};
+reach_6 <- prove_print (do { tbl <- goal_intro "tbl"; one <- goal_intro "one"; s0 <- goal_intro "s0"; goal_insert_and_specialize reach_5 [tbl, one, s0]; goal_insert_and_specialize (nth base_steps_ok 5) [tbl, one, s0]; unfolding ["reach", "baseStepAt"]; reach_tac; }) {{ \tbl one s0 -> reach tbl one s0 6 }};
+reach_7 <- prove_print (do { tbl <- goal_intro "tbl"; one <- goal_intro "one"; s0 <- goal_intro "s0"; goal_insert_and_specialize reach_6 [tbl, one, s0]; goal_insert_and_specialize (nth base_steps_ok 6) [tbl, one, s0]; unfolding ["reach", "baseStepAt"]; reach_tac; }) {{ \tbl one s0 -> reach tbl one s0 7 }};
+reach_8 <- prove_print (do { tbl <- goal_intro "tbl"; one <- goal_intro "one"; s0 <- goal_intro "s0"; goal_insert_and_specialize reach_7 [tbl, one, s0]; goal_insert_and_specialize (nth base_steps_ok 7) [tbl, one, s0]; unfolding ["reach", "baseStepAt"]; reach_tac; }) {{ \tbl one s0 -> reach tbl one s0 8 }};
+reach_9 <- prove_print (do { tbl <- goal_intro "tbl"; one <- goal_intro "one"; s0 <- goal_intro "s0"; goal_insert_and_specialize reach_8 [tbl, one, s0]; goal_insert_and_specialize (nth base_steps_ok 8) [tbl, one, s0]; unfolding ["reach", "baseStepAt"]; reach_tac; }) {{ \tbl one s0 -> reach tbl one s0 9 }};
+reach_10 <- prove_print (do { tbl <- goal_intro "tbl"; one <- goal_intro "one"; s0 <- goal_intro "s0"; goal_insert_and_specialize reach_9 [tbl, one, s0]; goal_insert_and_specialize (nth base_steps_ok 9) [tbl, one, s0]; unfolding ["reach", "baseStepAt"]; reach_tac; }) {{ \tbl one s0 -> reach tbl one s0 10 }};
+reach_11 <- prove_print (do { tbl <- goal_intro "tbl"; one <- goal_intro "one"; s0 <- goal_intro "s0"; goal_insert_and_specialize reach_10 [tbl, one, s0]; goal_insert_and_specialize (nth base_steps_ok 10) [tbl, one, s0]; unfolding ["reach", "baseStepAt"]; reach_tac; }) {{ \tbl one s0 -> reach tbl one s0 11 }};
+reach_12 <- prove_print (do { tbl <- goal_intro "tbl"; one <- goal_intro "one"; s0 <- goal_intro "s0"; goal_insert_and_specialize reach_11 [tbl, one, s0]; goal_insert_and_specialize (nth base_steps_ok 11) [tbl, one, s0]; unfolding ["reach", "baseStepAt"]; reach_tac; }) {{ \tbl one s0 -> reach tbl one s0 12 }};
+reach_13 <- prove_print (do { tbl <- goal_intro "tbl"; one <- goal_intro "one"; s0 <- goal_intro "s0"; goal_insert_and_specialize reach_12 [tbl, one, s0]; goal_insert_and_specialize (nth base_steps_ok 12) [tbl, one, s0]; unfolding ["reach", "baseStepAt"]; reach_tac; }) {{ \tbl one s0 -> reach tbl one s0 13 }};
+reach_14 <- prove_print (do { tbl <- goal_intro "tbl"; one <- goal_intro "one"; s0 <- goal_intro "s0"; goal_insert_and_specialize reach_13 [tbl, one, s0]; goal_insert_and_specialize (nth base_steps_ok 13) [tbl, one, s0]; unfolding ["reach", "baseStepAt"]; reach_tac; }) {{ \tbl one s0 -> reach tbl one s0 14 }};
+reach_15 <- prove_print (do { tbl <- goal_intro "tbl"; one <- goal_intro "one"; s0 <- goal_intro "s0"; goal_insert_and_specialize reach_14 [tbl, one, s0]; goal_insert_and_specialize (nth base_steps_ok 14) [tbl, one, s0]; unfolding ["reach", "baseStepAt"]; reach_tac; }) {{ \tbl one s0 -> reach tbl one s0 15 }};
+reach_16 <- prove_print (do { tbl <- goal_intro "tbl"; one <- goal_intro "one"; s0 <- goal_intro "s0"; goal_insert_and_specialize reach_15 [tbl, one, s0]; goal_insert_and_specialize (nth base_steps_ok 15) [tbl, one, s0]; unfolding ["reach", "baseStepAt"]; reach_tac; }) {{ \tbl one s0 -> reach tbl one s0 16 }};
+reach_17 <- prove_print (do { tbl <- goal_intro "tbl"; one <- goal_intro "one"; s0 <- goal_intro "s0"; goal_insert_and_specialize reach_16 [tbl, one, s0]; goal_insert_and_specialize (nth base_steps_ok 16) [tbl, one, s0]; unfolding ["reach", "baseStepAt"]; reach_tac; }) {{ \tbl one s0 -> reach tbl one s0 17 }};
+reach_18 <- prove_print (do { tbl <- goal_intro "tbl"; one <- goal_intro "one"; s0 <- goal_intro "s0"; goal_insert_and_specialize reach_17 [tbl, one, s0]; goal_insert_and_specialize (nth base_steps_ok 17) [tbl, one, s0]; unfolding ["reach", "baseStepAt"]; reach_tac; }) {{ \tbl one s0 -> reach tbl one s0 18 }};
+reach_19 <- prove_print (do { tbl <- goal_intro "tbl"; one <- goal_intro "one"; s0 <- goal_intro "s0"; goal_insert_and_specialize reach_18 [tbl, one, s0]; goal_insert_and_specialize (nth base_steps_ok 18) [tbl, one, s0]; unfolding ["reach", "baseStepAt"]; reach_tac; }) {{ \tbl one s0 -> reach tbl one s0 19 }};
+reach_20 <- prove_print (do { tbl <- goal_intro "tbl"; one <- goal_intro "one"; s0 <- goal_intro "s0"; goal_insert_and_specialize reach_19 [tbl, one, s0]; goal_insert_and_specialize (nth base_steps_ok 19) [tbl, one, s0]; unfolding ["reach", "baseStepAt"]; reach_tac; }) {{ \tbl one s0 -> reach tbl one s0 20 }};
+reach_21 <- prove_print (do { tbl <- goal_intro "tbl"; one <- goal_intro "one"; s0 <- goal_intro "s0"; goal_insert_and_specialize reach_20 [tbl, one, s0]; goal_insert_and_specialize (nth base_steps_ok 20) [tbl, one, s0]; unfolding ["reach", "baseStepAt"]; reach_tac; }) {{ \tbl one s0 -> reach tbl one s0 21 }};
+reach_22 <- prove_print (do { tbl <- goal_intro "tbl"; one <- goal_intro "one"; s0 <- goal_intro "s0"; goal_insert_and_specialize reach_21 [tbl, one, s0]; goal_insert_and_specialize (nth base_steps_ok 21) [tbl, one, s0]; unfolding ["reach", "baseStepAt"]; reach_tac; }) {{ \tbl one s0 -> reach tbl one s0 22 }};
+reach_23 <- prove_print (do { tbl <- goal_intro "tbl"; one <- goal_intro "one"; s0 <- goal_intro "s0"; goal_insert_and_specialize reach_22 [tbl, one, s0]; goal_insert_and_specialize (nth base_steps_ok 22) [tbl, one, s0]; unfolding ["reach", "baseStepAt"]; reach_tac; }) {{ \tbl one s0 -> reach tbl one s0 23 }};
+reach_24 <- prove_print (do { tbl <- goal_intro "tbl"; one <- goal_intro "one"; s0 <- goal_intro "s0"; goal_insert_and_specialize reach_23 [tbl, one, s0]; goal_insert_and_specialize (nth base_steps_ok 23) [tbl, one, s0]; unfolding ["reach", "baseStepAt"]; reach_tac; }) {{ \tbl one s0 -> reach tbl one s0 24 }};
+reach_25 <- prove_print (do { tbl <- goal_intro "tbl"; one <- goal_intro "one"; s0 <- goal_intro "s0"; goal_insert_and_specialize reach_24 [tbl, one, s0]; goal_insert_and_specialize (nth base_steps_ok 24) [tbl, one, s0]; unfolding ["reach", "baseStepAt"]; reach_tac; }) {{ \tbl one s0 -> reach tbl one s0 25 }};
+reach_26 <- prove_print (do { tbl <- goal_intro "tbl"; one <- goal_intro "one"; s0 <- goal_intro "s0"; goal_insert_and_specialize reach_25 [tbl, one, s0]; goal_insert_and_specialize (nth base_steps_ok 25) [tbl, one, s0]; unfolding ["reach", "baseStepAt"]; reach_tac; }) {{ \tbl one s0 -> reach tbl one s0 26 }};
+reach_27 <- prove_print (do { tbl <- goal_intro "tbl"; one <- goal_intro "one"; s0 <- goal_intro "s0"; goal_insert_and_specialize reach_26 [tbl, one, s0]; goal_insert_and_specialize (nth base_steps_ok 26) [tbl, one, s0]; unfolding ["reach", "baseStepAt"]; reach_tac; }) {{ \tbl one s0 -> reach tbl one s0 27 }};
+reach_28 <- prove_print (do { tbl <- goal_intro "tbl"; one <- goal_intro "one"; s0 <- goal_intro "s0"; goal_insert_and_specialize reach_27 [tbl, one, s0]; goal_insert_and_specialize (nth base_steps_ok 27) [tbl, one, s0]; unfolding ["reach", "baseStepAt"]; reach_tac; }) {{ \tbl one s0 -> reach tbl one s0 28 }};
+reach_29 <- prove_print (do { tbl <- goal_intro "tbl"; one <- goal_intro "one"; s0 <- goal_intro "s0"; goal_insert_and_specialize reach_28 [tbl, one, s0]; goal_insert_and_specialize (nth base_steps_ok 28) [tbl, one, s0]; unfolding ["reach", "baseStepAt"]; reach_tac; }) {{ \tbl one s0 -> reach tbl one s0 29 }};
+reach_30 <- prove_print (do { tbl <- goal_intro "tbl"; one <- goal_intro "one"; s0 <- goal_intro "s0"; goal_insert_and_specialize reach_29 [tbl, one, s0]; goal_insert_and_specialize (nth base_steps_ok 29) [tbl, one, s0]; unfolding ["reach", "baseStepAt"]; reach_tac; }) {{ \tbl one s0 -> reach tbl one s0 30 }};
+reach_31 <- prove_print (do { tbl <- goal_intro "tbl"; one <- goal_intro "one"; s0 <- goal_intro "s0"; goal_insert_and_specialize reach_30 [tbl, one, s0]; goal_insert_and_specialize (nth base_steps_ok 30) [tbl, one, s0]; unfolding ["reach", "baseStepAt"]; reach_tac; }) {{ \tbl one s0 -> reach tbl one s0 31 }};
+reach_32 <- prove_print (do { tbl <- goal_intro "tbl"; one <- goal_intro "one"; s0 <- goal_intro "s0"; goal_insert_and_specialize reach_31 [tbl, one, s0]; goal_insert_and_specialize (nth base_steps_ok 31) [tbl, one, s0]; unfolding ["reach", "baseStepAt"]; reach_tac; }) {{ \tbl one s0 -> reach tbl one s0 32 }};
+reach_33 <- prove_print (do { tbl <- goal_intro "tbl"; one <- goal_intro "one"; s0 <- goal_intro "s0"; goal_insert_and_specialize reach_32 [tbl, one, s0]; goal_insert_and_specialize (nth base_steps_ok 32) [tbl, one, s0]; unfolding ["reach", "baseStepAt"]; reach_tac; }) {{ \tbl one s0 -> reach tbl one s0 33 }};
+reach_34 <- prove_print (do { tbl <- goal_intro "tbl"; one <- goal_intro "one"; s0 <- goal_intro "s0"; goal_insert_and_specialize reach_33 [tbl, one, s0]; goal_insert_and_specialize (nth base_steps_ok 33) [tbl, one, s0]; unfolding ["reach", "baseStepAt"]; reach_tac; }) {{ \tbl one s0 -> reach tbl one s0 34 }};
+reach_35 <- prove_print (do { tbl <- goal_intro "tbl"; one <- goal_intro "one"; s0 <- goal_intro "s0"; goal_insert_and_specialize reach_34 [tbl, one, s0]; goal_insert_and_specialize (nth base_steps_ok 34) [tbl, one, s0]; unfolding ["reach", "baseStepAt"]; reach_tac; }) {{ \tbl one s0 -> reach tbl one s0 35 }};
+reach_36 <- prove_print (do { tbl <- goal_intro "tbl"; one <- goal_intro "one"; s0 <- goal_intro "s0"; goal_insert_and_specialize reach_35 [tbl, one, s0]; goal_insert_and_specialize (nth base_steps_ok 35) [tbl, one, s0]; unfolding ["reach", "baseStepAt"]; reach_tac; }) {{ \tbl one s0 -> reach tbl one s0 36 }};
+reach_37 <- prove_print (do { tbl <- goal_intro "tbl"; one <- goal_intro "one"; s0 <- goal_intro "s0"; goal_insert_and_specialize reach_36 [tbl, one, s0]; goal_insert_and_specialize (nth base_steps_ok 36) [tbl, one, s0]; unfolding ["reach", "baseStepAt"]; reach_tac; }) {{ \tbl one s0 -> reach tbl one s0 37 }};
+reach_38 <- prove_print (do { tbl <- goal_intro "tbl"; one <- goal_intro "one"; s0 <- goal_intro "s0"; goal_insert_and_specialize reach_37 [tbl, one, s0]; goal_insert_and_specialize (nth base_steps_ok 37) [tbl, one, s0]; unfolding ["reach", "baseStepAt"]; reach_tac; }) {{ \tbl one s0 -> reach tbl one s0 38 }};
+reach_39 <- prove_print (do { tbl <- goal_intro "tbl"; one <- goal_intro "one"; s0 <- goal_intro "s0"; goal_insert_and_specialize reach_38 [tbl, one, s0]; goal_insert_and_specialize (nth base_steps_ok 38) [tbl, one, s0]; unfolding ["reach", "baseStepAt"]; reach_tac; }) {{ \tbl one s0 -> reach tbl one s0 39 }};
+reach_40 <- prove_print (do { tbl <- goal_intro "tbl"; one <- goal_intro "one"; s0 <- goal_intro "s0"; goal_insert_and_specialize reach_39 [tbl, one, s0]; goal_insert_and_specialize (nth base_steps_ok 39) [tbl, one, s0]; unfolding ["reach", "baseStepAt"]; reach_tac; }) {{ \tbl one s0 -> reach tbl one s0 40 }};
+reach_41 <- prove_print (do { tbl <- goal_intro "tbl"; one <- goal_intro "one"; s0 <- goal_intro "s0"; goal_insert_and_specialize reach_40 [tbl, one, s0]; goal_insert_and_specialize (nth base_steps_ok 40) [tbl, one, s0]; unfolding ["reach", "baseStepAt"]; reach_tac; }) {{ \tbl one s0 -> reach tbl one s0 41 }};
+reach_42 <- prove_print (do { tbl <- goal_intro "tbl"; one <- goal_intro "one"; s0 <- goal_intro "s0"; goal_insert_and_specialize reach_41 [tbl, one, s0]; goal_insert_and_specialize (nth base_steps_ok 41) [tbl, one, s0]; unfolding ["reach", "baseStepAt"]; reach_tac; }) {{ \tbl one s0 -> reach tbl one s0 42 }};
+reach_43 <- prove_print (do { tbl <- goal_intro "tbl"; one <- goal_intro "one"; s0 <- goal_intro "s0"; goal_insert_and_specialize reach_42 [tbl, one, s0]; goal_insert_and_specialize (nth base_steps_ok 42) [tbl, one, s0]; unfolding ["reach", "baseStepAt"]; reach_tac; }) {{ \tbl one s0 -> reach tbl one s0 43 }};
 mul_base_ok <- step "fx_mul_base_p256's limb form computes [s]G" (do {
     tbl <- goal_intro "tbl"; one <- goal_intro "one"; s0 <- goal_intro "s0";
-    goal_insert_and_specialize base_0 [tbl, one, s0];
-    for base_steps_ok (\t -> goal_insert_and_specialize t [tbl, one, s0]);
+    goal_insert_and_specialize reach_43 [tbl, one, s0];
     goal_insert_and_specialize lfrom_ok [{{ mulBaseAccs tbl one nLimbs s0 @ 43 }}, {{ mulA (baseAccI (condSubN s0 nLimbs) 43) gA }}];
     goal_insert_and_specialize base_ends [{{ condSubN s0 nLimbs }}];
     goal_insert_and_specialize mod_n [s0];
-    unfolding ["mulBaseOK", "mulBaseL", "base0", "baseStepAt", "baseAt", "lfrom", "baseEndsI", "modN"];
-    w4_unint_z3 ["repL", "repLP", "mulA", "mulBaseAccs", "fromJacL", "baseAccI", "condSubN", "scalarBits", "tabFacts"];
+    unfolding ["mulBaseOK", "mulBaseL", "reach", "baseAt", "lfrom", "baseEndsI", "modN"];
+    w4_unint_z3 ["repL", "repLP", "mulA", "mulBaseAccs", "fromJacL", "baseAccI", "condSubN", "scalarBits", "tabFacts", "mv", "canon"];
   }) {{ \tbl one s0 -> mulBaseOK tbl one s0 }};
 
 // The table's facts for the program's table, P256_G_TABLE: canonical

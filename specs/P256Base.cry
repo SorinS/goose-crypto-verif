@@ -271,3 +271,20 @@ maddStep acc qx qy one b dv =
     (canon one /\ mv one == 1 /\ canon qx /\ canon qy /\ (False, mv qx, mv qy) == mulA dv gA /\ repL acc (mulA b gA)
      /\ ((b - dv) % `N == 0 ==> b == 0))
     ==> repL (jmaddL acc (qx, qy, one)) (mulA (b + dv) gA)
+
+// The accumulators' definition, one window at a time.
+baseDefAt : [11008][64] -> Fe -> [8][32] -> [8][32] -> [6] -> Bit
+baseDefAt tbl one n s0 k = accs @ (k + 1) == mulBaseWin tbl one (condSubN s0 n) (accs @ k) (zext k)
+  where accs = mulBaseAccs tbl one n s0
+
+baseDef0 : [11008][64] -> Fe -> [8][32] -> [8][32] -> Bit
+baseDef0 tbl one n s0 = mulBaseAccs tbl one n s0 @ 0 == jinfL one
+
+// The precondition the chain carries.
+basePre : [11008][64] -> Fe -> Bit
+basePre tbl one = canon one /\ mv one == 1 /\ tabFacts tbl
+
+// The accumulator before window k stands for its multiple, given the
+// chain's precondition.
+reach : [11008][64] -> Fe -> [8][32] -> [6] -> Bit
+reach tbl one s0 k = (canon one /\ mv one == 1 /\ tabFacts tbl) ==> baseAt tbl one nLimbs s0 k

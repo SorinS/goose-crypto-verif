@@ -228,4 +228,102 @@ decode_ok <- step "ec_decode: SEC 1's point and verdict" (do {
     w4_unint_z3 ["fromBe", "toMontC", "fmulC", "rhsC", "val32", "load64", "mv", "fz", "canon", "os2i", "onCurve", "repLP"];
   }) {{ \s -> decodeOK s }};
 
-print "-- so far";
+
+/* -- ec_scalar, ec_affine, the bytes out -------------------------------------------- */
+
+range_ti <- step "below n and nonzero, as words and as integers" (do { unfolding ["rangeTi", "ti"]; w4_unint_z3 []; }) {{ \x -> rangeTi x }};
+from_ti <- step "fromInteger of toInteger" (do { unfolding ["fromTi", "ti"]; w4_unint_z3 []; }) {{ \x -> fromTi x }};
+proj_def <- step "proj" (do { unfolding ["projDef", "proj", "zmul"]; w4_unint_z3 []; }) {{ \x y z -> projDef x y z }};
+zero_ls <- step "zero's limbs" (do { unfolding ["zeroLS", "fz", "val", "ti"]; w4_unint_z3 []; }) {{ zeroLS }};
+inv_def <- step "inv" (do { unfolding ["invDef", "inv"]; w4_unint_z3 ["powBits"]; }) {{ \x -> invDef x }};
+scalar_ok_ti <- step "ec_scalar: 1 <= d < n, and d, toInteger named" (do {
+    sk <- goal_intro "sk";
+    goal_insert_and_specialize in_bytes [sk];
+    goal_insert_and_specialize range_ti [{{ join sk : [256] }}];
+    unfolding ["scalarOKti", "scalarC", "inBytes", "rangeTi", "ltC", "isZeroC", "scalarBits", "nC"];
+    w4_unint_cvc5 ["fromBe", "ti"];
+  }) {{ \sk -> scalarOKti sk }};
+scalar_ok <- step "ec_scalar: 1 <= d < n, and d" (do {
+    sk <- goal_intro "sk";
+    goal_insert_and_specialize scalar_ok_ti [sk];
+    unfolding ["scalarOK", "scalarOKti", "os2i", "ti"];
+    w4_unint_z3 ["scalarC", "scalarBits"];
+  }) {{ \sk -> scalarOK sk }};
+aff_z <- step "ec_affine's Z, out of Montgomery form" (do {
+    rz <- goal_intro "rz";
+    goal_insert_and_specialize ld_st [rz];
+    goal_insert_and_specialize from_mont_8 [{{ store64 rz }}];
+    unfolding ["affZ", "ldSt", "fromMont8"];
+    w4_unint_z3 ["fromMontC", "load64", "store64", "mv", "fz", "canon"];
+  }) {{ \rz -> affZ rz }};
+aff_ok <- step "ec_affine's infinity test" (do {
+    z <- goal_intro "z";
+    goal_insert zero_ls;
+    goal_insert_and_specialize st_ld [z];
+    goal_insert_and_specialize fz_zero_limbs [{{ load64 z }}];
+    unfolding ["affOk", "isZeroC", "zeroLS", "stLd", "fzZeroLimbs"];
+    w4_unint_z3 ["load64", "store64", "fz", "canon"];
+  }) {{ \z -> affOk z }};
+aff_inv <- step "ec_affine's 1/Z" (do {
+    z <- goal_intro "z";
+    goal_insert consts;
+    goal_insert_and_specialize ld_st [{{ powWin (load64 z) pm2C (load64 r2pC) }}];
+    goal_insert_and_specialize pow_inv [{{ load64 z }}];
+    goal_insert_and_specialize inv_def [{{ fz (load64 z) }}];
+    goal_insert_and_specialize to_mont_8 [{{ finvC z }}];
+    unfolding ["affInv", "finvC", "consts8", "ldSt", "powValue", "invDef", "toMont8"];
+    w4_unint_z3 ["toMontC", "load64", "store64", "powWin", "powBits", "expBits", "mv", "fz", "canon", "inv"];
+  }) {{ \z -> affInv z }};
+aff_x <- step "ec_affine's x" (do {
+    rx <- goal_intro "rx"; zi <- goal_intro "zi";
+    goal_insert_and_specialize ld_st [rx];
+    goal_insert_and_specialize fmul_8 [{{ store64 rx }}, zi];
+    goal_insert_and_specialize from_mont_8 [{{ fmulC (store64 rx) zi }}];
+    unfolding ["affX", "ldSt", "fmul8", "fromMont8"];
+    w4_unint_z3 ["fromMontC", "fmulC", "load64", "store64", "mv", "fz", "canon", "zmul"];
+  }) {{ \rx zi -> affX rx zi }};
+affine_ok <- step "ec_affine: infinity refused, else x" (do {
+    r <- goal_intro "r"; a <- goal_intro "a";
+    let z = {{ fromMontC (store64 r.2) }};
+    let zi = {{ toMontC (finvC (fromMontC (store64 r.2))) }};
+    goal_insert_and_specialize aff_z [{{ r.2 }}];
+    goal_insert_and_specialize aff_ok [z];
+    goal_insert_and_specialize aff_inv [z];
+    goal_insert_and_specialize aff_x [{{ r.0 }}, zi];
+    goal_insert_and_specialize proj_def [{{ a.1 }}, {{ a.2 }}, {{ mv r.2 }}];
+    goal_insert_and_specialize cancel_z [{{ a.1 }}, {{ mv r.2 }}];
+    unfolding ["affineOK", "affineC", "repLP", "repP", "ptZ", "ptCanon", "affZ", "affOk", "affInv", "affX", "projDef", "cancelZ"];
+    w4_unint_z3 ["fromMontC", "toMontC", "fmulC", "finvC", "load64", "store64", "isZeroC", "mv", "fz", "canon", "zmul", "inv", "proj"];
+  }) {{ \r a -> affineOK r a }};
+i2os_ti <- step "i2os of toInteger" (do { unfolding ["i2osTi", "i2os", "ti"]; w4_unint_z3 []; }) {{ \w -> i2osTi w }};
+out_ok <- step "the x-coordinate's bytes" (do {
+    x <- goal_intro "x";
+    goal_insert_and_specialize canon_8 [x];
+    goal_insert_and_specialize fz_val [{{ load64 x }}];
+    goal_insert_and_specialize i2os_ti [{{ val32 x }}];
+    goal_insert_and_specialize out_bytes [x];
+    unfolding ["outOK", "canon8", "fzVal", "i2osTi", "outBytes"];
+    w4_unint_z3 ["load64", "val32", "toBe", "fz", "val", "canon", "ti", "i2os"];
+  }) {{ \x -> outOK x }};
+
+/* -- ECDH ------------------------------------------------------------------------------ */
+
+ecdh_ok <- step "ecdh_shared_into's form is SEC 1's / SP 800-56A's ECDH with the key checks" (do {
+    sk <- goal_intro "sk"; peer <- goal_intro "peer"; out0 <- goal_intro "out0";
+    let q = {{ (decodeC peer).0 }};
+    let k = {{ (scalarC sk).0 }};
+    let pp = {{ (load64 (decodeC peer).0.0, load64 (decodeC peer).0.1, load64 (decodeC peer).0.2) }};
+    let qa = {{ (decodePoint peer).1 }};
+    let rr = {{ mulJacL (load64 oneM) (scalarC sk).0 (load64 (decodeC peer).0.0, load64 (decodeC peer).0.1, load64 (decodeC peer).0.2) }};
+    let ra = {{ mulA (toInteger (scalarBits (scalarC sk).0)) (decodePoint peer).1 }};
+    goal_insert consts;
+    goal_insert_and_specialize decode_ok [peer];
+    goal_insert_and_specialize scalar_ok [sk];
+    goal_insert_and_specialize mul_jac_ok [{{ load64 oneM }}, k, pp, qa];
+    goal_insert_and_specialize affine_ok [rr, ra];
+    goal_insert_and_specialize out_ok [{{ (affineC (mulC (scalarC sk).0 (decodeC peer).0)).0 }}];
+    unfolding ["ecdhOK", "ecdhC", "ecdhSpec", "decodeOK", "scalarOK", "mulJacOK", "affineOK", "outOK", "consts8", "mulC", "decodePoint"];
+    w4_unint_z3 ["decodeC", "scalarC", "affineC", "mulJacL", "mulA", "load64", "store64", "toBe", "i2os", "fz", "canon", "mv", "repLP", "onCurveA", "os2i", "scalarBits"];
+  }) {{ \sk peer out0 -> ecdhOK sk peer out0 }};
+
+print "Proved: P256Ecdh.cry's ecdhC (goose-crypto's ecdh_shared_into, proofs/p256_ecdh.saw) is SEC 1's ECDH primitive and SP 800-56A's ECC CDH with the peer key's partial validation and the private key's range check, for every 32-byte private key and 65-byte peer key; given fermat, multiples and orderN (P256Ec.cry) and mulInt";
