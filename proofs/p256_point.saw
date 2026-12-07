@@ -164,7 +164,7 @@ jadd <- cstep "fx_jadd" (llvm_verify m "bignum_fx_jadd_g6_206" (concat [jhr, bar
 jcomp <- cstep "fx_jadd_complete" (llvm_verify m "bignum_fx_jadd_complete_g6_230" (concat [jadd, jdbl, barrier] fops) true (pt2_spec {{ jaddCompleteL }}) (p_tac ["jaddL", "jdblL"]));
 jmhr <- cstep "fx_jmadd_hr" (llvm_verify m "bignum_fx_jmadd_hr_g6_238" fops true jmadd_hr_spec (p_tac []));
 jmadd <- cstep "fx_jmadd" (llvm_verify m "bignum_fx_jmadd_g6_235" (concat [jmhr, barrier] fops) true (pt2_spec {{ jmaddL }}) (p_tac ["jmaddHrL"]));
-tojac <- cstep "fx_to_jac" (llvm_verify m "bignum_fx_to_jac_g6" fops true (pt1_spec {{ toJacL }}) (p_tac []));
+tojac <- cstep "fx_to_jac" (llvm_verify m "bignum_fx_to_jac_g6_240" fops true (pt1_spec {{ toJacL }}) (p_tac []));
 fromjac <- cstep "fx_from_jac" (llvm_verify m "bignum_fx_from_jac_g6_245" fops true (pt1_spec {{ fromJacL }}) (p_tac []));
 
 /* -- part 2: in Z p --------------------------------------------------------------- */

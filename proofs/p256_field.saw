@@ -184,8 +184,8 @@ let store_spec = do {
     llvm_execute_func [out, llvm_term {{ 8 : [64] }}, ap];
     llvm_points_to out (llvm_term {{ store64 a }});
 };
-fbe <- cstep "limbs_from_be" (llvm_verify m "bignum_limbs_from_be_g6" [] true from_be_spec (w4_unint_z3 []));
-tbe <- cstep "be_from_limbs" (llvm_verify m "bignum_be_from_limbs_g6" [] true to_be_spec (w4_unint_z3 []));
+fbe <- cstep "limbs_from_be" (llvm_verify m "bignum_limbs_from_be_g6_144" [] true from_be_spec (w4_unint_z3 []));
+tbe <- cstep "be_from_limbs" (llvm_verify m "bignum_be_from_limbs_g6_146" [] true to_be_spec (w4_unint_z3 []));
 ld <- cstep "load64" (llvm_verify m "bignum_load64_g6_148" [] true load_spec (w4_unint_z3 []));
 st <- cstep "store64" (llvm_verify m "bignum_store64_g6_150" [] true store_spec (w4_unint_z3 []));
 
@@ -232,8 +232,8 @@ let pow_spec e = do {
 };
 let pm2 = {{ reverse (split (join (reverse pLimbs) - 2)) : [8][32] }};
 let sqrt_e = {{ reverse (split ((join (reverse pLimbs) + 1) >> 2)) : [8][32] }};
-fpow_inv <- cstep "fx_pow, e = p - 2" (llvm_verify m "bignum_fx_pow_g6" [fxmont, fxsqr] true (pow_spec pm2) (c_tac ["p256Mul", "p256Sqr"]));
-fpow_sqrt <- cstep "fx_pow, e = (p + 1) / 4" (llvm_verify m "bignum_fx_pow_g6" [fxmont, fxsqr] true (pow_spec sqrt_e) (c_tac ["p256Mul", "p256Sqr"]));
+fpow_inv <- cstep "fx_pow, e = p - 2" (llvm_verify m "bignum_fx_pow_g6_152" [fxmont, fxsqr] true (pow_spec pm2) (c_tac ["p256Mul", "p256Sqr"]));
+fpow_sqrt <- cstep "fx_pow, e = (p + 1) / 4" (llvm_verify m "bignum_fx_pow_g6_152" [fxmont, fxsqr] true (pow_spec sqrt_e) (c_tac ["p256Mul", "p256Sqr"]));
 
 /* -- part 2: the limb forms mod p ----------------------------------------------------- */
 

@@ -79,3 +79,10 @@ export "verif_mul2" fn mul2(k: const bignum::FCurve<u64[4]>&, tab: const bignum:
                             q: const bignum::FPoint<u64[4]>&, u2: const u32[8]&, r: bignum::FPoint<u64[4]>&) {
     r = bignum::fx_mul2_jac_vartime(k, tab, u1[..], q, u2[..]);
 }
+
+// ECDH (SEC 1 §3.3.1, NIST SP 800-56A §5.7.1.2) on a curve c: the peer's
+// public key decoded and validated (ec_decode), the private key checked
+// (ec_scalar: 1 <= k < n), the shared point's x-coordinate into out.
+export "verif_ecdh" fn ecdh(c: const bignum::Curve&, sk: const u8[:], peer: const u8[:], out: u8[:]) -> bool {
+    return bignum::ecdh_shared_into(c, sk, peer, out);
+}
