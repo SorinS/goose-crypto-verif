@@ -1,0 +1,18 @@
+/*
+ * The program's table P256_G_TABLE (P256Table.cry) has the facts
+ * proofs/p256_smul.saw proves fx_mul_base_p256 for (P256Base.cry's
+ * tabFacts): entry (w, j) canonical, and the point it stands for
+ * [(j + 1) 64^w]G by P256Ec.cry's law and [k]P. A check by evaluation of
+ * the concrete table, all 1376 entries, not a SAW proof (SAW's solvers do
+ * not take the entries' equalities through the law's opaque functions).
+ * Run:
+ *
+ *   cd specs && CRYPTOLPATH=.:cryptol-specs cryptol -b P256BaseCheck.icry
+ */
+module P256BaseCheck where
+
+import P256Table
+import P256Base
+
+tableFacts : Bit
+tableFacts = tabFacts p256GTable

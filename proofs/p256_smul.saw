@@ -42,7 +42,6 @@ import "../specs/P256Mul.cry";
 import "../specs/P256Ec.cry";
 import "../specs/P256Smul.cry";
 import "../specs/P256Base.cry";
-import "../specs/P256Table.cry";
 import "../specs/P256Prime.cry" (nG);
 
 let step name tac goal = do { print (str_concat "-- " name); time (prove_print tac goal); };
@@ -850,40 +849,4 @@ mul_base_ok <- step "fx_mul_base_p256's limb form computes [s]G" (do {
     w4_unint_z3 ["repL", "repLP", "mulA", "mulBaseAccs", "fromJacL", "baseAccI", "condSubN", "scalarBits", "tabFacts", "mv", "canon"];
   }) {{ \tbl one s0 -> mulBaseOK tbl one s0 }};
 
-// The table's facts for the program's table, P256_G_TABLE: canonical
-// entries, each row's entries one from the last, each row's first from
-// the row before (evaluated), then [(j + 1) 64^w]G through multiples.
-print "-- P256_G_TABLE: canonical, rows and columns by evaluation";
-let tbl = {{ p256GTable }};
-let ev = w4_unint_z3 [];
-canon_rows <- for (eval_list {{ [0 .. 42] : [43][64] }}) (\w -> prove_print ev {{ canonRow p256GTable w }});
-row_steps <- for (eval_list {{ [0 .. 42] : [43][64] }}) (\w -> prove_print ev {{ rowSteps p256GTable w }});
-col_steps <- for (eval_list {{ [0 .. 41] : [42][64] }}) (\w -> prove_print ev {{ colStep p256GTable w }});
-origin <- step "entry (0, 0) is G" ev {{ entA p256GTable 0 0 == gA }};
-let tab_unint = ["mulA", "addA", "entA", "entCanon"];
-cols_ok <- step "P256_G_TABLE's entries (w, 0): [64^w]G" (do {
-    goal_insert origin;
-    goal_insert_and_specialize mul01 [{{ gA }}];
-    for col_steps (\t -> goal_insert t);
-    for (eval_list {{ [0 .. 41] : [42][64] }}) (\w ->
-        for (eval_list {{ [0 .. 5] : [6][64] }}) (\i ->
-            goal_insert_and_specialize mults [{{ gA }}, {{ km (2 ^^ toInteger i) w }}, {{ km (2 ^^ toInteger i) w }}]));
-    unfolding ["colsOK", "colOK", "colStep", "dbl6", "mulA01", "multiples", "km", "pow64"];
-    w4_unint_z3 tab_unint;
-  }) {{ colsOK p256GTable }};
-rows_ok <- for (eval_list {{ [0 .. 42] : [43][64] }}) (\w -> prove_print (do {
-    goal_insert cols_ok;
-    goal_insert (nth row_steps (eval_int w));
-    goal_insert (nth canon_rows (eval_int w));
-    for (eval_list {{ [0 .. 30] : [31][64] }}) (\j ->
-        goal_insert_and_specialize mults [{{ gA }}, {{ km (toInteger j + 1) w }}, {{ km 1 w }}]);
-    unfolding ["rowOK", "entOK", "colsOK", "colOK", "rowSteps", "rowStep", "canonRow", "multiples", "km", "pow64"];
-    w4_unint_z3 tab_unint;
-  }) {{ rowOK p256GTable w }});
-tab_facts <- step "P256_G_TABLE's entry (w, j) is [(j + 1) 64^w]G" (do {
-    for rows_ok (\t -> goal_insert t);
-    unfolding ["tabFacts"];
-    w4_unint_z3 ["rowOK"];
-  }) {{ tabFacts p256GTable }};
-
-print "Proved: on a point P of the curve other than infinity, in EcPoint's projective coordinates, fx_mul_jac's limb form (P256Mul.cry's mulJacL, which proofs/p256_mul.saw proves the C computes) returns [s]P in projective coordinates, for every 256-bit s; given fermat, multiples and orderN (admitted, specs/P256Ec.cry)";
+print "Proved: on a point P of the curve other than infinity, in EcPoint's projective coordinates, fx_mul_jac's limb form (P256Mul.cry's mulJacL, which proofs/p256_mul.saw proves the C computes) returns [s]P, and fx_mul_base_p256's (mulBaseL) [s]G for any table whose rows hold [(j + 1) 64^w]G (tabFacts; P256_G_TABLE's, checked by P256BaseCheck.cry), in projective coordinates, for every 256-bit s; given fermat, multiples and orderN (admitted, specs/P256Ec.cry)";
