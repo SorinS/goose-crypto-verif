@@ -119,7 +119,7 @@ list:
 	row x25519           $(call group,x25519)           "7 min"    "X25519 (C) against RFC 7748 and cryptol-specs, given mulInt"; \
 	row ed25519_point    $(call group,ed25519_point)    "5 min"    "Ed25519's point formulas (C): addition, mixed addition and subtraction, doubling, against RFC 8032, given mulInt"; \
 	row ed25519_mul      $(call group,ed25519_mul)      "9 min"    "Ed25519's scalar multiplications ed_mul_base, ed_mul (C) against their limb forms, given mulInt and ct_barrier_u32"; \
-	row ed25519_group    $(call group,ed25519_group)    "29 min"   "Ed25519's scalar multiplications (Cryptol) are [k] B and [k] p, given fieldInv, complete and groupHom"
+	row ed25519_group    $(call group,ed25519_group)    "35 min"   "Ed25519's scalar multiplications (Cryptol) are [k] B and [k] p, given fieldInv, complete and groupHom"
 
 status:
 	@for p in $(PROOFS); do \
