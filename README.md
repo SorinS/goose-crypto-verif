@@ -18,8 +18,8 @@ scalar and u-coordinate), and P-256's field arithmetic, point formulas
 and constant-time scalar multiplications, the latter as [s]P and [s]G in
 the group, given three admitted facts about it (Fermat's little theorem,
 the group law's associativity, the group's prime order n, with p's and
-n's primality checked), and P-256 ECDH's C against its Cryptol form
-(Poly1305, X25519 and P-256's field given one admitted fact, the integer
+n's primality checked), and P-256 ECDH against SEC 1's and SP
+800-56A's primitive with the key checks (Poly1305, X25519 and P-256's field given one admitted fact, the integer
 value of a 64 x 64 product): [Status](#status) lists what is proved and
 what is assumed.
 
@@ -224,7 +224,8 @@ an override:
 | P-256 scalar loops (scalars) | the multiples `fx_mul_jac`'s and `fx_mul_base_p256`'s accumulators are meant to stand for, window by window (that they do, each window adding as the group law, is not proved) | `P256Mul.cry`: before `fx_mul_jac`'s window w the multiple is A = s >> 5(w + 1) plus the bit below (each window A_w = 32 A_(w+1) + digit_w, and A_0 = s); its additions at windows 51 .. 1 would meet p = ±q only for 32 A = ±digit mod n, which (0 ≤ 32 A ≤ 2^251, \|digit\| ≤ 16) leaves 32 A = digit = 0, both at infinity, which `fx_jadd`'s selections handle; window 0 is `fx_jadd_complete`'s. `fx_mul_base_p256`'s multiple before window w is B = (s mod 2^6w) − 2^6w·bit(6w − 1), and B = ±digit·64^w mod n only for B = digit = 0, for the reduced s (`ct_cond_sub` by n leaves s mod n, below n). In 270-bit words, bitwuzla, any s (`proofs/p256_scalar.saw`) | 10 s |
 | P-256's numbers | p and n prime, G on the curve, n G = inf, 2n > p + 1 + 2 sqrt p | Pratt certificates (79 primes, PARI/GP's factorizations and generators) checked by evaluation: each q - 1 the product of its listed primes, g^(q - 1) = 1 and g^((q - 1)/f) != 1 mod q for each, every factor 2 or certified before; n G by `P256Ec.cry`'s law (`proofs/p256_prime.saw`) | 8 s |
 | P-256 scalar multiplications in the group | `P256Mul.cry`'s `mulJacL` (`fx_mul_jac`) and `mulBaseL` (`fx_mul_base_p256`), whose C `p256_mul` proves | `P256Ec.cry`'s [s]P and [s]G (SEC 1's law, [k]P by double-and-add): on a point P of the curve but infinity in EcPoint's projective coordinates, k's one canonical, `fx_mul_jac` returns [s]P for every 256-bit s, in projective coordinates; `fx_mul_base_p256` [s]G for every 256-bit s, for any table whose rows hold [(j + 1) 64^w]G, which P256_G_TABLE's do (proved here, by evaluation and `multiples`). Through: the formulas against the law by polynomial identities with u = 1/d as a variable (cvc5) and fermat, a coordinate at a time; `fx_jdbl` doubles every point, `fx_jadd` and `fx_jmadd` add every two points but equal ones, `fx_jadd_complete` every two; the windows' multiples in integers, no p = q, the table's entries. ADMITS `fermat`, `multiples`, `orderN` (`P256Ec.cry`; their numbers checked by `p256_prime`); cites `p256_point`'s theorems (`proofs/p256_smul.saw`) | 15 min |
-| P-256 ECDH (C) | `ecdh_shared_into` on P-256's curve structure with a 32-byte key, a 65-byte peer key and a 32-byte out, with `ec_decode`, `ec_rhs`, `ec_scalar`, `ec_mul`, `ec_mul_at`, `fx_curve`, `fx_point`, `fx_store`, `fx_mul`, `ec_affine`, `finv`, `fx_inv`, `fx_inv_at`, `to_mont`, `from_mont`, `ec_infinity`, `ec_zero`, `ec_special`, `mont_m0i64` executed, and `fmul`, `fadd`, `ct_lt`, `ct_eq`, `ct_is_zero` (eight limbs), `load64`, `store64` (their instances), ec_mul's copy of `fx_mul_jac` proved here, `fx_mont`, `fx_pow`, `limbs_from_be`, `be_from_limbs` from `p256_mul.saw` (included) as overrides | `P256Ecdh.cry`'s `ecdhC`: the peer key decoded and checked (04, x and y below p, y^2 = x^3 - 3x + b in Montgomery form), the private key checked (1 <= k < n), `mulJacL`, the affine x by `fx_pow`'s inverse, out written only on success. `ecdhC` against SEC 1 / SP 800-56A (`ecdhSpec`) is tested, not proved (above). ASSUMES `ct_barrier_u32`; `mulInt` (`proofs/p256_ecdh.saw`) | 10 min (Linux) |
+| P-256 ECDH (C) | `ecdh_shared_into` on P-256's curve structure with a 32-byte key, a 65-byte peer key and a 32-byte out, with `ec_decode`, `ec_rhs`, `ec_scalar`, `ec_mul`, `ec_mul_at`, `fx_curve`, `fx_point`, `fx_store`, `fx_mul`, `ec_affine`, `finv`, `fx_inv`, `fx_inv_at`, `to_mont`, `from_mont`, `ec_infinity`, `ec_zero`, `ec_special`, `mont_m0i64` executed, and `fmul`, `fadd`, `ct_lt`, `ct_eq`, `ct_is_zero` (eight limbs), `load64`, `store64` (their instances), ec_mul's copy of `fx_mul_jac` proved here, `fx_mont`, `fx_pow`, `limbs_from_be`, `be_from_limbs` from `p256_mul.saw` (included) as overrides | `P256Ecdh.cry`'s `ecdhC`: the peer key decoded and checked (04, x and y below p, y^2 = x^3 - 3x + b in Montgomery form), the private key checked (1 <= k < n), `mulJacL`, the affine x by `fx_pow`'s inverse, out written only on success. ASSUMES `ct_barrier_u32`; `mulInt` (`proofs/p256_ecdh.saw`, which includes `p256_mul.saw`) | 6 min (Linux) |
+| P-256 ECDH (Cryptol level) | `P256Ecdh.cry`'s `ecdhC` (the row above's), every 32-byte key and 65-byte peer key | SEC 1's ECDH primitive and SP 800-56A's ECC CDH with the peer key's partial validation and the key's range check (`ecdhSpec`, `ecdhOK`): the same verdict, the same shared secret, out untouched on refusal. ADMITS `fermat`; cites `p256_field`, `p256_point`, `p256_pow` and `p256_smul` (whose admits it rests on) (`proofs/p256_ecdh_fips.saw`) | 3 min |
 
 Each proof also shows that the function cannot reach the runtime's
 failures (bounds, asserts) on the inputs it covers.
@@ -336,15 +337,26 @@ What is checked rather than proved:
   to compute `P256Ecdh.cry`'s `ecdhC` (`proofs/p256_ecdh.saw`), the
   peer key's decoding and checks, the private key's, the scalar
   multiplication and the affine x out written over the proved field
-  operations, `fx_mul_jac` and `fx_pow`. `P256Ecdh.cry` also states SEC
-  1's ECDH primitive and SP 800-56A's ECC CDH with the key checks
-  (`ecdhSpec`) and what the C is meant to satisfy (`ecdhOK`); that
-  `ecdhC` meets it is TESTED on RFC 5903's P-256 exchange and on keys to
-  refuse (`P256EcdhCheck.cry`), not yet proved: the proof goes through
-  the field theorems, `mulJacOK` above and `fermat` (next steps). The C
-  proof is for a 65-byte peer key, a 32-byte private key and out, and
-  the curve structure's fields as `ec_build_p256` makes them (stated in
-  `P256Ecdh.cry`, not proved of `ec_build_p256`).
+  operations, `fx_mul_jac` and `fx_pow`; and `ecdhC` is proved to be
+  SEC 1 v2 §3.3.1's ECDH primitive, SP 800-56A rev. 3 §5.7.1.2's ECC CDH
+  (cofactor 1), on a peer key that passes SP 800-56A §5.6.2.3.4's
+  partial validation (SEC 1 §2.3.4's uncompressed encoding, x and y
+  below p, on the curve) with the private key in [1, n - 1]
+  (`ecdhSpec`, `ecdhOK`: it succeeds exactly when the primitive does,
+  with its shared secret in out, and leaves out alone otherwise), for
+  every 32-byte key and 65-byte peer key (`proofs/p256_ecdh_fips.saw`).
+  Through: the byte conversions as the octet strings' integers, the limb
+  operations as Z p's (the field theorems, cited), the curve check on
+  Montgomery limbs as the curve's equation, `mulJacOK` (cited from
+  `p256_smul.saw`), and `ec_affine`'s x^(p - 2) as the inverse
+  (`fermat`). Both are also evaluated on RFC 5903's P-256 exchange and
+  on keys to refuse (`P256EcdhCheck.cry`). The C proof is for a 65-byte
+  peer key (any other length is refused by the function's first test,
+  not proved), 32-byte key and out, and the curve structure's fields as
+  `ec_build_p256` makes them (stated in `P256Ecdh.cry`: P-256's
+  constants, in Montgomery form where the engine keeps them, zeros past
+  8 limbs; not proved of `ec_build_p256`, which runs at the program's
+  start).
 - `fx_mul2_jac_vartime`'s own loop and its NAF (`ec_wnaf_vartime`) are
   not proved, nor ECDSA. Tried: `ec_wnaf_vartime` against its Cryptol form (`wnafL`,
   tested exact with digits 0 or odd in [-15, 15]) simulates, but its
