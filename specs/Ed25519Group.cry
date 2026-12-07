@@ -47,9 +47,14 @@ curveDefect (x, y) = - (x * x) + y * y - 1 - dRfc * x * x * y * y
 onCurve : Aff -> Bit
 onCurve a = curveDefect a == 0
 
-// RFC 8032's modp_inv.
+// RFC 8032's modp_inv, x^(p - 2), by square-and-multiply over the
+// exponent's 256 bits (Cryptol's own ^^ at this exponent does not finish
+// evaluating).
+powBits : Z P -> [256] -> Z P
+powBits x e = foldl (\acc b -> if b then acc * acc * x else acc * acc) 1 e
+
 inv : Z P -> Z P
-inv x = x ^^ (`P - 2 : Integer)
+inv x = powBits x (fromInteger (`P - 2))
 
 mulInv : Z P -> Z P
 mulInv x = zmul x (inv x)

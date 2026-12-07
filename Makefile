@@ -26,7 +26,7 @@ endif
 SAW ?= saw
 
 QUICK := chacha20 sha256 sha256_hash sha256_hash_fips sha512 sha512_hash sha512_hash_fips sha1 sha1_hash sha1_hash_fips poly1305_fips keccak mlkem mlkem_cbd mlkem_rej x25519_field p256_field p256_point p256_pow p256_scalar p256_mul x25519_inv ed25519_point
-SLOW := sha512_hash_lengths chacha20_aead sha3 mlkem_hash mlkem_ntt mlkem_basemul mlkem_kpke mlkem_kpke_fips mlkem_kem mlkem_kem_fips x25519 ed25519_mul
+SLOW := sha512_hash_lengths chacha20_aead sha3 mlkem_hash mlkem_ntt mlkem_basemul mlkem_kpke mlkem_kpke_fips mlkem_kem mlkem_kem_fips x25519 ed25519_mul ed25519_group
 PROOFS := $(QUICK) $(SLOW)
 
 # The harnesses whose proofs need every function kept a function: built at
@@ -118,7 +118,8 @@ list:
 	row x25519_inv       $(call group,x25519_inv)       "11 s"     "X25519's inversion chain (Cryptol) is z^(p - 2)"; \
 	row x25519           $(call group,x25519)           "7 min"    "X25519 (C) against RFC 7748 and cryptol-specs, given mulInt"; \
 	row ed25519_point    $(call group,ed25519_point)    "5 min"    "Ed25519's point formulas (C): addition, mixed addition and subtraction, doubling, against RFC 8032, given mulInt"; \
-	row ed25519_mul      $(call group,ed25519_mul)      "7 min"    "Ed25519's scalar multiplications ed_mul_base, ed_mul (C) against their limb forms, given mulInt and ct_barrier_u32"
+	row ed25519_mul      $(call group,ed25519_mul)      "9 min"    "Ed25519's scalar multiplications ed_mul_base, ed_mul (C) against their limb forms, given mulInt and ct_barrier_u32"; \
+	row ed25519_group    $(call group,ed25519_group)    "RUN"      "Ed25519's scalar multiplications (Cryptol) are [k] B and [k] p, given fieldInv, complete and groupHom"
 
 status:
 	@for p in $(PROOFS); do \

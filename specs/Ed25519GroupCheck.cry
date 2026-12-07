@@ -70,13 +70,13 @@ lPrime = certOK lCert /\ (last lCert).0 == 2 ^^ 252 + 27742317777372353535851937
 /* -- completeness ---------------------------------------------------------------------------- */
 
 sqrtM1 : Z P
-sqrtM1 = 2 ^^ ((`P - 1) / 4 : Integer)
+sqrtM1 = powBits 2 (fromInteger ((`P - 1) / 4))
 
 aSquare : Bit
 aSquare = sqrtM1 * sqrtM1 == -1
 
 dNonSquare : Bit
-dNonSquare = dRfc ^^ ((`P - 1) / 2 : Integer) == -1
+dNonSquare = powBits dRfc (fromInteger ((`P - 1) / 2)) == -1
 
 /* -- the base point ------------------------------------------------------------------------- */
 
