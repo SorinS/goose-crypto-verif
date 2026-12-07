@@ -206,9 +206,8 @@ setupI x m r2 = modExpPre`{N} x m r2 ==>
     tab = expTable xx (load64`{N} r2) mm m0i
 
 // After the loop: the product by 1 is the value represented.
-finishI : {N} (fin N, N >= 1, 64 >= width N) => [N][64] -> [N][64] -> [64] -> Integer -> Integer -> Bit
-finishI acc m m0i ri s = (m0i * (m @ 0) == 0 - 1 /\ modI (2 ^^ (64 * `N) * ri) (valN m) == modI 1 (valN m) /\ 1 < valN m
-                          /\ inv acc s (valN m) (2 ^^ (64 * `N)))
+finishI : {N} (fin N, N >= 1, 64 >= width N) => [16][N][64] -> [N][64] -> [N][64] -> [64] -> Integer -> Integer -> Integer -> Bit
+finishI tab acc m m0i x ri s = (ctx tab m m0i x ri /\ 1 < valN m /\ inv acc s (valN m) (2 ^^ (64 * `N)))
     ==> valN (montMul64 acc ([1] # zero) m m0i) == s
 
 /* -- the public exponent (mont_modexp_public64) ------------------------------------------ */
