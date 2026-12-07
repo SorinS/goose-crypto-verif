@@ -1,0 +1,285 @@
+/*
+ * Ed25519's group (RFC 8032 §5.1): the twisted Edwards curve -x^2 + y^2 =
+ * 1 + d x^2 y^2 over Z p, its addition law on affine points, RFC 8032's
+ * point multiplication, and the theorems proofs/ed25519_group.saw proves
+ * to take goose-crypto's formulas (Ed25519Point.cry's Z p forms) to the
+ * group.
+ *
+ * The affine law divides: x3 = (x1 y2 + x2 y1) / (1 + d x1 x2 y1 y2), y3 =
+ * (y1 y2 + x1 x2) / (1 - d x1 x2 y1 y2) (a = -1). Division is by inv, x^(p
+ * - 2) as RFC 8032's modp_inv computes it, kept opaque in the proofs: what
+ * they use of it is fieldInv, x inv x = 1 for x != 0, ADMITTED (Fermat's
+ * little theorem; p is prime, Ed25519GroupCheck.cry checks a Pratt
+ * certificate of it by evaluation). An affine point (x, y) is (x z, y z, z,
+ * x y z) in extended coordinates for any z != 0 (scale); a formula is
+ * correct when, for points that stand for a and b (rep), its result stands
+ * for a + b.
+ *
+ * The solvers prove polynomial identities in Z p, but not consequences of
+ * equations between products (x y = 1, say): those are taken through
+ * opaque functions. Each theorem is a polynomial identity whose terms are
+ * named with a parameter where a hypothesis has a value (addW's u and v
+ * stand for x inv x, dblW's c for the curve equation's defect), the same
+ * named function at the value the hypothesis gives (1, 0), and a last step
+ * in which every function is opaque and only equals are replaced by
+ * equals.
+ *
+ * The denominators are nonzero for any two points on the curve (complete,
+ * ADMITTED: Bernstein and Lange, "Faster addition and doubling on elliptic
+ * curves", 2007, Theorem 3.3, for a square a and a non-square d, which
+ * Ed25519GroupCheck.cry checks by evaluation: -1 is sqrt(-1)^2, d^((p -
+ * 1) / 2) = -1). The group law is ADMITTED in the form the scalar
+ * multiplications use it, for the multiples of one point (groupHom):
+ * [m] a + [n] a = [m + n] a, and [m] a is on the curve.
+ */
+module Ed25519Group where
+
+import X25519Proof (P, zmul)
+import Ed25519Point (dRfc, ExtZ, NielsZ, pointAdd, pointDouble, pointMadd, pointCadd, nielsNeg, cachedNeg, cachedZ, dbl3, dbl2)
+
+type Aff = (Z P, Z P)
+
+/* -- the curve and the field ------------------------------------------------------------ */
+
+curveDefect : Aff -> Z P
+curveDefect (x, y) = - (x * x) + y * y - 1 - dRfc * x * x * y * y
+
+onCurve : Aff -> Bit
+onCurve a = curveDefect a == 0
+
+// RFC 8032's modp_inv.
+inv : Z P -> Z P
+inv x = x ^^ (`P - 2 : Integer)
+
+mulInv : Z P -> Z P
+mulInv x = zmul x (inv x)
+
+// ADMITTED: Fermat's little theorem in Z p.
+fieldInv : Z P -> Bit
+fieldInv x = x != 0 ==> mulInv x == 1
+
+// A product of nonzero values is nonzero: from fieldInv, through
+// nzMulPoly, an identity.
+nzMul : Z P -> Z P -> Bit
+nzMul x y = (x != 0 /\ y != 0) ==> zmul x y != 0
+
+nzMulPoly : Z P -> Z P -> Bit
+nzMulPoly x y = zmul (zmul x y) (zmul (inv x) (inv y)) == zmul (mulInv x) (mulInv y)
+
+zmul01 : Z P -> Bit
+zmul01 x = zmul 0 x == 0 /\ zmul 1 x == x
+
+/* -- the law -------------------------------------------------------------------------------- */
+
+dpOf : Aff -> Aff -> Z P
+dpOf (x1, y1) (x2, y2) = 1 + dRfc * x1 * x2 * y1 * y2
+
+dmOf : Aff -> Aff -> Z P
+dmOf (x1, y1) (x2, y2) = 1 - dRfc * x1 * x2 * y1 * y2
+
+nxOf : Aff -> Aff -> Z P
+nxOf (x1, y1) (x2, y2) = x1 * y2 + x2 * y1
+
+nyOf : Aff -> Aff -> Z P
+nyOf (x1, y1) (x2, y2) = y1 * y2 + x1 * x2
+
+affAdd : Aff -> Aff -> Aff
+affAdd a b = (zmul (nxOf a b) (inv (dpOf a b)), zmul (nyOf a b) (inv (dmOf a b)))
+
+affNeg : Aff -> Aff
+affNeg (x, y) = (- x, y)
+
+affO : Aff
+affO = (0, 1)
+
+// ADMITTED (Bernstein and Lange 2007, Theorem 3.3).
+complete : Aff -> Aff -> Bit
+complete a b = (onCurve a /\ onCurve b) ==> (dpOf a b != 0 /\ dmOf a b != 0)
+
+/* -- coordinates ---------------------------------------------------------------------------- */
+
+scale : Aff -> Z P -> ExtZ
+scale (x, y) z = (zmul x z, zmul y z, z, zmul (zmul x y) z)
+
+// p stands for a: p = scale a z for its z, z != 0.
+rep : ExtZ -> Aff -> Bit
+rep p a = p.2 != 0 /\ p == scale a p.2
+
+// The same without T (EdP2).
+type P2Z = (Z P, Z P, Z P)
+
+scale2 : Aff -> Z P -> P2Z
+scale2 (x, y) z = (zmul x z, zmul y z, z)
+
+rep2 : P2Z -> Aff -> Bit
+rep2 p a = p.2 != 0 /\ p == scale2 a p.2
+
+p3to2 : ExtZ -> P2Z
+p3to2 (x, y, z, t) = (x, y, z)
+
+ext : Aff -> ExtZ
+ext (x, y) = (x, y, 1, x * y)
+
+niels : Aff -> NielsZ
+niels (x, y) = (y + x, y - x, 2 * dRfc * x * y)
+
+negExt : ExtZ -> ExtZ
+negExt (x, y, z, t) = (- x, y, z, - t)
+
+/* -- the formulas' theorems ---------------------------------------------------------------- */
+
+// The sum's coordinates: s nx dm u, s ny dp v, s dm dp, s nx ny u v, where
+// u and v stand for dp inv dp and dm inv dm, which are 1.
+addW : Aff -> Aff -> Z P -> Z P -> Z P -> ExtZ
+addW a b s u v = (s * nx * dm * u, s * ny * dp * v, s * dm * dp, s * nx * ny * u * v)
+  where
+    nx = nxOf a b
+    ny = nyOf a b
+    dp = dpOf a b
+    dm = dmOf a b
+
+sOf : Z P -> Z P -> Z P
+sOf z1 z2 = 4 * z1 * z1 * z2 * z2
+
+// pointAdd of scaled points.
+addPoly : Aff -> Aff -> Z P -> Z P -> Bit
+addPoly a b z1 z2 = pointAdd (scale a z1) (scale b z2) == addW a b (sOf z1 z2) 1 1
+
+// The scaled sum.
+addInvPoly : Aff -> Aff -> Z P -> Bit
+addInvPoly a b s = scale (affAdd a b) (addW a b s 1 1).2 == addW a b s (mulInv (dpOf a b)) (mulInv (dmOf a b))
+
+// The products that make the sum's Z.
+sPoly : Z P -> Z P -> Bit
+sPoly z1 z2 = sOf z1 z2 == zmul 4 (zmul (zmul z1 z1) (zmul z2 z2))
+
+addZPoly : Aff -> Aff -> Z P -> Bit
+addZPoly a b s = (addW a b s 1 1).2 == zmul s (zmul (dmOf a b) (dpOf a b))
+
+addRep : ExtZ -> ExtZ -> Aff -> Aff -> Bit
+addRep p q a b = (rep p a /\ rep q b /\ onCurve a /\ onCurve b) ==> rep (pointAdd p q) (affAdd a b)
+
+// The doubling, with c for the curve equation's defect (0 on the curve).
+dblW : Aff -> Z P -> Z P -> ExtZ
+dblW (x, y) z c = (s * nx * dm - s * 2 * x * y * c, s * ny * dp + s * (x * x + y * y) * c,
+                   s * dm * dp + s * (c * (dm - dp) - c * c), s * nx * ny)
+  where
+    a = (x, y)
+    s = z * z * z * z
+    nx = nxOf a a
+    ny = nyOf a a
+    dp = dpOf a a
+    dm = dmOf a a
+
+qOf : Z P -> Z P
+qOf z = z * z * z * z
+
+dblPoly : Aff -> Z P -> Bit
+dblPoly a z = dbl3 (scale2 a z) == dblW a z (curveDefect a)
+
+dblOnPoly : Aff -> Z P -> Bit
+dblOnPoly a z = dblW a z 0 == addW a a (qOf z) 1 1
+
+qPoly : Z P -> Bit
+qPoly z = qOf z == zmul (zmul z z) (zmul z z)
+
+dbl3Rep : P2Z -> Aff -> Bit
+dbl3Rep p a = (rep2 p a /\ onCurve a) ==> rep (dbl3 p) (affAdd a a)
+
+p3to2Dbl : P2Z -> Bit
+p3to2Dbl p = dbl2 p == p3to2 (dbl3 p)
+
+dbl2Rep : P2Z -> Aff -> Bit
+dbl2Rep p a = (rep2 p a /\ onCurve a) ==> rep2 (dbl2 p) (affAdd a a)
+
+rep32 : ExtZ -> Aff -> Bit
+rep32 p a = rep p a ==> rep2 (p3to2 p) a
+
+// RFC 8032's doubling of an extended point, negated, is dbl3 of its X, Y, Z.
+dblIsDbl3 : ExtZ -> Bit
+dblIsDbl3 p = (- r.0, - r.1, - r.2, - r.3) == dbl3 (p3to2 p)
+  where r = pointDouble p
+
+// The mixed addition: pointMadd of a Niels form is pointAdd of the affine
+// point, which ext stands for; likewise of a cached form.
+maddPoly : ExtZ -> Aff -> Bit
+maddPoly p b = pointMadd p (niels b) == pointAdd p (ext b)
+
+caddPoly : ExtZ -> ExtZ -> Bit
+caddPoly p q = pointCadd p (cachedZ (2 * dRfc) q) == pointAdd p q
+
+extRep : Aff -> Bit
+extRep b = rep (ext b) b
+
+nielsNegOK : Aff -> Bit
+nielsNegOK b = nielsNeg (niels b) == niels (affNeg b) /\ (onCurve b ==> onCurve (affNeg b))
+
+cachedNegOK : ExtZ -> Bit
+cachedNegOK q = cachedNeg (cachedZ (2 * dRfc) q) == cachedZ (2 * dRfc) (negExt q)
+
+negRep : ExtZ -> Aff -> Bit
+negRep q b = rep q b ==> rep (negExt q) (affNeg b)
+
+/* -- the multiples ------------------------------------------------------------------------- */
+
+// RFC 8032 §5.1's base point B = (x, 4/5), x even.
+bAff : Aff
+bAff = (15112221349535400772501151409588531511454012693041857206046113283949847762202,
+        46316835694926478169428394003475163141307993866256225615783033603165251855960)
+
+// RFC 8032's neutral element and point_mul (for a scalar below 2^256: Q
+// = O; for each bit of s from the least significant, Q = Q + P if it is
+// set, then P = P + P).
+pointO : ExtZ
+pointO = (0, 1, 1, 0)
+
+pointMul : [256] -> ExtZ -> ExtZ
+pointMul s p = (foldl step (pointO, p) [ s ! i | i <- [0 .. 255 : [8]] ]).0
+  where step (q, r) b = (if b then pointAdd q r else q, pointAdd r r)
+
+// An extended point made affine (RFC 8032's point_compress divides so).
+affOf : ExtZ -> Aff
+affOf (x, y, z, t) = (zmul x (inv z), zmul y (inv z))
+
+// [n] a: RFC 8032's point_mul of a, made affine, for 0 <= n < 2^256; the
+// negation of [-n] a for n < 0.
+mulNat : Integer -> Aff -> Aff
+mulNat n a = affOf (pointMul (fromInteger n) (ext a))
+
+mulAff : Integer -> Aff -> Aff
+mulAff n a = if n < 0 then affNeg (mulNat (- n) a) else mulNat n a
+
+inRange : Integer -> Bit
+inRange n = - 2 ^^ 256 < n /\ n < 2 ^^ 256
+
+// ADMITTED: the group law, for the multiples of a point on the curve
+// (n |-> [n] a is a homomorphism from the integers to the curve's points,
+// within the range the scalars here have).
+groupHom : Aff -> Integer -> Integer -> Bit
+groupHom a m n = (onCurve a /\ inRange m /\ inRange n /\ inRange (m + n)) ==>
+                 (affAdd (mulAff m a) (mulAff n a) == mulAff (m + n) a /\ onCurve (mulAff m a))
+
+// [0] a is O, and [1] a is a: proved (the point_mul loop at 0 and 1).
+affOfRep : ExtZ -> Aff -> Bit
+affOfRep p b = rep p b ==> affOf p == b
+
+affOfPoly : Aff -> Z P -> Bit
+affOfPoly b z = affOf (scale b z) == (zmul b.0 (mulInv z), zmul b.1 (mulInv z))
+
+zmulOne : Z P -> Bit
+zmulOne x = zmul x 1 == x
+
+mulZero : Aff -> Bit
+mulZero a = mulAff 0 a == affO
+
+mulOne : Aff -> Bit
+mulOne a = onCurve a ==> mulAff 1 a == a
+
+mulOnePoly : Aff -> Bit
+mulOnePoly a = mulAff 1 a == affOf (pointAdd pointO (ext a))
+
+affOAdd : Aff -> Bit
+affOAdd a = affAdd affO a == (zmul a.0 (inv 1), zmul a.1 (inv 1))
+
+pointORep : Bit
+pointORep = rep pointO affO /\ onCurve affO /\ onCurve bAff

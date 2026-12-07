@@ -1,0 +1,148 @@
+/*
+ * The statements proofs/ed25519_group.saw proves to take Ed25519Mul.cry's
+ * limb forms to the group (Ed25519Group.cry): ed_mul_base's result stands
+ * for [k] B and ed_mul's for [k] p, k the integer of the 32 little-endian
+ * bytes (RFC 8032's decodeint), [k] RFC 8032's point_mul.
+ *
+ * Each loop is taken an accumulator at a time: the invariant (inv*) says
+ * the accumulator's coordinates are reduced and stand for [n] B (or [n] p)
+ * for the digits so far; a step's lemma (maddStep, caddStep, the
+ * doublings') carries it over one call, from the point formulas' theorems
+ * in Z p, the group law's, and the table's entries. The scalar's integer
+ * is the digits' sum (digitsSum, by per-digit identities and a sum that
+ * telescopes).
+ */
+module Ed25519MulProof where
+
+import X25519Limbs
+import X25519Proof (P, fz, reduced, zmul)
+import Ed25519Point
+import Ed25519Group
+import Ed25519Mul
+
+/* -- the scalar ---------------------------------------------------------------------------- */
+
+// RFC 8032's decodeint of 32 bytes.
+leInt : [32][8] -> Integer
+leInt k = sum [ toInteger b * 256 ^^ i | b <- k | i <- [0 .. 31 : Integer] ]
+
+sToI : [64] -> Integer
+sToI e = toSignedInteger e
+
+// ed_digits' carries, and the digits as the carries make them.
+digitCarries : [32][8] -> [64][64]
+digitCarries k = [ c.0 | c <- cs ]
+  where
+    raw = join [ [zext (b && 15), zext (b >> 4)] | b <- k ] : [64][64]
+    cs = [ (0, 0) ] # [ carry (c.0 + x) | c <- cs | x <- take`{63} raw ] : [64]([64], [64])
+    carry v = (c, v - (c << 4))
+      where c = (v + 8) >>$ 4
+
+// A nibble x plus a carry c in -1 .. 1: the digit and the next carry.
+digitStep : [64] -> [64] -> Bit
+digitStep x c = (x < 16 /\ c <=$ 1 /\ c >=$ -1) ==>
+    (sToI (v - (c' << 4)) == toInteger x + sToI c - 16 * sToI c' /\ c' <=$ 1 /\ c' >=$ -1 /\ v - (c' << 4) <=$ 8 /\ v - (c' << 4) >=$ -8)
+  where
+    v = x + c
+    c' = (v + 8) >>$ 4
+
+byteSplit : [8] -> Bit
+byteSplit b = toInteger b == toInteger (b && 15) + 16 * toInteger (b >> 4)
+
+// The digits' sum is the scalar.
+digitsSum : [32][8] -> Bit
+digitsSum k = k @ 31 < 128 ==> sum [ sToI d * 16 ^^ j | d <- edDigits k | j <- [0 .. 63 : Integer] ] == leInt k
+
+// ed_mul's windows' sum is the scalar.
+winSum : [32][8] -> Bit
+winSum k = sum [ toInteger (mulWin k w) * 16 ^^ toInteger w | w <- [0 .. 63 : [64]] ] == leInt k
+
+/* -- the table ------------------------------------------------------------------------------ */
+
+entryN : [3840][64] -> [64] -> [64] -> Niels
+entryN tab i j = (w 0, w 5, w 10)
+  where w off = [ tab @ (15 * (8 * i + j) + off + l) | l <- [0 .. 4 : [64]] ]
+
+nielsId : Niels
+nielsId = (feOneL, feOneL, feZeroL)
+
+negN : Niels -> Niels
+negN (a, b, c) = (b, a, feNeg c)
+
+// ed_base_select by cases.
+selSpec : [3840][64] -> [64] -> [64] -> Niels
+selSpec tab i e = if e == 0 then nielsId else if e >$ 0 then entryN tab i (e - 1) else negN (entryN tab i (- e - 1))
+
+selBits : [3840][64] -> [64] -> [64] -> Bit
+selBits tab i e = (i < 32 /\ e <=$ 8 /\ e >=$ -8) ==> edBaseSelect tab i e == selSpec tab i e
+
+// Row i of the table, c standing for 256^i: entry j is (j + 1) c B as
+// EdNiels, reduced.
+rowOK : [3840][64] -> [64] -> Integer -> Bit
+rowOK tab i c = and [ redNiels (entryN tab i j) /\ fzNiels (entryN tab i j) == niels (mulAff (toInteger (j + 1) * c) bAff) | j <- [0 .. 7 : [64]] ]
+
+// The whole table, as Ed25519TableCheck.cry checks it of the program's.
+tableOK : [3840][64] -> Bit
+tableOK tab = and [ rowOK tab i (256 ^^ toInteger i) | i <- [0 .. 31 : [64]] ]
+
+// ed_base_select's entry for a digit e in -8 .. 8 stands for e c B.
+selZ : [3840][64] -> [64] -> Integer -> [64] -> Bit
+selZ tab i c e = (i < 32 /\ c > 0 /\ rowOK tab i c /\ e <=$ 8 /\ e >=$ -8) ==>
+    (redNiels s /\ fzNiels s == niels (mulAff (sToI e * c) bAff))
+  where s = edBaseSelect tab i e
+
+// The identity's Niels form, and the negation's.
+nielsIdZ : Bit
+nielsIdZ = redNiels nielsId /\ fzNiels nielsId == niels affO
+
+negNZ : Niels -> Bit
+negNZ q = redNiels q ==> (redNiels (negN q) /\ fzNiels (negN q) == nielsNeg (fzNiels q))
+
+// mulAff of a negative multiple.
+mulNeg : Integer -> Aff -> Bit
+mulNeg n a = n > 0 ==> mulAff (- n) a == affNeg (mulAff n a)
+
+/* -- the steps ----------------------------------------------------------------------------- */
+
+// An accumulator that stands for [n] a.
+accOK : Ext -> Integer -> Aff -> Bit
+accOK acc n a = redExt acc /\ rep (fzExt acc) (mulAff n a)
+
+acc2OK : (Fe, Fe, Fe) -> Integer -> Aff -> Bit
+acc2OK r n a = reduced r.0 /\ reduced r.1 /\ reduced r.2 /\ rep2 (fz r.0, fz r.1, fz r.2) (mulAff n a)
+
+// ed_madd_p1p1 then ed_to_p3 of an entry that stands for [m] a.
+maddStep : Aff -> Ext -> Niels -> Integer -> Integer -> Bit
+maddStep a acc q n m = (onCurve a /\ accOK acc n a /\ redNiels q /\ fzNiels q == niels (mulAff m a) /\ inRange n /\ inRange m /\ inRange (n + m)) ==>
+    accOK (edToP3 (edMaddP1P1 acc q)) (n + m) a
+
+// ed_add_p1p1 then ed_to_p3 of ed_cached of a point that stands for [m] a.
+caddStep : Aff -> Ext -> Ext -> Integer -> Integer -> Bit
+caddStep a acc q n m = (onCurve a /\ accOK acc n a /\ accOK q m a /\ inRange n /\ inRange m /\ inRange (n + m)) ==>
+    accOK (edToP3 (edAddP1P1 acc (edCached q))) (n + m) a
+
+// The doublings: extended to projective, projective doubled to projective
+// or to extended.
+p32Step : Aff -> Ext -> Integer -> Bit
+p32Step a acc n = accOK acc n a ==> acc2OK (edP3ToP2 acc) n a
+
+dbl2Step : Aff -> (Fe, Fe, Fe) -> Integer -> Bit
+dbl2Step a r n = (onCurve a /\ acc2OK r n a /\ inRange n /\ inRange (n + n)) ==> acc2OK (edToP2 (edDblP1P1 r)) (n + n) a
+
+dbl3Step : Aff -> (Fe, Fe, Fe) -> Integer -> Bit
+dbl3Step a r n = (onCurve a /\ acc2OK r n a /\ inRange n /\ inRange (n + n)) ==> accOK (edToP3 (edDblP1P1 r)) (n + n) a
+
+// The four doublings between ed_mul_base's halves, and before each of
+// ed_mul's windows.
+dbl4Step : Aff -> Ext -> Integer -> Bit
+dbl4Step a acc n = (onCurve a /\ accOK acc n a /\ inRange (16 * n)) ==> accOK (dbl4L acc) (16 * n) a
+
+/* -- the theorems -------------------------------------------------------------------------- */
+
+// ed_mul_base: [k] B, for any table that holds the multiples.
+mulBaseOK : [3840][64] -> [32][8] -> Bit
+mulBaseOK tab k = (tableOK tab /\ k @ 31 < 128) ==> accOK (edMulBaseL tab k) (leInt k) bAff
+
+// ed_mul: [k] p for p reduced, standing for a point a on the curve.
+mulOK : [32][8] -> Ext -> Aff -> Bit
+mulOK k p a = (onCurve a /\ redExt p /\ rep (fzExt p) a) ==> accOK (edMulL k p) (leInt k) a
