@@ -80,7 +80,8 @@ let mont_mul_spec n = do {
 };
 
 // mont_sqr64(r, a, m, m0i, w) for w zero: w, 2n limbs, by value (clang
-// passes a pointer to the caller's copy).
+// passes a pointer to the caller's copy, or goose a pointer to the
+// caller's own buffer at 32 limbs and more), and left zero.
 let mont_sqr_spec n = do {
     rp <- llvm_alloc_aligned 1 (limbs_t n);
     (a, ap) <- limbs_in n "a";
@@ -90,6 +91,9 @@ let mont_sqr_spec n = do {
     llvm_points_to wp (llvm_struct_value [llvm_term {{ zero : [2 * n][64] }}]);
     llvm_execute_func [rp, ap, mp, llvm_term m0i, wp];
     llvm_points_to rp (limbs_val {{ montSqr64 a mm m0i }});
+    // w unchanged: at 32 limbs and more goose passes the caller's buffer
+    // itself (a restrict pointer), which the exponentiation reuses.
+    llvm_points_to wp (llvm_struct_value [llvm_term {{ zero : [2 * n][64] }}]);
 };
 
 mw <- cstep "cpu::mul_wide" (llvm_verify m "cpu_mul_wide_g3" [] true mul_wide_spec (w4_unint_z3 []));

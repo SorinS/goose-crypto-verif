@@ -1,12 +1,13 @@
-// goose-crypto's modular exponentiation (bignum/mont.goose's mont_modexp64)
-// at RSA-2048's widths: a 1024-bit prime (16 64-bit limbs) with a
-// 1024-bit exponent (the CRT halves' dp and dq, padded to the prime's
-// width), and a 2048-bit modulus (32 limbs) with a 2048-bit exponent (d
-// without the CRT, finite-field DH's group 14 with an exponent as long as
-// the prime). As proofs/mont_exp.saw: the C computes specs/MontExp.cry's
-// modExp64, which is x^e mod m (specs/MontExpProof.cry's modExpI against
-// powMod). mont_mul64's and mont_sqr64's theorems are cited from
-// proofs/mont_rsa.saw. The pieces are in proofs/mont_exp_common.saw.
+// What goose-crypto's modular exponentiation (bignum/mont.goose's
+// mont_modexp64) computes at RSA-2048's widths: a 1024-bit prime (16 64-bit
+// limbs) with a 1024-bit exponent (the CRT halves' dp and dq, padded to the
+// prime's width), and a 2048-bit modulus (32 limbs) with 256-bit and
+// 2048-bit exponents (finite-field DH's group 14 with a short exponent or
+// one as long as the prime; RSA's d without the CRT): specs/MontExp.cry's
+// modExp64 is x^e mod m (specs/MontExpProof.cry's modExpI against powMod).
+// proofs/mont_exp_rsa_c.saw proves the C computes modExp64 at these widths.
+// mont_mul64's and mont_sqr64's theorems are cited from proofs/mont_rsa.saw.
+// The pieces are in proofs/mont_exp_common.saw.
 //
 // Build: GOOSE_FLAGS="--no-inline-fns -O0" scripts/bitcode.sh mont
 
@@ -36,8 +37,7 @@ let runs_to64 n w = do {
     run_comp n 32 32 r32 r32;
 };
 
-// The theorems at n limbs and an l-limb exponent, and the C's, apart: the C's
-// symbolic execution takes longest, so it goes last.
+// The theorems at n limbs and an l-limb exponent.
 let exp_math n l = do {
     (sq, mu) <- cite_mod n;
     sb <- select_bv n;
@@ -58,18 +58,10 @@ let exp_math n l = do {
     ws <- windows_small l;
     mod_exp_i n l su fi ld st r lw ew pw ws;
 };
-let exp_c n l mul_name sqr_name exp_name = do {
-    ovs <- cite_mont n mul_name sqr_name;
-    modexp64 n l exp_name ovs;
-};
 
 // 1024-bit prime, 1024-bit exponent; 2048-bit modulus, 256-bit exponent
 // (finite-field DH's shorter exponents); 2048-bit modulus, 2048-bit exponent.
 m16_32 <- exp_math 16 32;
 m32_8 <- exp_math 32 8;
 m32_64 <- exp_math 32 64;
-c16_32 <- exp_c 16 32 "bignum_mont_mul64_g6_16" "bignum_mont_sqr64_g6_55" "bignum_mont_modexp64_g6_50";
-c32_8 <- exp_c 32 8 "bignum_mont_mul64_g6_19" "bignum_mont_sqr64_g6_28" "bignum_mont_modexp64_g6_68";
-c32_64 <- exp_c 32 64 "bignum_mont_mul64_g6_19" "bignum_mont_sqr64_g6_28" "bignum_mont_modexp64_g6_68";
-
-print "Proved: the C of mont_modexp64 at 16 limbs with a 32-limb exponent, and at 32 limbs with 8- and 64-limb exponents, computes MontExp.cry's modExp64, which is x^e mod m (MontExpProof.cry's modExpI against powMod), given mulInt (through mont_rsa.saw's cited theorems) and ct_barrier_u32";
+print "Proved: MontExp.cry's modExp64 at 16 limbs with a 32-limb exponent, and at 32 limbs with 8- and 64-limb exponents, is x^e mod m (MontExpProof.cry's modExpI against powMod), given mulInt (through mont_rsa.saw's cited theorems) and ct_barrier_u32";

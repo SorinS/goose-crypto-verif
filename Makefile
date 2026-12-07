@@ -26,7 +26,7 @@ endif
 SAW ?= saw
 
 QUICK := chacha20 sha256 sha256_hash sha256_hash_fips poly1305_fips keccak mlkem mlkem_cbd mlkem_rej x25519_field mont mont_exp_pub
-SLOW := chacha20_aead sha3 mlkem_hash mlkem_ntt mlkem_basemul mlkem_kpke mlkem_kpke_fips mlkem_kem mlkem_kem_fips mont_rsa mont_exp mont_exp_rsa
+SLOW := chacha20_aead sha3 mlkem_hash mlkem_ntt mlkem_basemul mlkem_kpke mlkem_kpke_fips mlkem_kem mlkem_kem_fips mont_rsa mont_exp mont_exp_rsa mont_exp_rsa_c
 PROOFS := $(QUICK) $(SLOW)
 
 # The harnesses whose proofs need every function kept a function: built at
@@ -106,7 +106,8 @@ list:
 	row mont             $(call group,mont)             "2 min"    "Montgomery multiplication on 4, 6 and 9 64-bit limbs, squaring on 6 and 9 (C) against a b / R mod m, given mulInt"; \
 	row mont_rsa         $(call group,mont_rsa)         "30 min"   "Montgomery multiplication and squaring on 8, 16 and 32 64-bit limbs (C) against a b / R mod m, given mulInt"; \
 	row mont_exp         $(call group,mont_exp)         "11 min"   "Modular exponentiation, 512-bit modulus, 32- and 512-bit exponents, and e = 65537 (C) against x^e mod m"; \
-	row mont_exp_rsa     $(call group,mont_exp_rsa)     "hours"    "Modular exponentiation at RSA-2048's widths (1024/1024, 2048/256, 2048/2048 bits) (C) against x^e mod m"; \
+	row mont_exp_rsa     $(call group,mont_exp_rsa)     "1 h 30 min" "Modular exponentiation at RSA-2048's widths (1024/1024, 2048/256, 2048/2048 bits) (Cryptol) against x^e mod m"; \
+	row mont_exp_rsa_c   $(call group,mont_exp_rsa_c)   "hours"    "Modular exponentiation at RSA-2048's widths (C) against its Cryptol form"; \
 	row mont_exp_pub     $(call group,mont_exp_pub)     "1 min"    "Public-exponent exponentiation at 2048 bits, e = 65537 (C) against x^e mod m"
 
 status:
