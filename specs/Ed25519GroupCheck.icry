@@ -1,4 +1,5 @@
 :l Ed25519GroupCheck.cry
+:eval dOK
 :eval pPrime
 :eval lPrime
 :eval aSquare

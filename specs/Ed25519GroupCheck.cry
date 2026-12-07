@@ -2,7 +2,7 @@
  * The concrete facts Ed25519's proofs rely on, checked by evaluation (not
  * SAW proofs; Cryptol computes each Bit). Run:
  *
- *   cd specs && cryptol -b Ed25519GroupCheck.icry
+ *   cd specs && CRYPTOLPATH=.:cryptol-specs cryptol -b Ed25519GroupCheck.icry
  *
  *   - p = 2^255 - 19 and L = 2^252 + 27742317777372353535851937790883648493
  *     are prime: Pocklington certificates (pCert, lCert, written out by
@@ -11,6 +11,7 @@
  *     division) or certified earlier in the list. That p is prime is what
  *     fieldInv (Fermat's little theorem) and complete (Euler's criterion)
  *     rest on.
+ *   - d is RFC 8032's: 121666 d + 121665 = 0 (dOK).
  *   - Edwards addition is complete here (Bernstein and Lange 2007, Theorem
  *     3.3): a = -1 is a square (sqrtM1^2 = -1) and d is not (d^((p - 1)/2)
  *     = -1, Euler's criterion).
@@ -25,7 +26,7 @@ module Ed25519GroupCheck where
 
 import X25519Limbs
 import X25519Proof (P, fz, reduced)
-import Ed25519Point (dRfc, edD2)
+import Ed25519Point (dRfc, dOK, edD2)
 import Ed25519Group
 import Ed25519MulProof (tableOK)
 import Ed25519Table
@@ -98,4 +99,4 @@ tableCheck : Bit
 tableCheck = tableOK edBtab
 
 allOK : Bit
-allOK = pPrime /\ lPrime /\ aSquare /\ dNonSquare /\ baseOK /\ orderOK /\ tableCheck
+allOK = dOK /\ pPrime /\ lPrime /\ aSquare /\ dNonSquare /\ baseOK /\ orderOK /\ tableCheck
