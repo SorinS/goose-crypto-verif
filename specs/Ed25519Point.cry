@@ -48,6 +48,44 @@ pointAdd (X1, Y1, Z1, T1) (X2, Y2, Z2, T2) = (E * F, G * H, F * G, E * H)
     G = D + C
     H = B + A
 
+// RFC 8032's point_add with the second point given as goose-crypto's
+// EdNiels (Y2 + X2, Y2 - X2, 2 d T2) for Z2 = 1, or as its EdCached (Y2 +
+// X2, Y2 - X2, Z2, 2 d T2): the same A, ..., H, from the precomputed
+// values. A subtraction adds the negated point, -(x, y) = (-x, y), whose
+// Niels and cached forms trade Y + X with Y - X and negate 2 d T
+// (nielsNeg, cachedNeg). Ed25519Group.cry relates these to pointAdd.
+type NielsZ = (Z P, Z P, Z P)
+
+pointMadd : ExtZ -> NielsZ -> ExtZ
+pointMadd (X1, Y1, Z1, T1) (yp, ym, t2d) = (E * F, G * H, F * G, E * H)
+  where
+    A = (Y1 - X1) * ym
+    B = (Y1 + X1) * yp
+    C = T1 * t2d
+    D = Z1 * 2
+    E = B - A
+    F = D - C
+    G = D + C
+    H = B + A
+
+pointCadd : ExtZ -> ExtZ -> ExtZ
+pointCadd (X1, Y1, Z1, T1) (yp, ym, Z2, t2d) = (E * F, G * H, F * G, E * H)
+  where
+    A = (Y1 - X1) * ym
+    B = (Y1 + X1) * yp
+    C = T1 * t2d
+    D = Z1 * 2 * Z2
+    E = B - A
+    F = D - C
+    G = D + C
+    H = B + A
+
+nielsNeg : NielsZ -> NielsZ
+nielsNeg (yp, ym, t2d) = (ym, yp, -t2d)
+
+cachedNeg : ExtZ -> ExtZ
+cachedNeg (yp, ym, z, t2d) = (ym, yp, z, -t2d)
+
 // RFC 8032's doubling: A = X1^2, B = Y1^2, C = 2*Z1^2, H = A+B,
 // E = H-(X1+Y1)^2, G = A-B, F = C+G, X3 = E*F, Y3 = G*H, T3 = E*H,
 // Z3 = F*G.
@@ -104,6 +142,49 @@ edDblP1P1 (x, y, z) = (feSub s y3, y3, z3, feSub (feAdd zz zz) z3)
 
 edDbl : Ext -> Ext
 edDbl p = edToP3 (edDblP1P1 (edP3ToP2 p))
+
+// EdNiels (y + x, y - x, 2 d x y), an affine point as a mixed addition
+// takes it; the mixed addition and subtraction (ed_madd_p1p1,
+// ed_msub_p1p1), the subtraction of a cached point (ed_sub_p1p1), and
+// completed to projective (ed_to_p2).
+type Niels = (Fe, Fe, Fe)
+
+edMaddP1P1 : Ext -> Niels -> Ext
+edMaddP1P1 (x, y, z, t) (yp, ym, t2d) = (feSubLazy a b, feAdd a b, feAdd d c, feSubLazy d c)
+  where
+    a = feMul (feAdd y x) yp
+    b = feMul (feSubLazy y x) ym
+    c = feMul t t2d
+    d = feAdd z z
+
+edMsubP1P1 : Ext -> Niels -> Ext
+edMsubP1P1 (x, y, z, t) (yp, ym, t2d) = (feSubLazy a b, feAdd a b, feSubLazy d c, feAdd d c)
+  where
+    a = feMul (feAdd y x) ym
+    b = feMul (feSubLazy y x) yp
+    c = feMul t t2d
+    d = feAdd z z
+
+edSubP1P1 : Ext -> Ext -> Ext
+edSubP1P1 (x, y, z, t) (yp, ym, qz, t2d) = (feSubLazy a b, feAdd a b, feSubLazy d c, feAdd d c)
+  where
+    a = feMul (feAdd y x) ym
+    b = feMul (feSubLazy y x) yp
+    c = feMul t t2d
+    zz = feMul z qz
+    d = feAdd zz zz
+
+edToP2 : Ext -> (Fe, Fe, Fe)
+edToP2 (x, y, z, t) = (feMul x t, feMul y z, feMul z t)
+
+edMadd : Ext -> Niels -> Ext
+edMadd p q = edToP3 (edMaddP1P1 p q)
+
+edMsub : Ext -> Niels -> Ext
+edMsub p q = edToP3 (edMsubP1P1 p q)
+
+edSub : Ext -> Ext -> Ext
+edSub p q = edToP3 (edSubP1P1 p q)
 
 /* -- a value at a time ---------------------------------------------------------------------- */
 
@@ -217,6 +298,117 @@ dblBnd i f = if elem i [3, 5, 6, 8] then b53 f else reduced f
 edDblAt : [8] -> Ext -> Bit
 edDblAt i p = redExt p ==> (fz (edDblTrace p @ i) == edDblTraceZ (fzExt p) @ i /\ dblBnd i (edDblTrace p @ i))
 
+// The mixed addition's values (ed_madd_p1p1's, ed_to_p3's), and the mixed
+// subtraction's (neg: Y + X and Y - X trade places, as do the completed
+// Z and T), likewise.
+edMixTrace : Bit -> Ext -> Niels -> [14]Fe
+edMixTrace neg (x1, y1, z1, t1) (yp, ym, t2d) = [s1, a, d1, b, c, dd, ex, hy, gz, ft, x3, y3, z3, t3]
+  where
+    s1 = feAdd y1 x1
+    a = feMul s1 (if neg then ym else yp)
+    d1 = feSubLazy y1 x1
+    b = feMul d1 (if neg then yp else ym)
+    c = feMul t1 t2d
+    dd = feAdd z1 z1
+    ex = feSubLazy a b
+    hy = feAdd a b
+    gz = if neg then feSubLazy dd c else feAdd dd c
+    ft = if neg then feAdd dd c else feSubLazy dd c
+    x3 = feMul ex ft
+    y3 = feMul hy gz
+    z3 = feMul gz ft
+    t3 = feMul ex hy
+
+edMixTraceZ : Bit -> ExtZ -> NielsZ -> [14](Z P)
+edMixTraceZ neg (x1, y1, z1, t1) (yp, ym, t2d) = [s1, a, d1, b, c, dd, ex, hy, gz, ft, x3, y3, z3, t3]
+  where
+    s1 = zadd y1 x1
+    a = zmul s1 (if neg then ym else yp)
+    d1 = zsub y1 x1
+    b = zmul d1 (if neg then yp else ym)
+    c = zmul t1 t2d
+    dd = zadd z1 z1
+    ex = zsub a b
+    hy = zadd a b
+    gz = if neg then zsub dd c else zadd dd c
+    ft = if neg then zadd dd c else zsub dd c
+    x3 = zmul ex ft
+    y3 = zmul hy gz
+    z3 = zmul gz ft
+    t3 = zmul ex hy
+
+mixBnd : [8] -> Fe -> Bit
+mixBnd i f = if elem i [0, 2, 5, 6, 7] then b53 f
+             else if elem i [8, 9] then b54 f
+             else reduced f
+
+redNiels : Niels -> Bit
+redNiels (a, b, c) = reduced a /\ reduced b /\ reduced c
+
+fzNiels : Niels -> NielsZ
+fzNiels (a, b, c) = (fz a, fz b, fz c)
+
+edMixAt : Bit -> [8] -> Ext -> Niels -> Bit
+edMixAt neg i p q = (redExt p /\ redNiels q) ==>
+    (fz (edMixTrace neg p q @ i) == edMixTraceZ neg (fzExt p) (fzNiels q) @ i /\ mixBnd i (edMixTrace neg p q @ i))
+
+// The addition and subtraction of a cached point (ed_add_p1p1's and
+// ed_sub_p1p1's values, ed_to_p3's), for a cached point as ed_cached
+// makes it: Y + X and Y - X below 2^53, Z and 2 d T reduced.
+edCaddTrace : Bit -> Ext -> Ext -> [15]Fe
+edCaddTrace neg (x1, y1, z1, t1) (yp, ym, z2, t2d) = [s1, a, d1, b, c, zz, dd, ex, hy, gz, ft, x3, y3, z3, t3]
+  where
+    s1 = feAdd y1 x1
+    a = feMul s1 (if neg then ym else yp)
+    d1 = feSubLazy y1 x1
+    b = feMul d1 (if neg then yp else ym)
+    c = feMul t1 t2d
+    zz = feMul z1 z2
+    dd = feAdd zz zz
+    ex = feSubLazy a b
+    hy = feAdd a b
+    gz = if neg then feSubLazy dd c else feAdd dd c
+    ft = if neg then feAdd dd c else feSubLazy dd c
+    x3 = feMul ex ft
+    y3 = feMul hy gz
+    z3 = feMul gz ft
+    t3 = feMul ex hy
+
+edCaddTraceZ : Bit -> ExtZ -> ExtZ -> [15](Z P)
+edCaddTraceZ neg (x1, y1, z1, t1) (yp, ym, z2, t2d) = [s1, a, d1, b, c, zz, dd, ex, hy, gz, ft, x3, y3, z3, t3]
+  where
+    s1 = zadd y1 x1
+    a = zmul s1 (if neg then ym else yp)
+    d1 = zsub y1 x1
+    b = zmul d1 (if neg then yp else ym)
+    c = zmul t1 t2d
+    zz = zmul z1 z2
+    dd = zadd zz zz
+    ex = zsub a b
+    hy = zadd a b
+    gz = if neg then zsub dd c else zadd dd c
+    ft = if neg then zadd dd c else zsub dd c
+    x3 = zmul ex ft
+    y3 = zmul hy gz
+    z3 = zmul gz ft
+    t3 = zmul ex hy
+
+caddBnd : [8] -> Fe -> Bit
+caddBnd i f = if elem i [0, 2, 6, 7, 8] then b53 f
+              else if elem i [9, 10] then b54 f
+              else reduced f
+
+cachedBnd : Ext -> Bit
+cachedBnd (yp, ym, z, t2d) = b53 yp /\ b53 ym /\ reduced z /\ reduced t2d
+
+edCaddAt : Bit -> [8] -> Ext -> Ext -> Bit
+edCaddAt neg i p q = (redExt p /\ cachedBnd q) ==>
+    (fz (edCaddTrace neg p q @ i) == edCaddTraceZ neg (fzExt p) (fzExt q) @ i /\ caddBnd i (edCaddTrace neg p q @ i))
+
+// ed_cached's values: Y + X, Y - X, 2 d T.
+cachedZ : Z P -> ExtZ -> ExtZ
+cachedZ d2 (x, y, z, t) = (zadd y x, zsub y x, z, zmul t d2)
+
 /* -- the field operations at these bounds, named -------------------------------------------- */
 
 add53 : Fe -> Fe -> Bit
@@ -252,6 +444,17 @@ dblNamed p = (t @ 10, t @ 11, t @ 12, t @ 13) == (-r.0, -r.1, -r.2, -r.3)
 d2OK : Bit
 d2OK = fz edD2 == 2 * dRfc /\ reduced edD2
 
+// The mixed and cached additions' named values are RFC 8032's point_add
+// with the second point precomputed (pointMadd, pointCadd), of the point
+// or of its negation.
+mixNamed : Bit -> ExtZ -> NielsZ -> Bit
+mixNamed neg p q = (t @ 10, t @ 11, t @ 12, t @ 13) == pointMadd p (if neg then nielsNeg q else q)
+  where t = edMixTraceZ neg p q
+
+caddNamed : Bit -> ExtZ -> ExtZ -> Bit
+caddNamed neg p q = (t @ 11, t @ 12, t @ 13, t @ 14) == pointCadd p (if neg then cachedNeg q else q)
+  where t = edCaddTraceZ neg p q
+
 // ed_add is RFC 8032's point_add, and ed_dbl its doubling negated, for
 // reduced coordinates, with reduced results.
 edAddOK : Ext -> Ext -> Bit
@@ -260,3 +463,43 @@ edAddOK p q = (redExt p /\ redExt q) ==> (redExt (edAdd p q) /\ fzExt (edAdd p q
 edDblOK : Ext -> Bit
 edDblOK p = redExt p ==> (redExt (edDbl p) /\ fzExt (edDbl p) == (-r.0, -r.1, -r.2, -r.3))
   where r = pointDouble (fzExt p)
+
+// ed_madd and ed_msub (ed_to_p3 of ed_madd_p1p1 and ed_msub_p1p1) are
+// RFC 8032's point_add of an affine point given as EdNiels, and of its
+// negation; ed_add_p1p1 and ed_sub_p1p1, completed by ed_to_p3, of a
+// cached point; ed_cached's values; reduced results.
+edMixOK : Bit -> Ext -> Niels -> Bit
+edMixOK neg p q = (redExt p /\ redNiels q) ==> (redExt r /\ fzExt r == pointMadd (fzExt p) (if neg then nielsNeg (fzNiels q) else fzNiels q))
+  where r = if neg then edMsub p q else edMadd p q
+
+edCaddOK : Bit -> Ext -> Ext -> Bit
+edCaddOK neg p q = (redExt p /\ cachedBnd q) ==> (redExt r /\ fzExt r == pointCadd (fzExt p) (if neg then cachedNeg (fzExt q) else fzExt q))
+  where r = edToP3 (if neg then edSubP1P1 p q else edAddP1P1 p q)
+
+edCachedOK : Ext -> Bit
+edCachedOK p = redExt p ==> (cachedBnd (edCached p) /\ fzExt (edCached p) == cachedZ (2 * dRfc) (fzExt p))
+
+// The doubling as goose-crypto computes it, every coordinate negated, of
+// a projective point (T is not read), to extended (dbl3) or projective
+// (dbl2) coordinates; the doubling's named values are those.
+dbl3 : (Z P, Z P, Z P) -> ExtZ
+dbl3 (x, y, z) = (- r.0, - r.1, - r.2, - r.3)
+  where r = pointDouble (x, y, z, 0)
+
+dbl2 : (Z P, Z P, Z P) -> (Z P, Z P, Z P)
+dbl2 p = (r.0, r.1, r.2)
+  where r = dbl3 p
+
+dblNamed3 : ExtZ -> Bit
+dblNamed3 (x, y, z, t) = (r @ 10, r @ 11, r @ 12, r @ 13) == dbl3 (x, y, z)
+  where r = edDblTraceZ (x, y, z, t)
+
+// ed_to_p3 and ed_to_p2 of ed_dbl_p1p1, for an EdP2's reduced
+// coordinates: dbl3 and dbl2, reduced.
+edDbl3OK : (Fe, Fe, Fe) -> Bit
+edDbl3OK (x, y, z) = (reduced x /\ reduced y /\ reduced z) ==> (redExt r /\ fzExt r == dbl3 (fz x, fz y, fz z))
+  where r = edToP3 (edDblP1P1 (x, y, z))
+
+edDbl2OK : (Fe, Fe, Fe) -> Bit
+edDbl2OK (x, y, z) = (reduced x /\ reduced y /\ reduced z) ==> (reduced r.0 /\ reduced r.1 /\ reduced r.2 /\ (fz r.0, fz r.1, fz r.2) == dbl2 (fz x, fz y, fz z))
+  where r = edToP2 (edDblP1P1 (x, y, z))

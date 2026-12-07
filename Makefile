@@ -117,7 +117,7 @@ list:
 	row p256_mul         $(call group,p256_mul)         "6 min"    "P-256's constant-time scalar multiplications (C) against their limb forms; the recodings exact"; \
 	row x25519_inv       $(call group,x25519_inv)       "11 s"     "X25519's inversion chain (Cryptol) is z^(p - 2)"; \
 	row x25519           $(call group,x25519)           "7 min"    "X25519 (C) against RFC 7748 and cryptol-specs, given mulInt"; \
-	row ed25519_point    $(call group,ed25519_point)    "5 min"    "Ed25519's point addition and doubling (C) against RFC 8032, given mulInt"
+	row ed25519_point    $(call group,ed25519_point)    "5 min"    "Ed25519's point formulas (C): addition, mixed addition and subtraction, doubling, against RFC 8032, given mulInt"
 
 status:
 	@for p in $(PROOFS); do \
