@@ -1,0 +1,262 @@
+/*
+ * Ed25519's point arithmetic (RFC 8032 §5.1.4) as goose-crypto computes it
+ * (bignum/ed25519.goose, ref10's and curve25519-dalek's formulas over
+ * X25519Limbs.cry's field operations), and the statements
+ * proofs/ed25519_point.saw proves to take it to RFC 8032's.
+ *
+ * Points are in extended coordinates (X : Y : Z : T), x = X/Z, y = Y/Z,
+ * x y = T/Z, on -x^2 + y^2 = 1 + d x^2 y^2. RFC 8032 §5.1.4 gives the
+ * addition and the doubling in those coordinates; goose-crypto computes
+ * the same values (the doubling every coordinate negated, the same point),
+ * through ref10's completed coordinates (EdP1P1) and a cached form of the
+ * second point (Y + X, Y - X, Z, 2 d T).
+ *
+ * As X25519Ladder.cry does for the ladder, each operation's values are
+ * taken a value at a time through the field operations' theorems
+ * (edAddTrace, edAddTraceZ with the operations in Z p named), then the
+ * named values are RFC 8032's (a polynomial identity).
+ */
+module Ed25519Point where
+
+import X25519Limbs
+import X25519Proof (P, fz, reduced, b54, b63, bSub, zmul, zsq)
+import X25519Ladder (zadd, zsub)
+
+/* -- RFC 8032 §5.1.4 -------------------------------------------------------------------- */
+
+// d = -121665 / 121666 (RFC 8032 §5.1); dOK checks it.
+dRfc : Z P
+dRfc = 37095705934669439343138083508754565189542113879843219016388785533085940283555
+
+dOK : Bit
+dOK = 121666 * dRfc + 121665 == 0
+
+type ExtZ = (Z P, Z P, Z P, Z P)
+
+// RFC 8032's point_add: A = (Y1-X1)*(Y2-X2), B = (Y1+X1)*(Y2+X2),
+// C = T1*2*d*T2, D = Z1*2*Z2, E = B-A, F = D-C, G = D+C, H = B+A,
+// X3 = E*F, Y3 = G*H, T3 = E*H, Z3 = F*G.
+pointAdd : ExtZ -> ExtZ -> ExtZ
+pointAdd (X1, Y1, Z1, T1) (X2, Y2, Z2, T2) = (E * F, G * H, F * G, E * H)
+  where
+    A = (Y1 - X1) * (Y2 - X2)
+    B = (Y1 + X1) * (Y2 + X2)
+    C = T1 * 2 * dRfc * T2
+    D = Z1 * 2 * Z2
+    E = B - A
+    F = D - C
+    G = D + C
+    H = B + A
+
+// RFC 8032's doubling: A = X1^2, B = Y1^2, C = 2*Z1^2, H = A+B,
+// E = H-(X1+Y1)^2, G = A-B, F = C+G, X3 = E*F, Y3 = G*H, T3 = E*H,
+// Z3 = F*G.
+pointDouble : ExtZ -> ExtZ
+pointDouble (X1, Y1, Z1, T1) = (E * F, G * H, F * G, E * H)
+  where
+    A = X1 ^^ 2
+    B = Y1 ^^ 2
+    C = 2 * Z1 ^^ 2
+    H = A + B
+    E = H - (X1 + Y1) ^^ 2
+    G = A - B
+    F = C + G
+
+/* -- goose-crypto's, in limbs ------------------------------------------------------------- */
+
+// EdPoint (X, Y, Z, T), EdCached (Y + X, Y - X, Z, 2 d T), EdP1P1, EdP2.
+type Ext = (Fe, Fe, Fe, Fe)
+
+// ED_D2, 2 d, as goose-crypto's table of constants has it.
+edD2 : Fe
+edD2 = [1859910466990425, 932731440258426, 1072319116312658, 1815898335770999, 633789495995903]
+
+edCached : Ext -> Ext
+edCached (x, y, z, t) = (feAdd y x, feSubLazy y x, z, feMul t edD2)
+
+edAddP1P1 : Ext -> Ext -> Ext
+edAddP1P1 (x, y, z, t) (yp, ym, qz, t2d) = (feSubLazy a b, feAdd a b, feAdd d c, feSubLazy d c)
+  where
+    a = feMul (feAdd y x) yp
+    b = feMul (feSubLazy y x) ym
+    c = feMul t t2d
+    zz = feMul z qz
+    d = feAdd zz zz
+
+edToP3 : Ext -> Ext
+edToP3 (x, y, z, t) = (feMul x t, feMul y z, feMul z t, feMul x y)
+
+edAdd : Ext -> Ext -> Ext
+edAdd p q = edToP3 (edAddP1P1 p (edCached q))
+
+edP3ToP2 : Ext -> (Fe, Fe, Fe)
+edP3ToP2 (x, y, z, t) = (x, y, z)
+
+edDblP1P1 : (Fe, Fe, Fe) -> Ext
+edDblP1P1 (x, y, z) = (feSub s y3, y3, z3, feSub (feAdd zz zz) z3)
+  where
+    xx = feSq x
+    yy = feSq y
+    zz = feSq z
+    s = feSq (feAdd x y)
+    y3 = feAdd yy xx
+    z3 = feSubLazy yy xx
+
+edDbl : Ext -> Ext
+edDbl p = edToP3 (edDblP1P1 (edP3ToP2 p))
+
+/* -- a value at a time ---------------------------------------------------------------------- */
+
+// Every limb below 2^53: a sum or a lazy difference of reduced values.
+b53 : Fe -> Bit
+b53 f = all (\x -> x < 2 ^^ 53) f
+
+redExt : Ext -> Bit
+redExt (a, b, c, d) = reduced a /\ reduced b /\ reduced c /\ reduced d
+
+fzExt : Ext -> ExtZ
+fzExt (a, b, c, d) = (fz a, fz b, fz c, fz d)
+
+// ed_add's values in order (ed_cached's, ed_add_p1p1's, ed_to_p3's), and
+// the same in Z p with the named operations. The last four are X, Y, Z, T.
+edAddTrace : Ext -> Ext -> [18]Fe
+edAddTrace (x1, y1, z1, t1) (x2, y2, z2, t2) = [yp, ym, t2d, s1, a, d1, b, c, zz, dd, ex, hy, gz, ft, x3, y3, z3, t3]
+  where
+    yp = feAdd y2 x2
+    ym = feSubLazy y2 x2
+    t2d = feMul t2 edD2
+    s1 = feAdd y1 x1
+    a = feMul s1 yp
+    d1 = feSubLazy y1 x1
+    b = feMul d1 ym
+    c = feMul t1 t2d
+    zz = feMul z1 z2
+    dd = feAdd zz zz
+    ex = feSubLazy a b
+    hy = feAdd a b
+    gz = feAdd dd c
+    ft = feSubLazy dd c
+    x3 = feMul ex ft
+    y3 = feMul hy gz
+    z3 = feMul gz ft
+    t3 = feMul ex hy
+
+edAddTraceZ : Z P -> ExtZ -> ExtZ -> [18](Z P)
+edAddTraceZ d2 (x1, y1, z1, t1) (x2, y2, z2, t2) = [yp, ym, t2d, s1, a, d1, b, c, zz, dd, ex, hy, gz, ft, x3, y3, z3, t3]
+  where
+    yp = zadd y2 x2
+    ym = zsub y2 x2
+    t2d = zmul t2 d2
+    s1 = zadd y1 x1
+    a = zmul s1 yp
+    d1 = zsub y1 x1
+    b = zmul d1 ym
+    c = zmul t1 t2d
+    zz = zmul z1 z2
+    dd = zadd zz zz
+    ex = zsub a b
+    hy = zadd a b
+    gz = zadd dd c
+    ft = zsub dd c
+    x3 = zmul ex ft
+    y3 = zmul hy gz
+    z3 = zmul gz ft
+    t3 = zmul ex hy
+
+// The bound of each value: products reduced, the rest below 2^53, but
+// for those that add one to a value below 2^53 (below 2^54).
+addBnd : [8] -> Fe -> Bit
+addBnd i f = if elem i [0, 1, 3, 5, 9, 10, 11] then b53 f
+             else if elem i [12, 13] then b54 f
+             else reduced f
+
+edAddAt : [8] -> Ext -> Ext -> Bit
+edAddAt i p q = (redExt p /\ redExt q) ==>
+    (fz (edAddTrace p q @ i) == edAddTraceZ (fz edD2) (fzExt p) (fzExt q) @ i /\ addBnd i (edAddTrace p q @ i))
+
+// ed_doubling's values (ed_dbl_p1p1's, then ed_to_p3's), likewise.
+edDblTrace : Ext -> [14]Fe
+edDblTrace (x, y, z, t) = [xx, yy, zz, sxy, s, y3, z3, ex, zz2, ft, xo, yo, zo, to]
+  where
+    xx = feSq x
+    yy = feSq y
+    zz = feSq z
+    sxy = feAdd x y
+    s = feSq sxy
+    y3 = feAdd yy xx
+    z3 = feSubLazy yy xx
+    ex = feSub s y3
+    zz2 = feAdd zz zz
+    ft = feSub zz2 z3
+    xo = feMul ex ft
+    yo = feMul y3 z3
+    zo = feMul z3 ft
+    to = feMul ex y3
+
+edDblTraceZ : ExtZ -> [14](Z P)
+edDblTraceZ (x, y, z, t) = [xx, yy, zz, sxy, s, y3, z3, ex, zz2, ft, xo, yo, zo, to]
+  where
+    xx = zsq x
+    yy = zsq y
+    zz = zsq z
+    sxy = zadd x y
+    s = zsq sxy
+    y3 = zadd yy xx
+    z3 = zsub yy xx
+    ex = zsub s y3
+    zz2 = zadd zz zz
+    ft = zsub zz2 z3
+    xo = zmul ex ft
+    yo = zmul y3 z3
+    zo = zmul z3 ft
+    to = zmul ex y3
+
+dblBnd : [8] -> Fe -> Bit
+dblBnd i f = if elem i [3, 5, 6, 8] then b53 f else reduced f
+
+edDblAt : [8] -> Ext -> Bit
+edDblAt i p = redExt p ==> (fz (edDblTrace p @ i) == edDblTraceZ (fzExt p) @ i /\ dblBnd i (edDblTrace p @ i))
+
+/* -- the field operations at these bounds, named -------------------------------------------- */
+
+add53 : Fe -> Fe -> Bit
+add53 f g = (reduced f /\ reduced g) ==> (fz (feAdd f g) == zadd (fz f) (fz g) /\ b53 (feAdd f g))
+
+add54 : Fe -> Fe -> Bit
+add54 f g = (b53 f /\ b53 g) ==> (fz (feAdd f g) == zadd (fz f) (fz g) /\ b54 (feAdd f g))
+
+subl53 : Fe -> Fe -> Bit
+subl53 f g = (reduced f /\ reduced g) ==> (fz (feSubLazy f g) == zsub (fz f) (fz g) /\ b53 (feSubLazy f g))
+
+subl54 : Fe -> Fe -> Bit
+subl54 f g = (b53 f /\ reduced g) ==> (fz (feSubLazy f g) == zsub (fz f) (fz g) /\ b54 (feSubLazy f g))
+
+sub53 : Fe -> Fe -> Bit
+sub53 f g = (b53 f /\ b53 g) ==> (fz (feSub f g) == zsub (fz f) (fz g) /\ reduced (feSub f g))
+
+/* -- the theorems ------------------------------------------------------------------------------ */
+
+// The named values' results are RFC 8032's: the addition exactly, the
+// doubling with every coordinate negated (the same point).
+addNamed : ExtZ -> ExtZ -> Bit
+addNamed p q = (t @ 14, t @ 15, t @ 16, t @ 17) == pointAdd p q
+  where t = edAddTraceZ (2 * dRfc) p q
+
+dblNamed : ExtZ -> Bit
+dblNamed p = (t @ 10, t @ 11, t @ 12, t @ 13) == (-r.0, -r.1, -r.2, -r.3)
+  where
+    t = edDblTraceZ p
+    r = pointDouble p
+
+// ED_D2 is 2 d, reduced.
+d2OK : Bit
+d2OK = fz edD2 == 2 * dRfc /\ reduced edD2
+
+// ed_add is RFC 8032's point_add, and ed_dbl its doubling negated, for
+// reduced coordinates, with reduced results.
+edAddOK : Ext -> Ext -> Bit
+edAddOK p q = (redExt p /\ redExt q) ==> (redExt (edAdd p q) /\ fzExt (edAdd p q) == pointAdd (fzExt p) (fzExt q))
+
+edDblOK : Ext -> Bit
+edDblOK p = redExt p ==> (redExt (edDbl p) /\ fzExt (edDbl p) == (-r.0, -r.1, -r.2, -r.3))
+  where r = pointDouble (fzExt p)

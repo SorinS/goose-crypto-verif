@@ -1,0 +1,256 @@
+// Ed25519's point addition and doubling (goose-crypto's ed_add and ed_dbl,
+// bignum/ed25519.goose) against RFC 8032 §5.1.4, in two parts:
+//
+//   1. the C computes specs/Ed25519Point.cry's limb forms (ed_cached,
+//      ed_add_p1p1, ed_to_p3, ed_p3_to_p2, ed_dbl_p1p1, then ed_add and
+//      ed_dbl over them), with the field operations as overrides, proved
+//      here again on this harness's bitcode with proofs/x25519_field.saw's
+//      specs (included, with its theorems);
+//   2. for reduced coordinates the limb forms are RFC 8032's point_add,
+//      and its doubling with every coordinate negated (the same point), in
+//      Z p, with reduced results: a value at a time through the field
+//      operations' theorems, then a polynomial identity.
+//
+// Admits only proofs/x25519_field.saw's: mulInt. The table of constants
+// the program's start-up fills is assumed to hold ED_D2 (2 d), which part 2
+// checks is 2 d.
+//
+// Build: GOOSE_FLAGS="--no-inline-fns -O0" scripts/bitcode.sh ed25519
+
+include "x25519_field.saw";
+import "../specs/X25519Ladder.cry" (zadd, zsub);
+import "../specs/Ed25519Point.cry";
+
+let step name tac goal = do { print (str_concat "-- " name); time (prove_print tac goal); };
+
+/* -- part 1: the C -------------------------------------------------------------------------- */
+
+me <- llvm_load_module "../build/ed25519.bc";
+
+// The field operations again, on this bitcode, with proofs/x25519_field.saw's specs.
+let ec_tac = w4_unint_z3 ["mulWide", "addCarry", "feMac", "reduceWide", "carryLimbs", "mul128"];
+emw <- cstep "cpu::mul_wide" (llvm_verify me "cpu_mul_wide_g3" [] true mul_wide_spec (w4_unint_z3 []));
+eac <- cstep "cpu::add_carry" (llvm_verify me "cpu_add_carry_g3" [] true add_carry_spec (w4_unint_z3 []));
+emac <- cstep "fe_mac" (llvm_verify me "bignum_fe_mac_g6" [emw, eac] true mac_spec (w4_unint_z3 ["mulWide", "addCarry"]));
+ered <- cstep "fe_reduce_wide" (llvm_verify me "bignum_fe_reduce_wide_g6" [eac] true reduce_spec (w4_unint_z3 ["addCarry"]));
+efmul <- cstep "fe_mul" (llvm_verify me "bignum_fe_mul_g6" [emw, emac, ered] true (fe2_spec {{ feMul }}) ec_tac);
+efsq <- cstep "fe_sq" (llvm_verify me "bignum_fe_sq_g6" [emw, emac, ered] true (fe1_spec {{ feSq }}) ec_tac);
+efadd <- cstep "fe_add" (llvm_verify me "bignum_fe_add_g6" [] true (fe2_spec {{ feAdd }}) ec_tac);
+ecl <- cstep "fe_carry_limbs" (llvm_verify me "bignum_fe_carry_limbs_g6" [] true carry_limbs_spec (w4_unint_z3 []));
+efsub <- cstep "fe_sub" (llvm_verify me "bignum_fe_sub_g6" [ecl] true (fe2_spec {{ feSub }}) ec_tac);
+efsubl <- cstep "fe_sub_lazy" (llvm_verify me "bignum_fe_sub_lazy_g6" [] true (fe2_spec {{ feSubLazy }}) ec_tac);
+
+// ED_D2, field 31 of goose's struct of globals, which the program's
+// start-up fills: assumed to hold edD2 (part 2 shows it is 2 d), and
+// restated after each call so that it is known to stay.
+let d2_ptr = llvm_elem (llvm_global "gs_globals_main") 31;
+let d2_pre = do { llvm_alloc_global "gs_globals_main"; llvm_points_to d2_ptr (fe_val {{ edD2 }}); };
+let d2_post = llvm_points_to d2_ptr (fe_val {{ edD2 }});
+
+// Points: four field elements behind a pointer (1-byte aligned).
+let ext_t name = llvm_alias name;
+let ext_val t = llvm_struct_value [fe_val {{ t.0 }}, fe_val {{ t.1 }}, fe_val {{ t.2 }}, fe_val {{ t.3 }}];
+let ext_in sname name = do {
+    a <- llvm_fresh_var (str_concat name "0") (llvm_array 5 i64);
+    b <- llvm_fresh_var (str_concat name "1") (llvm_array 5 i64);
+    c <- llvm_fresh_var (str_concat name "2") (llvm_array 5 i64);
+    d <- llvm_fresh_var (str_concat name "3") (llvm_array 5 i64);
+    p <- llvm_alloc_readonly_aligned 1 (ext_t sname);
+    llvm_points_to p (llvm_struct_value [fe_val a, fe_val b, fe_val c, fe_val d]);
+    return ({{ (a, b, c, d) }}, p);
+};
+let p2_in name = do {
+    a <- llvm_fresh_var (str_concat name "0") (llvm_array 5 i64);
+    b <- llvm_fresh_var (str_concat name "1") (llvm_array 5 i64);
+    c <- llvm_fresh_var (str_concat name "2") (llvm_array 5 i64);
+    p <- llvm_alloc_readonly_aligned 1 (ext_t "struct.bignum_EdP2_g6");
+    llvm_points_to p (llvm_struct_value [fe_val a, fe_val b, fe_val c]);
+    return ({{ (a, b, c) }}, p);
+};
+let pt = "struct.bignum_EdPoint_g6";
+let ed1_spec in_t out_t f = do {
+    (x, xp) <- ext_in in_t "p";
+    out <- llvm_alloc_aligned 1 (ext_t out_t);
+    llvm_execute_func [out, xp];
+    llvm_points_to out (ext_val {{ f x }});
+};
+let ed2_spec in1 in2 out_t f d2 = do {
+    if d2 then d2_pre else return ();
+    (x, xp) <- ext_in in1 "p";
+    (y, yp) <- ext_in in2 "q";
+    out <- llvm_alloc_aligned 1 (ext_t out_t);
+    llvm_execute_func [out, xp, yp];
+    if d2 then d2_post else return ();
+    llvm_points_to out (ext_val {{ f x y }});
+};
+let cached_spec = do {
+    d2_pre;
+    (x, xp) <- ext_in pt "p";
+    out <- llvm_alloc_aligned 1 (ext_t "struct.bignum_EdCached_g6");
+    llvm_execute_func [out, xp];
+    d2_post;
+    llvm_points_to out (ext_val {{ edCached x }});
+};
+let p3_to_p2_spec = do {
+    (x, xp) <- ext_in pt "p";
+    out <- llvm_alloc_aligned 1 (ext_t "struct.bignum_EdP2_g6");
+    llvm_execute_func [out, xp];
+    let r = {{ edP3ToP2 x }};
+    llvm_points_to out (llvm_struct_value [fe_val {{ r.0 }}, fe_val {{ r.1 }}, fe_val {{ r.2 }}]);
+};
+let dbl_p1p1_spec = do {
+    (x, xp) <- p2_in "p";
+    out <- llvm_alloc_aligned 1 (ext_t "struct.bignum_EdP1P1_g6");
+    llvm_execute_func [out, xp];
+    llvm_points_to out (ext_val {{ edDblP1P1 x }});
+};
+let e_ops = ["feAdd", "feSq", "feSubLazy", "feSub", "feMul"];
+let fe_ovs = [efmul, efsq, efadd, efsub, efsubl];
+ecached <- cstep "ed_cached" (llvm_verify me "bignum_ed_cached_g6" fe_ovs true cached_spec (w4_unint_z3 e_ops));
+eaddp <- cstep "ed_add_p1p1" (llvm_verify me "bignum_ed_add_p1p1_g6" fe_ovs true (ed2_spec pt "struct.bignum_EdCached_g6" "struct.bignum_EdP1P1_g6" {{ edAddP1P1 }} false) (w4_unint_z3 e_ops));
+etop3 <- cstep "ed_to_p3" (llvm_verify me "bignum_ed_to_p3_g6" fe_ovs true (ed1_spec "struct.bignum_EdP1P1_g6" pt {{ edToP3 }}) (w4_unint_z3 e_ops));
+eadd <- cstep "ed_add" (llvm_verify me "bignum_ed_add_g6" [ecached, eaddp, etop3] true (ed2_spec pt pt pt {{ edAdd }} true) (w4_unint_z3 ["edCached", "edAddP1P1", "edToP3"]));
+ep3p2 <- cstep "ed_p3_to_p2" (llvm_verify me "bignum_ed_p3_to_p2_g6" [] true p3_to_p2_spec (w4_unint_z3 []));
+edblp <- cstep "ed_dbl_p1p1" (llvm_verify me "bignum_ed_dbl_p1p1_g6" fe_ovs true dbl_p1p1_spec (w4_unint_z3 e_ops));
+edbl <- cstep "ed_dbl" (llvm_verify me "bignum_ed_dbl_g6" [ep3p2, edblp, etop3] true (ed1_spec pt pt {{ edDbl }}) (w4_unint_z3 ["edP3ToP2", "edDblP1P1", "edToP3"]));
+
+/* -- part 2: in Z p -------------------------------------------------------------------------- */
+
+r53 <- step "a reduced value is below 2^53" (w4_unint_z3 []) {{ \(f : Fe) -> reduced f ==> b53 f }};
+b53_54 <- step "below 2^53, below 2^54" (w4_unint_z3 []) {{ \(f : Fe) -> b53 f ==> (b54 f /\ b63 f /\ bSub f /\ all (\x -> x < 2 ^^ 63 - 2 ^^ 52) f) }};
+let zp_ops = ["zadd", "zsub", "zmul", "zsq"];
+
+add_53 <- step "fe_add of reduced values" (do {
+    f <- goal_intro "f"; g <- goal_intro "g";
+    goal_insert_and_specialize add_zp [f, g];
+    goal_insert_and_specialize r53 [f];
+    goal_insert_and_specialize r53 [g];
+    goal_insert_and_specialize b53_54 [f];
+    goal_insert_and_specialize b53_54 [g];
+    unfolding ["add53", "addZp", "zadd", "b53", "b54", "b63", "reduced", "bSub", "feAdd"];
+    w4_unint_z3 ["fz"];
+  }) {{ \f g -> add53 f g }};
+add_54 <- step "fe_add of values below 2^53" (do {
+    f <- goal_intro "f"; g <- goal_intro "g";
+    goal_insert_and_specialize add_zp [f, g];
+    goal_insert_and_specialize b53_54 [f];
+    goal_insert_and_specialize b53_54 [g];
+    unfolding ["add54", "addZp", "zadd", "b53", "b54", "b63", "bSub", "feAdd"];
+    w4_unint_z3 ["fz"];
+  }) {{ \f g -> add54 f g }};
+let subl_tac name = do {
+    f <- goal_intro "f"; g <- goal_intro "g";
+    goal_insert_and_specialize subl_int [f, g];
+    goal_insert_and_specialize r53 [f];
+    goal_insert_and_specialize b53_54 [f];
+    goal_insert_and_specialize z_eq [{{ val5 (feSubLazy f g) }}, {{ val5 f - val5 g }}];
+    goal_insert_and_specialize z_sub [{{ val5 f }}, {{ val5 g }}];
+    unfolding [name, "subLazyInt", "zsub", "fz", "zEq", "zSub", "reduced", "b53", "b54", "b63", "bSub"];
+    w4_unint_z3 ["feSubLazy", "val5"];
+};
+subl_53 <- step "fe_sub_lazy of reduced values" (subl_tac "subl53") {{ \f g -> subl53 f g }};
+subl_54 <- step "fe_sub_lazy of a value below 2^53 and a reduced one" (subl_tac "subl54") {{ \f g -> subl54 f g }};
+sub_53 <- step "fe_sub of values below 2^53" (do {
+    f <- goal_intro "f"; g <- goal_intro "g";
+    goal_insert_and_specialize sub_zp [f, g];
+    goal_insert_and_specialize b53_54 [f];
+    goal_insert_and_specialize b53_54 [g];
+    unfolding ["sub53", "subZp", "zsub"];
+    w4_unint_z3 ["feSub", "fz", "reduced", "b53", "b54", "b63", "bSub"];
+  }) {{ \f g -> sub53 f g }};
+d2_ok <- step "ED_D2 is 2 d" (do { unfolding ["d2OK", "edD2", "dRfc", "fz", "val5", "ti", "reduced"]; w4_unint_z3 []; }) {{ d2OK }};
+
+// The values a value at a time, as proofs/x25519.saw does the ladder's.
+let fe_ops = ["feAdd", "feSq", "feSubLazy", "feSub", "feMul", "feMulA24"];
+let at_unfold = ["add53", "add54", "subl53", "subl54", "sub53", "mulZm", "sqZm", "reducedB54", "redExt", "fzExt"];
+let at_tac names = do {
+    unfolding (concat names at_unfold);
+    beta_reduce_goal;
+    w4_unint_z3 (concat fe_ops (concat zp_ops ["fz", "reduced", "b53", "b54", "edD2"]));
+};
+let b x = goal_insert_and_specialize red_b54 [x];
+let bb x = do { goal_insert_and_specialize r53 [x]; goal_insert_and_specialize b53_54 [x]; };
+let a53 x y = goal_insert_and_specialize add_53 [x, y];
+let a54 x y = do { goal_insert_and_specialize add_54 [x, y]; bb x; bb y; };
+let s53 x y = goal_insert_and_specialize subl_53 [x, y];
+let s54 x y = do { goal_insert_and_specialize subl_54 [x, y]; bb x; };
+let sc x y = do { goal_insert_and_specialize sub_53 [x, y]; bb x; bb y; };
+let sq x = do { goal_insert_and_specialize sq_zm [x]; b x; bb x; };
+let mul x y = do { goal_insert_and_specialize mul_zm [x, y]; b x; b y; bb x; bb y; };
+
+let ta p q i = {{ edAddTrace p q @ (`i : [8]) }};
+let add_at i deps body = step (str_concat "ed_add's value " (show i)) (do {
+    p <- goal_intro "p"; q <- goal_intro "q";
+    goal_insert d2_ok;
+    for deps (\d -> goal_insert_and_specialize d [p, q]);
+    body p q;
+    at_tac ["edAddAt", "edAddTrace", "edAddTraceZ", "addBnd", "d2OK"];
+  }) {{ \p q -> edAddAt (`i : [8]) p q }};
+e0 <- add_at 0 [] (\p q -> a53 {{ q.1 }} {{ q.0 }});
+e1 <- add_at 1 [] (\p q -> s53 {{ q.1 }} {{ q.0 }});
+e2 <- add_at 2 [] (\p q -> mul {{ q.3 }} {{ edD2 }});
+e3 <- add_at 3 [] (\p q -> a53 {{ p.1 }} {{ p.0 }});
+e4 <- add_at 4 [e3, e0] (\p q -> mul (ta p q 3) (ta p q 0));
+e5 <- add_at 5 [] (\p q -> s53 {{ p.1 }} {{ p.0 }});
+e6 <- add_at 6 [e5, e1] (\p q -> mul (ta p q 5) (ta p q 1));
+e7 <- add_at 7 [e2] (\p q -> mul {{ p.3 }} (ta p q 2));
+e8 <- add_at 8 [] (\p q -> mul {{ p.2 }} {{ q.2 }});
+e9 <- add_at 9 [e8] (\p q -> a53 (ta p q 8) (ta p q 8));
+e10 <- add_at 10 [e4, e6] (\p q -> s53 (ta p q 4) (ta p q 6));
+e11 <- add_at 11 [e4, e6] (\p q -> a53 (ta p q 4) (ta p q 6));
+e12 <- add_at 12 [e9, e7] (\p q -> a54 (ta p q 9) (ta p q 7));
+e13 <- add_at 13 [e9, e7] (\p q -> s54 (ta p q 9) (ta p q 7));
+e14 <- add_at 14 [e10, e13] (\p q -> mul (ta p q 10) (ta p q 13));
+e15 <- add_at 15 [e11, e12] (\p q -> mul (ta p q 11) (ta p q 12));
+e16 <- add_at 16 [e12, e13] (\p q -> mul (ta p q 12) (ta p q 13));
+e17 <- add_at 17 [e10, e11] (\p q -> mul (ta p q 10) (ta p q 11));
+
+let td p i = {{ edDblTrace p @ (`i : [8]) }};
+let dbl_at i deps body = step (str_concat "ed_dbl's value " (show i)) (do {
+    p <- goal_intro "p";
+    for deps (\d -> goal_insert_and_specialize d [p]);
+    body p;
+    at_tac ["edDblAt", "edDblTrace", "edDblTraceZ", "dblBnd"];
+  }) {{ \p -> edDblAt (`i : [8]) p }};
+g0 <- dbl_at 0 [] (\p -> sq {{ p.0 }});
+g1 <- dbl_at 1 [] (\p -> sq {{ p.1 }});
+g2 <- dbl_at 2 [] (\p -> sq {{ p.2 }});
+g3 <- dbl_at 3 [] (\p -> a53 {{ p.0 }} {{ p.1 }});
+g4 <- dbl_at 4 [g3] (\p -> sq (td p 3));
+g5 <- dbl_at 5 [g1, g0] (\p -> a53 (td p 1) (td p 0));
+g6 <- dbl_at 6 [g1, g0] (\p -> s53 (td p 1) (td p 0));
+g7 <- dbl_at 7 [g4, g5] (\p -> sc (td p 4) (td p 5));
+g8 <- dbl_at 8 [g2] (\p -> a53 (td p 2) (td p 2));
+g9 <- dbl_at 9 [g8, g6] (\p -> sc (td p 8) (td p 6));
+g10 <- dbl_at 10 [g7, g9] (\p -> mul (td p 7) (td p 9));
+g11 <- dbl_at 11 [g5, g6] (\p -> mul (td p 5) (td p 6));
+g12 <- dbl_at 12 [g6, g9] (\p -> mul (td p 6) (td p 9));
+g13 <- dbl_at 13 [g7, g5] (\p -> mul (td p 7) (td p 5));
+
+add_named <- step "ed_add's named values are RFC 8032's point_add" (do {
+    unfolding (concat ["addNamed", "edAddTraceZ", "pointAdd"] zp_ops);
+    w4_unint_z3 [];
+  }) {{ \p q -> addNamed p q }};
+dbl_named <- step "ed_dbl's named values are RFC 8032's doubling, negated" (do {
+    unfolding (concat ["dblNamed", "edDblTraceZ", "pointDouble"] zp_ops);
+    w4_unint_z3 [];
+  }) {{ \p -> dblNamed p }};
+add_ok <- step "ed_add is RFC 8032's point_add" (do {
+    p <- goal_intro "p"; q <- goal_intro "q";
+    for [e14, e15, e16, e17] (\t -> goal_insert_and_specialize t [p, q]);
+    goal_insert d2_ok;
+    goal_insert_and_specialize add_named [{{ fzExt p }}, {{ fzExt q }}];
+    unfolding ["edAddOK", "edAddAt", "addNamed", "d2OK", "edAdd", "edToP3", "edAddP1P1", "edCached", "edAddTrace", "addBnd", "redExt", "fzExt"];
+    beta_reduce_goal;
+    w4_unint_z3 (concat fe_ops ["fz", "reduced", "b53", "b54", "edAddTraceZ", "pointAdd", "edD2", "dRfc"]);
+  }) {{ \p q -> edAddOK p q }};
+dbl_ok <- step "ed_dbl is RFC 8032's doubling, every coordinate negated" (do {
+    p <- goal_intro "p";
+    for [g10, g11, g12, g13] (\t -> goal_insert_and_specialize t [p]);
+    goal_insert_and_specialize dbl_named [{{ fzExt p }}];
+    unfolding ["edDblOK", "edDblAt", "dblNamed", "edDbl", "edToP3", "edDblP1P1", "edP3ToP2", "edDblTrace", "dblBnd", "redExt", "fzExt"];
+    beta_reduce_goal;
+    w4_unint_z3 (concat fe_ops ["fz", "reduced", "b53", "b54", "edDblTraceZ", "pointDouble"]);
+  }) {{ \p -> edDblOK p }};
+
+print "Proved: goose-crypto's ed_add is RFC 8032's point_add, and ed_dbl its doubling (every coordinate negated, the same point), for reduced coordinates, with reduced results (given mulInt)";
