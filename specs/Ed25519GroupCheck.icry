@@ -1,0 +1,9 @@
+:l Ed25519GroupCheck.cry
+:eval dOK
+:eval pPrime
+:eval lPrime
+:eval aSquare
+:eval dNonSquare
+:eval baseOK
+:eval orderOK
+:eval tableCheck

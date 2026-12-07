@@ -1,0 +1,102 @@
+/*
+ * The concrete facts Ed25519's proofs rely on, checked by evaluation (not
+ * SAW proofs; Cryptol computes each Bit). Run:
+ *
+ *   cd specs && CRYPTOLPATH=.:cryptol-specs cryptol -b Ed25519GroupCheck.icry
+ *
+ *   - p = 2^255 - 19 and L = 2^252 + 27742317777372353535851937790883648493
+ *     are prime: Pocklington certificates (pCert, lCert, written out by
+ *     scripts/pocklington.py), each number's n - 1 with a factored part F
+ *     > sqrt(n) whose prime factors are below 2^32 (checked by trial
+ *     division) or certified earlier in the list. That p is prime is what
+ *     fieldInv (Fermat's little theorem) and complete (Euler's criterion)
+ *     rest on.
+ *   - d is RFC 8032's: 121666 d + 121665 = 0 (dOK).
+ *   - Edwards addition is complete here (Bernstein and Lange 2007, Theorem
+ *     3.3): a = -1 is a square (sqrtM1^2 = -1) and d is not (d^((p - 1)/2)
+ *     = -1, Euler's criterion).
+ *   - RFC 8032's base point: B = (x, 4/5), x even, on the curve, and
+ *     goose-crypto's ED_BX, ED_BY, ED_BT are its coordinates (and x y);
+ *     [L] B is the neutral element (RFC 8032's point_mul, compared as its
+ *     point_equal does, by cross-multiplication).
+ *   - goose-crypto's ED_BTAB (Ed25519Table.cry): entry 8 i + j is
+ *     (j + 1) 256^i B as EdNiels, reduced (Ed25519MulProof.cry's tableOK).
+ */
+module Ed25519GroupCheck where
+
+import X25519Limbs
+import X25519Proof (P, fz, reduced)
+import Ed25519Point (dRfc, dOK, edD2)
+import Ed25519Group
+import Ed25519MulProof (tableOK)
+import Ed25519Table
+import Ed25519Certs
+
+/* -- primality ----------------------------------------------------------------------------- */
+
+modExp : Integer -> Integer -> Integer -> Integer
+modExp a e n = if e == 0 then 1 % n
+               else if e % 2 == 0 then (h * h) % n
+               else (a * h * h) % n
+  where h = modExp a (e / 2) n
+
+gcdI : Integer -> Integer -> Integer
+gcdI a b = if b == 0 then a else gcdI b (a % b)
+
+// A number below 2^32 is prime when no number from 2 to its square root
+// divides it.
+smallPrime : Integer -> Bit
+smallPrime q = q >= 2 /\ go 2
+  where go d = if d * d > q then True else if q % d == 0 then False else go (d + 1)
+
+// Pocklington: F divides n - 1, F^2 > n, a^(n - 1) = 1 mod n and, for
+// every prime q dividing F, gcd(a^((n - 1)/q) - 1, n) = 1. The factors
+// are listed with their multiplicity, padded with 1.
+pockOK : {k, m} (fin k, fin m) => [k]Integer -> (Integer, Integer, [m]Integer) -> Bit
+pockOK known (n, a, qs) = (n - 1) % f == 0 /\ f * f > n /\ modExp a (n - 1) n == 1 /\
+                          and [ q == 1 \/ (gcdI (modExp a ((n - 1) / q) n - 1) n == 1 /\ (elem q known \/ (q < 2 ^^ 32 /\ smallPrime q))) | q <- qs ]
+  where f = product qs
+
+// Each certificate's factors are small or certified earlier in its list.
+certOK : {k, m} (fin k, fin m, k >= 1) => [k](Integer, Integer, [m]Integer) -> Bit
+certOK cs = and [ pockOK (before i) c | c <- cs | i <- [0 .. k - 1 : Integer] ]
+  where before i = [ if j < i then (cs @ j).0 else 0 | j <- [0 .. k - 1 : Integer] ] : [k]Integer
+
+pPrime : Bit
+pPrime = certOK pCert /\ (last pCert).0 == `P
+
+lPrime : Bit
+lPrime = certOK lCert /\ (last lCert).0 == 2 ^^ 252 + 27742317777372353535851937790883648493
+
+/* -- completeness ---------------------------------------------------------------------------- */
+
+sqrtM1 : Z P
+sqrtM1 = powBits 2 (fromInteger ((`P - 1) / 4))
+
+aSquare : Bit
+aSquare = sqrtM1 * sqrtM1 == -1
+
+dNonSquare : Bit
+dNonSquare = powBits dRfc (fromInteger ((`P - 1) / 2)) == -1
+
+/* -- the base point ------------------------------------------------------------------------- */
+
+baseOK : Bit
+baseOK = onCurve bAff /\ 5 * bAff.1 == 4 /\ fromZ bAff.0 % 2 == 0 /\
+         fz edBx == bAff.0 /\ fz edBy == bAff.1 /\ fz edBt == bAff.0 * bAff.1 /\
+         reduced edBx /\ reduced edBy /\ reduced edBt
+
+// [L] B = O, as RFC 8032's point_equal compares (X1 Z2 = X2 Z1, Y1 Z2 = Y2 Z1).
+orderOK : Bit
+orderOK = r.0 * o.2 == o.0 * r.2 /\ r.1 * o.2 == o.1 * r.2
+  where
+    r = pointMul (2 ^^ 252 + 27742317777372353535851937790883648493) (ext bAff)
+    o = pointO
+
+/* -- the table ------------------------------------------------------------------------------- */
+
+tableCheck : Bit
+tableCheck = tableOK edBtab
+
+allOK : Bit
+allOK = dOK /\ pPrime /\ lPrime /\ aSquare /\ dNonSquare /\ baseOK /\ orderOK /\ tableCheck

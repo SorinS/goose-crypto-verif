@@ -1,0 +1,134 @@
+// Ed25519's scalar multiplications (goose-crypto's ed_mul_base and ed_mul,
+// bignum/ed25519.goose) down to their limb forms: the C computes
+// specs/Ed25519Mul.cry's loops over the point formulas, which
+// proofs/ed25519_point.saw (included) proves, with ed_digits,
+// ed_base_select, ed_cached_select, fe_select, fe_neg, ct_eq_u32 and
+// ct_is_zero_u32 proved here as overrides; ed_digits' digits are each in
+// [-8, 8]. proofs/ed25519_group.saw takes the limb forms to the group.
+//
+// ed_mul_base is proved for any contents of the table ED_BTAB (the
+// program's are Ed25519Table.cry's, written out from the source and
+// checked entry by entry by Ed25519TableCheck.cry).
+//
+// ASSUMED, as in p256_point.saw: ct_barrier_u32 returns its input (an
+// empty inline asm, an optimization barrier for the constant-time masks,
+// which SAW cannot execute).
+//
+// Build: GOOSE_FLAGS="--no-inline-fns -O0" scripts/bitcode.sh ed25519
+
+include "ed25519_point.saw";
+import "../specs/Ed25519Mul.cry";
+
+/* -- the helpers -------------------------------------------------------------------------- */
+
+let barrier_spec = do {
+    v <- llvm_fresh_var "v" (llvm_int 32);
+    llvm_execute_func [llvm_term v];
+    llvm_return (llvm_term v);
+};
+barrier <- llvm_unsafe_assume_spec me "bignum_ct_barrier_u32_g6" barrier_spec;
+let u32_fn1_spec f = do { x <- llvm_fresh_var "x" (llvm_int 32); llvm_execute_func [llvm_term x]; llvm_return (llvm_term {{ f x }}); };
+let u32_fn2_spec f = do { a <- llvm_fresh_var "a" (llvm_int 32); b <- llvm_fresh_var "b" (llvm_int 32); llvm_execute_func [llvm_term a, llvm_term b]; llvm_return (llvm_term {{ f a b }}); };
+iszero <- cstep "ct_is_zero_u32" (llvm_verify me "bignum_ct_is_zero_u32_g6" [barrier] true (u32_fn1_spec {{ ctIsZero }}) (w4_unint_z3 []));
+cteq <- cstep "ct_eq_u32" (llvm_verify me "bignum_ct_eq_u32_g6" [iszero] true (u32_fn2_spec {{ ctEq }}) (w4_unint_z3 ["ctIsZero"]));
+
+// fe_select(f, g, mask) and fe_neg(f).
+let select_spec = do {
+    (f, fp) <- fe_in "f";
+    (g, gp) <- fe_in "g";
+    m <- llvm_fresh_var "mask" i64;
+    out <- llvm_alloc_aligned 1 fe_t;
+    llvm_execute_func [out, fp, gp, llvm_term m];
+    llvm_points_to out (fe_val {{ feSelect f g m }});
+};
+fsel <- cstep "fe_select" (llvm_verify me "bignum_fe_select_g6" [] true select_spec (w4_unint_z3 []));
+fneg <- cstep "fe_neg" (llvm_verify me "bignum_fe_neg_g6" [efsub] true (fe1_spec {{ feNeg }}) (w4_unint_z3 ["feSub"]));
+
+/* -- ed_mul_base -------------------------------------------------------------------------- */
+
+// k: a 32-byte slice, k[31] < 128.
+let scalar_in = do {
+    k <- llvm_fresh_var "k" (llvm_array 32 (llvm_int 8));
+    kp <- llvm_alloc_readonly_aligned 1 (llvm_array 32 (llvm_int 8));
+    llvm_points_to kp (llvm_term k);
+    return (k, kp);
+};
+let digits_spec = do {
+    (k, kp) <- scalar_in;
+    llvm_precond {{ k @ 31 < 128 }};
+    out <- llvm_alloc_aligned 1 (llvm_alias "struct.a64_i64");
+    llvm_execute_func [kp, llvm_term {{ 32 : [64] }}, out];
+    llvm_points_to out (llvm_struct_value [llvm_term {{ edDigits k }}]);
+    llvm_postcond {{ all (\d -> d <=$ 8 /\ d >=$ -8) (edDigits k) }};
+};
+digits <- cstep "ed_digits" (llvm_verify me "bignum_ed_digits_g6" [] true digits_spec (w4_unint_bitwuzla []));
+
+// The table ED_BTAB, field 35 of the struct of globals, any contents: in
+// the pre-state, and restated in the post-state, so that it is known to
+// stay.
+let btab_ptr = llvm_field (llvm_global "gs_globals_main") "bignum_ED_BTAB_g6";
+let base_select_spec i = do {
+    llvm_alloc_global "gs_globals_main";
+    tab <- llvm_fresh_var "tab" (llvm_array 3840 i64);
+    llvm_points_to btab_ptr (llvm_struct_value [llvm_term tab]);
+    e <- llvm_fresh_var "e" i64;
+    llvm_precond {{ e <=$ 8 /\ e >=$ -8 }};
+    gsp <- llvm_fresh_var "gs_sp" i64;
+    out <- llvm_alloc_aligned 1 (llvm_alias "struct.bignum_EdNiels_g6");
+    llvm_execute_func [out, llvm_term {{ `i : [64] }}, llvm_term e, llvm_term gsp];
+    llvm_points_to btab_ptr (llvm_struct_value [llvm_term tab]);
+    let r = {{ edBaseSelect tab `i e }};
+    llvm_points_to out (llvm_struct_value [fe_val {{ r.0 }}, fe_val {{ r.1 }}, fe_val {{ r.2 }}]);
+};
+let rows = eval_list {{ [0 .. 31] : [32][8] }};
+bsels <- for rows (\ii -> do {
+    let i = eval_int ii;
+    cstep (str_concat "ed_base_select, row " (show i)) (llvm_verify me "bignum_ed_base_select_g6" [cteq, fsel, fneg] true (base_select_spec i) (w4_unint_z3 ["ctEq", "feSelect", "feNeg"]));
+});
+
+let mul_unint = ["edMaddP1P1", "edAddP1P1", "edToP3", "edToP2", "edP3ToP2", "edDblP1P1", "edCached", "edDigits", "edBaseSelect", "cachedSelect", "ctEq"];
+let mul_base_spec = do {
+    llvm_alloc_global "gs_globals_main";
+    tab <- llvm_fresh_var "tab" (llvm_array 3840 i64);
+    llvm_points_to btab_ptr (llvm_struct_value [llvm_term tab]);
+    (k, kp) <- scalar_in;
+    llvm_precond {{ k @ 31 < 128 }};
+    gsp <- llvm_fresh_var "gs_sp" i64;
+    out <- llvm_alloc_aligned 1 (ext_t pt);
+    llvm_execute_func [out, kp, llvm_term {{ 32 : [64] }}, llvm_term gsp];
+    llvm_points_to btab_ptr (llvm_struct_value [llvm_term tab]);
+    llvm_points_to out (ext_val {{ edMulBaseL tab k }});
+};
+mulbase <- cstep "ed_mul_base" (llvm_verify me "bignum_ed_mul_base_g6" (concat [digits, emaddp, etop3, ep3p2, edblp, etop2] bsels) true mul_base_spec (w4_unint_z3 mul_unint));
+
+/* -- ed_mul ------------------------------------------------------------------------------ */
+
+let cached_t = "struct.bignum_EdCached_g6";
+let cached_select_spec = do {
+    a <- llvm_fresh_var "d0" (llvm_array 5 i64);
+    b <- llvm_fresh_var "d1" (llvm_array 5 i64);
+    c <- llvm_fresh_var "d2" (llvm_array 5 i64);
+    d <- llvm_fresh_var "d3" (llvm_array 5 i64);
+    dp <- llvm_alloc_aligned 1 (ext_t cached_t);
+    llvm_points_to dp (llvm_struct_value [fe_val a, fe_val b, fe_val c, fe_val d]);
+    (s, sp) <- ext_in cached_t "s";
+    m <- llvm_fresh_var "mask" i64;
+    llvm_execute_func [dp, sp, llvm_term m];
+    llvm_points_to dp (ext_val {{ cachedSelect (a, b, c, d) s m }});
+};
+csel <- cstep "ed_cached_select" (llvm_verify me "bignum_ed_cached_select_g6" [fsel] true cached_select_spec (w4_unint_z3 ["feSelect"]));
+
+let mul_spec = do {
+    d2_pre;
+    (k, kp) <- scalar_in;
+    (p, pp) <- ext_in pt "p";
+    out <- llvm_alloc_aligned 1 (ext_t pt);
+    llvm_execute_func [out, kp, llvm_term {{ 32 : [64] }}, pp];
+    d2_post;
+    llvm_points_to out (ext_val {{ edMulL k p }});
+};
+mul <- cstep "ed_mul" (llvm_verify me "bignum_ed_mul_g6" [ecached, eaddp, etop3, ep3p2, edblp, etop2, csel, cteq] true mul_spec (w4_unint_z3 mul_unint));
+
+dbl4_id <- step "the identity doubled four times" (w4_unint_z3 []) {{ dbl4IdOK }};
+
+print "Proved: the C of ed_mul_base (for any table contents) and ed_mul computes Ed25519Mul.cry's limb forms over the proved point formulas, with ed_digits (each digit in [-8, 8]), ed_base_select, ed_cached_select, fe_select, fe_neg, ct_eq_u32; given mulInt and ct_barrier_u32";

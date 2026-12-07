@@ -106,13 +106,43 @@ let dbl_p1p1_spec = do {
 };
 let e_ops = ["feAdd", "feSq", "feSubLazy", "feSub", "feMul"];
 let fe_ovs = [efmul, efsq, efadd, efsub, efsubl];
-ecached <- cstep "ed_cached" (llvm_verify me "bignum_ed_cached_g6" fe_ovs true cached_spec (w4_unint_z3 e_ops));
-eaddp <- cstep "ed_add_p1p1" (llvm_verify me "bignum_ed_add_p1p1_g6" fe_ovs true (ed2_spec pt "struct.bignum_EdCached_g6" "struct.bignum_EdP1P1_g6" {{ edAddP1P1 }} false) (w4_unint_z3 e_ops));
+ecached <- cstep "ed_cached" (llvm_verify me "bignum_ed_cached_g6_2" fe_ovs true cached_spec (w4_unint_z3 e_ops));
+eaddp <- cstep "ed_add_p1p1" (llvm_verify me "bignum_ed_add_p1p1_g6_13" fe_ovs true (ed2_spec pt "struct.bignum_EdCached_g6" "struct.bignum_EdP1P1_g6" {{ edAddP1P1 }} false) (w4_unint_z3 e_ops));
 etop3 <- cstep "ed_to_p3" (llvm_verify me "bignum_ed_to_p3_g6" fe_ovs true (ed1_spec "struct.bignum_EdP1P1_g6" pt {{ edToP3 }}) (w4_unint_z3 e_ops));
 eadd <- cstep "ed_add" (llvm_verify me "bignum_ed_add_g6" [ecached, eaddp, etop3] true (ed2_spec pt pt pt {{ edAdd }} true) (w4_unint_z3 ["edCached", "edAddP1P1", "edToP3"]));
-ep3p2 <- cstep "ed_p3_to_p2" (llvm_verify me "bignum_ed_p3_to_p2_g6" [] true p3_to_p2_spec (w4_unint_z3 []));
+ep3p2 <- cstep "ed_p3_to_p2" (llvm_verify me "bignum_ed_p3_to_p2_g6_17" [] true p3_to_p2_spec (w4_unint_z3 []));
 edblp <- cstep "ed_dbl_p1p1" (llvm_verify me "bignum_ed_dbl_p1p1_g6" fe_ovs true dbl_p1p1_spec (w4_unint_z3 e_ops));
 edbl <- cstep "ed_dbl" (llvm_verify me "bignum_ed_dbl_g6" [ep3p2, edblp, etop3] true (ed1_spec pt pt {{ edDbl }}) (w4_unint_z3 ["edP3ToP2", "edDblP1P1", "edToP3"]));
+
+// The mixed addition and subtraction (an EdNiels second point), the
+// subtraction of a cached point, ed_madd over them, ed_to_p2.
+let niels_in name = do {
+    a <- llvm_fresh_var (str_concat name "0") (llvm_array 5 i64);
+    b <- llvm_fresh_var (str_concat name "1") (llvm_array 5 i64);
+    c <- llvm_fresh_var (str_concat name "2") (llvm_array 5 i64);
+    p <- llvm_alloc_readonly_aligned 1 (ext_t "struct.bignum_EdNiels_g6");
+    llvm_points_to p (llvm_struct_value [fe_val a, fe_val b, fe_val c]);
+    return ({{ (a, b, c) }}, p);
+};
+let mix_spec out_t f = do {
+    (x, xp) <- ext_in pt "p";
+    (y, yp) <- niels_in "q";
+    out <- llvm_alloc_aligned 1 (ext_t out_t);
+    llvm_execute_func [out, xp, yp];
+    llvm_points_to out (ext_val {{ f x y }});
+};
+let to_p2_spec = do {
+    (x, xp) <- ext_in "struct.bignum_EdP1P1_g6" "p";
+    out <- llvm_alloc_aligned 1 (ext_t "struct.bignum_EdP2_g6");
+    llvm_execute_func [out, xp];
+    let r = {{ edToP2 x }};
+    llvm_points_to out (llvm_struct_value [fe_val {{ r.0 }}, fe_val {{ r.1 }}, fe_val {{ r.2 }}]);
+};
+emaddp <- cstep "ed_madd_p1p1" (llvm_verify me "bignum_ed_madd_p1p1_g6_24" fe_ovs true (mix_spec "struct.bignum_EdP1P1_g6" {{ edMaddP1P1 }}) (w4_unint_z3 e_ops));
+emsubp <- cstep "ed_msub_p1p1" (llvm_verify me "bignum_ed_msub_p1p1_g6" fe_ovs true (mix_spec "struct.bignum_EdP1P1_g6" {{ edMsubP1P1 }}) (w4_unint_z3 e_ops));
+esubp <- cstep "ed_sub_p1p1" (llvm_verify me "bignum_ed_sub_p1p1_g6" fe_ovs true (ed2_spec pt "struct.bignum_EdCached_g6" "struct.bignum_EdP1P1_g6" {{ edSubP1P1 }} false) (w4_unint_z3 e_ops));
+emadd <- cstep "ed_madd" (llvm_verify me "bignum_ed_madd_g6" [emaddp, etop3] true (mix_spec pt {{ edMadd }}) (w4_unint_z3 ["edMaddP1P1", "edToP3"]));
+etop2 <- cstep "ed_to_p2" (llvm_verify me "bignum_ed_to_p2_g6" fe_ovs true to_p2_spec (w4_unint_z3 e_ops));
 
 /* -- part 2: in Z p -------------------------------------------------------------------------- */
 
@@ -253,4 +283,127 @@ dbl_ok <- step "ed_dbl is RFC 8032's doubling, every coordinate negated" (do {
     w4_unint_z3 (concat fe_ops ["fz", "reduced", "b53", "b54", "edDblTraceZ", "pointDouble"]);
   }) {{ \p -> edDblOK p }};
 
-print "Proved: goose-crypto's ed_add is RFC 8032's point_add, and ed_dbl its doubling (every coordinate negated, the same point), for reduced coordinates, with reduced results (given mulInt)";
+/* -- the mixed and cached additions and subtractions ---------------------------------------- */
+
+let tm neg p q i = {{ edMixTrace neg p q @ (`i : [8]) }};
+let mix_at neg i deps body = step (str_concat (str_concat "ed_madd/msub's value " (show i)) (if eval_bool neg then ", subtraction" else "")) (do {
+    p <- goal_intro "p"; q <- goal_intro "q";
+    for deps (\d -> goal_insert_and_specialize d [p, q]);
+    body p q;
+    at_tac ["edMixAt", "edMixTrace", "edMixTraceZ", "mixBnd", "redNiels", "fzNiels"];
+  }) {{ \p q -> edMixAt neg (`i : [8]) p q }};
+let mix_values neg = do {
+    let n = eval_bool neg;
+    let tq0 p q = if n then {{ q.1 }} else {{ q.0 }};
+    let tq1 p q = if n then {{ q.0 }} else {{ q.1 }};
+    mv0 <- mix_at neg 0 [] (\p q -> a53 {{ p.1 }} {{ p.0 }});
+    mv1 <- mix_at neg 1 [mv0] (\p q -> mul (tm neg p q 0) (tq0 p q));
+    mv2 <- mix_at neg 2 [] (\p q -> s53 {{ p.1 }} {{ p.0 }});
+    mv3 <- mix_at neg 3 [mv2] (\p q -> mul (tm neg p q 2) (tq1 p q));
+    mv4 <- mix_at neg 4 [] (\p q -> mul {{ p.3 }} {{ q.2 }});
+    mv5 <- mix_at neg 5 [] (\p q -> a53 {{ p.2 }} {{ p.2 }});
+    mv6 <- mix_at neg 6 [mv1, mv3] (\p q -> s53 (tm neg p q 1) (tm neg p q 3));
+    mv7 <- mix_at neg 7 [mv1, mv3] (\p q -> a53 (tm neg p q 1) (tm neg p q 3));
+    let gz p q = if n then s54 (tm neg p q 5) (tm neg p q 4) else a54 (tm neg p q 5) (tm neg p q 4);
+    let ft p q = if n then a54 (tm neg p q 5) (tm neg p q 4) else s54 (tm neg p q 5) (tm neg p q 4);
+    mv8 <- mix_at neg 8 [mv5, mv4] gz;
+    mv9 <- mix_at neg 9 [mv5, mv4] ft;
+    mv10 <- mix_at neg 10 [mv6, mv9] (\p q -> mul (tm neg p q 6) (tm neg p q 9));
+    mv11 <- mix_at neg 11 [mv7, mv8] (\p q -> mul (tm neg p q 7) (tm neg p q 8));
+    mv12 <- mix_at neg 12 [mv8, mv9] (\p q -> mul (tm neg p q 8) (tm neg p q 9));
+    mv13 <- mix_at neg 13 [mv6, mv7] (\p q -> mul (tm neg p q 6) (tm neg p q 7));
+    return [mv10, mv11, mv12, mv13];
+};
+let tc neg p q i = {{ edCaddTrace neg p q @ (`i : [8]) }};
+let cadd_at neg i deps body = step (str_concat (str_concat "ed_add/sub_p1p1's value " (show i)) (if eval_bool neg then ", subtraction" else "")) (do {
+    p <- goal_intro "p"; q <- goal_intro "q";
+    for deps (\d -> goal_insert_and_specialize d [p, q]);
+    body p q;
+    at_tac ["edCaddAt", "edCaddTrace", "edCaddTraceZ", "caddBnd", "cachedBnd"];
+  }) {{ \p q -> edCaddAt neg (`i : [8]) p q }};
+let cadd_values neg = do {
+    let n = eval_bool neg;
+    let tq0 p q = if n then {{ q.1 }} else {{ q.0 }};
+    let tq1 p q = if n then {{ q.0 }} else {{ q.1 }};
+    c0 <- cadd_at neg 0 [] (\p q -> a53 {{ p.1 }} {{ p.0 }});
+    c1 <- cadd_at neg 1 [c0] (\p q -> mul (tc neg p q 0) (tq0 p q));
+    c2 <- cadd_at neg 2 [] (\p q -> s53 {{ p.1 }} {{ p.0 }});
+    c3 <- cadd_at neg 3 [c2] (\p q -> mul (tc neg p q 2) (tq1 p q));
+    c4 <- cadd_at neg 4 [] (\p q -> mul {{ p.3 }} {{ q.3 }});
+    c5 <- cadd_at neg 5 [] (\p q -> mul {{ p.2 }} {{ q.2 }});
+    c6 <- cadd_at neg 6 [c5] (\p q -> a53 (tc neg p q 5) (tc neg p q 5));
+    c7 <- cadd_at neg 7 [c1, c3] (\p q -> s53 (tc neg p q 1) (tc neg p q 3));
+    c8 <- cadd_at neg 8 [c1, c3] (\p q -> a53 (tc neg p q 1) (tc neg p q 3));
+    let gz p q = if n then s54 (tc neg p q 6) (tc neg p q 4) else a54 (tc neg p q 6) (tc neg p q 4);
+    let ft p q = if n then a54 (tc neg p q 6) (tc neg p q 4) else s54 (tc neg p q 6) (tc neg p q 4);
+    c9 <- cadd_at neg 9 [c6, c4] gz;
+    c10 <- cadd_at neg 10 [c6, c4] ft;
+    c11 <- cadd_at neg 11 [c7, c10] (\p q -> mul (tc neg p q 7) (tc neg p q 10));
+    c12 <- cadd_at neg 12 [c8, c9] (\p q -> mul (tc neg p q 8) (tc neg p q 9));
+    c13 <- cadd_at neg 13 [c9, c10] (\p q -> mul (tc neg p q 9) (tc neg p q 10));
+    c14 <- cadd_at neg 14 [c7, c8] (\p q -> mul (tc neg p q 7) (tc neg p q 8));
+    return [c11, c12, c13, c14];
+};
+
+let mix_ok neg = do {
+    ms <- mix_values neg;
+    named <- step "  the named values are RFC 8032's point_add" (do {
+        unfolding (concat ["mixNamed", "edMixTraceZ", "pointMadd", "nielsNeg"] zp_ops);
+        w4_unint_z3 [];
+      }) {{ \p q -> mixNamed neg p q }};
+    step (if eval_bool neg then "ed_msub is RFC 8032's point_add of the negated point" else "ed_madd is RFC 8032's point_add") (do {
+        p <- goal_intro "p"; q <- goal_intro "q";
+        for ms (\t -> goal_insert_and_specialize t [p, q]);
+        goal_insert_and_specialize named [{{ fzExt p }}, {{ fzNiels q }}];
+        unfolding ["edMixOK", "edMixAt", "mixNamed", "edMadd", "edMsub", "edToP3", "edMaddP1P1", "edMsubP1P1", "edMixTrace", "mixBnd", "redExt", "fzExt", "redNiels", "fzNiels"];
+        beta_reduce_goal;
+        w4_unint_z3 (concat fe_ops ["fz", "reduced", "b53", "b54", "edMixTraceZ", "pointMadd", "nielsNeg"]);
+      }) {{ \p q -> edMixOK neg p q }};
+};
+madd_ok <- mix_ok {{ False }};
+msub_ok <- mix_ok {{ True }};
+
+let cadd_ok neg = do {
+    cs <- cadd_values neg;
+    named <- step "  the named values are RFC 8032's point_add" (do {
+        unfolding (concat ["caddNamed", "edCaddTraceZ", "pointCadd", "cachedNeg"] zp_ops);
+        w4_unint_z3 [];
+      }) {{ \p q -> caddNamed neg p q }};
+    step (if eval_bool neg then "ed_sub_p1p1 is RFC 8032's point_add of the negated cached point" else "ed_add_p1p1 is RFC 8032's point_add of a cached point") (do {
+        p <- goal_intro "p"; q <- goal_intro "q";
+        for cs (\t -> goal_insert_and_specialize t [p, q]);
+        goal_insert_and_specialize named [{{ fzExt p }}, {{ fzExt q }}];
+        unfolding ["edCaddOK", "edCaddAt", "caddNamed", "edToP3", "edAddP1P1", "edSubP1P1", "edCaddTrace", "caddBnd", "redExt", "fzExt", "cachedBnd"];
+        beta_reduce_goal;
+        w4_unint_z3 (concat fe_ops ["fz", "reduced", "b53", "b54", "edCaddTraceZ", "pointCadd", "cachedNeg"]);
+      }) {{ \p q -> edCaddOK neg p q }};
+};
+caddp_ok <- cadd_ok {{ False }};
+csubp_ok <- cadd_ok {{ True }};
+
+cached_ok <- step "ed_cached is (Y + X, Y - X, Z, 2 d T)" (do {
+    p <- goal_intro "p";
+    goal_insert d2_ok;
+    a53 {{ p.1 }} {{ p.0 }};
+    s53 {{ p.1 }} {{ p.0 }};
+    mul {{ p.3 }} {{ edD2 }};
+    unfolding ["edCachedOK", "edCached", "cachedBnd", "cachedZ", "redExt", "fzExt", "d2OK", "add53", "subl53", "mulZm", "reducedB54"];
+    beta_reduce_goal;
+    w4_unint_z3 (concat fe_ops (concat zp_ops ["fz", "reduced", "b53", "b54", "edD2", "dRfc"]));
+  }) {{ \p -> edCachedOK p }};
+dbl_named3 <- step "ed_dbl's named values are dbl3, T unread" (do {
+    unfolding (concat ["dblNamed3", "edDblTraceZ", "dbl3", "pointDouble"] zp_ops);
+    w4_unint_z3 [];
+  }) {{ \p -> dblNamed3 p }};
+let dbl_from_p2 name stmt out = step name (do {
+    p <- goal_intro "p";
+    let pe = {{ (p.0, p.1, p.2, p.0) }};
+    for [g10, g11, g12, g13] (\t -> goal_insert_and_specialize t [pe]);
+    goal_insert_and_specialize dbl_named3 [{{ fzExt (p.0, p.1, p.2, p.0) }}];
+    unfolding (concat [stmt, "edDblAt", "dblNamed3", "edToP2", "edToP3", "edDblP1P1", "edDblTrace", "dblBnd", "redExt", "fzExt"] out);
+    beta_reduce_goal;
+    w4_unint_z3 (concat fe_ops ["fz", "reduced", "b53", "b54", "edDblTraceZ", "dbl3"]);
+  }) {{ \p -> edDbl3OK p /\ edDbl2OK p }};
+dbl_p2_ok <- dbl_from_p2 "ed_to_p3 and ed_to_p2 of ed_dbl_p1p1 are the doubling, negated" "edDbl3OK" ["edDbl2OK", "dbl2"];
+
+print "Proved: goose-crypto's ed_add is RFC 8032's point_add, and ed_dbl its doubling (every coordinate negated, the same point); ed_madd and ed_msub, ed_add_p1p1 and ed_sub_p1p1 completed by ed_to_p3, point_add of a precomputed point or of its negation; ed_cached; ed_to_p3 and ed_to_p2 of ed_dbl_p1p1 the doubling negated; for reduced coordinates, with reduced results (given mulInt)";
