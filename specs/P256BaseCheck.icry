@@ -1,0 +1,3 @@
+:l P256BaseCheck.cry
+:set prover-stats=off
+tableFacts

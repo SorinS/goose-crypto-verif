@@ -54,6 +54,10 @@ optimizer and goose's C generation.
 | P-256 scalar multiplications down to their limb forms: `fx_mul_jac`, `fx_mul_base_p256` (any table contents), `fx_jadd_vartime`, `fx_jmadd_vartime`, `fx_neg`, `comb_digit`, `ec_booth`, `ec_booth6`, `ct_cond_sub`; Booth's recodings exact | `p256_mul` | their Cryptol forms (`P256Mul.cry`), over the proved point formulas; not yet s P in the group | **assumes** `ct_barrier_u32` returns its input; **admits** `mulInt` (through `p256_field`) | 2026-12-06, Linux x86-64, 5 min 21 s |
 | P-256 scalar loops, at the scalars' level: the multiples the accumulators are meant to stand for, window by window (not that they do), and no p = ±q for them in `fx_mul_jac` and `fx_mul_base_p256` but both 0 | `p256_scalar` | integers (270-bit words) | the window's range | 2026-12-06, macOS arm64, 10 s |
 | P256_G_TABLE: each of the 1376 entries is (j + 1) 2^(6 i) G | `P256TableCheck.cry` (`cryptol -b`, a check by evaluation, not a SAW proof) | cryptol-specs' P-256 (`scmul`) | the table as written out from the source by `scripts/p256_table.py` | 2026-12-06, macOS arm64, 47 s |
+| P-256's numbers: p and n prime (Pratt certificates), n G = inf, Hasse's window | `p256_prime` | evaluation | | 2026-12-07, macOS arm64, 8 s |
+| P-256 scalar multiplications in the group: `fx_mul_jac` = [s]P, `fx_mul_base_p256` = [s]G for a table whose rows hold [(j + 1) 64^w]G (P256_G_TABLE's do: `P256BaseCheck.cry`, by evaluation), every 256-bit s | `p256_smul` (over `p256_mul`'s limb forms) | `P256Ec.cry`'s group: SEC 1 v2 §2.2.1's law, [k]P by double-and-add (tested against cryptol-specs' P-256) | P on the curve, not at infinity; **admits** `fermat` (x x^(p−2) = 1 for x ≠ 0), `multiples` ([a]P + [b]P = [a + b]P), `orderN` ([k]P = inf iff n \| k for P ≠ inf); cites `p256_point` | 2026-12-07, macOS arm64, 14 min 46 s |
+| P-256 ECDH (C): `ecdh_shared_into` with its decoding and checks of the peer key, the key check, `ec_mul`, `ec_affine` | `p256_ecdh` (includes `p256_mul`) | its Cryptol form `ecdhC` (`P256Ecdh.cry`) | P-256's curve structure as stated, 32-byte key and out, 65-byte peer key; **assumes** `ct_barrier_u32`; **admits** `mulInt` | 2026-12-07, Linux x86-64, 6 min 5 s |
+| P-256 ECDH (Cryptol level): `ecdhC` | `p256_ecdh_fips` | SEC 1 v2 §3.3.1's ECDH primitive, SP 800-56A rev. 3 §5.7.1.2's ECC CDH with §5.6.2.3.4's partial peer-key validation and the key range check (`ecdhSpec`); tested on RFC 5903 | **admits** `fermat`; cites `p256_smul` (and its admits) and the field's proofs | 2026-12-07, macOS arm64, 1 min 6 s |
 
 "Linux x86-64": SAW 1.6 with its solvers, in an Ubuntu 24.04 container on
 the Linux test machine, four proofs at a time (so times there are under
@@ -69,10 +73,12 @@ A **citation** states a theorem proved in another file, named in the
 admit (`cite "proofs/sha3.saw: …"`), so that a proof can use it without
 proving it again: those rest on the cited proof, which is in this table. A
 real **admit** is a fact no proof here establishes; there are five, in
-bold in the Assumes column: `mulInt`, `recip 128 == 3303`, and Ed25519's
+bold in the Assumes column: `mulInt`, `recip 128 == 3303`, Ed25519's
 `fieldInv`, `complete` and `groupHom` (each stated in
 `specs/Ed25519Group.cry`, the concrete facts they rest on checked by
-`Ed25519GroupCheck.cry`).
+`Ed25519GroupCheck.cry`), and P-256's group facts `fermat`, `multiples`
+and `orderN` (`P256Ec.cry` says why each holds; `p256_prime` checks the
+numbers they rest on).
 
 ## Partly verified
 
@@ -102,7 +108,7 @@ the Linux box as they are written):
 | Primitive | goose-crypto | Notes |
 |---|---|---|
 | Ed25519 | `ed25519` | the point formulas and the scalar multiplications `ed_mul_base`, `ed_mul` as [k] B and [k] p are proved (above); next encoding (`ed_encode`: `fe_invert` is proved) and decoding (`ed_decode`, with `fe_pow22523`, the inversion chain's technique), the scalar arithmetic mod L (`sc_mont_mul`, `sc_add`, `ed_reduce`, `ed_muladd`), `ed_double_mul_*_vartime` and `ed_check_halves_vartime` (NAF, lattice-reduced halves), then signing and verifying over SHA-512 (`sha512_hash`, `hash512IsSpec` up to 447 bytes, `ed_hram`'s four updates proved at the C level); [L] B = O and L prime are checked, for verification's use |
-| P-256 (ECDH, ECDSA) | `ec`, `p256_table` | the field, the point formulas, the inversion as x^(p−2), the constant-time scalar multiplications down to their limb forms, the table and the scalars' p = q facts are proved (above); next the loops as s P in the group (to admit by name: p prime, the group law's associativity, the group's order n), `fx_mul2_jac_vartime`'s loop and NAF (`ec_wnaf_vartime`), then ECDH and ECDSA verification (arithmetic mod n is `mont`'s) |
+| P-256 (ECDSA) | `ec`, `p256_table` | the field, the point formulas, the inversion, both constant-time scalar multiplications as [s]P and [s]G in the group (three admits, named) and ECDH whole are proved (above); next `fx_mul2_jac_vartime`'s loop and NAF (`ec_wnaf_vartime`), ECDSA signing (its k G is `fx_mul_base_p256`, proved) and verification, arithmetic mod n being `mont`'s (its theorems from verif-rsa) |
 | P-384 | `ec`, `mont` | the generic Montgomery multiplication (`mont_mul64`) first |
 | RSA | `rsa`, `mont` | Montgomery multiplication and exponentiation |
 | Finite-field DH | `ffdh` | over the same modular arithmetic as RSA |

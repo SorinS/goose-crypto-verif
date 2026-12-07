@@ -1,0 +1,41 @@
+/*
+ * P256Ecdh.cry's ecdhSpec and the C's form ecdhC evaluated on RFC 5903
+ * §8.1's P-256 exchange (the shared x-coordinate also computed by PARI/GP's
+ * ellmul) and on keys both must refuse. Tests, not proofs. Run:
+ *
+ *   cd specs && CRYPTOLPATH=.:cryptol-specs cryptol -b P256EcdhCheck.icry
+ */
+module P256EcdhCheck where
+
+import P256Ecdh
+
+// RFC 5903 §8.1: i, g^r and g^ir's x.
+skI : [32][8]
+skI = split 0xC88F01F510D9AC3F70A292DAA2316DE544E9AAB8AFE84049C62A9C57862D1433
+
+peerR : [65][8]
+peerR = [4] # split 0xD12DFB5289C8D4F81208B70270398C342296970A0BCCB74C736FC7554494BF63
+            # split 0x56FBF3CA366CC23E8157854C13C58D6AAC23F046ADA30F8353E74F33039872AB
+
+zIR : [32][8]
+zIR = split 0xD6840F6B42F6EDAFD13116E0E12565202FEF8E9ECE7DCE03812464D04B9442DE
+
+out0 : [32][8]
+out0 = repeat 0xaa
+
+specVector : Bit
+specVector = ecdhSpec skI peerR == (True, zIR)
+
+cVector : Bit
+cVector = ecdhC skI peerR out0 == (True, zIR)
+
+// Refused: another prefix, x = p, a point off the curve, d = 0, d = n.
+bad : [5]([32][8], [65][8])
+bad = [ (skI, [2] # drop`{1} peerR),
+        (skI, [4] # split 0xffffffff00000001000000000000000000000000ffffffffffffffffffffffff # drop`{33} peerR),
+        (skI, update peerR 64 (peerR @ 64 ^ 1)),
+        (zero, peerR),
+        (split 0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551, peerR) ]
+
+refused : Bit
+refused = and [ ecdhSpec sk pk == (False, zero) /\ ecdhC sk pk out0 == (False, out0) | (sk, pk) <- bad ]

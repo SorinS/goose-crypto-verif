@@ -94,7 +94,7 @@ let jinf_spec = do {
     llvm_execute_func [out, k];
     llvm_points_to out (pt_val {{ jinfL one }});
 };
-jinf <- cstep "fx_jinf" (llvm_verify m "bignum_fx_jinf_g6" [] true jinf_spec (w4_unint_z3 []));
+jinf <- cstep "fx_jinf" (llvm_verify m "bignum_fx_jinf_g6_252" [] true jinf_spec (w4_unint_z3 []));
 
 // ec_booth(s, w), ec_booth6(s, w) for eight limbs and the windows the
 // loops pass: the sign returned, the digit through the second result.
@@ -107,7 +107,7 @@ let booth_spec f wmax = do {
     llvm_points_to r1 (llvm_term {{ (f s w).1 }});
     llvm_return (llvm_term {{ (f s w).0 }});
 };
-booth <- cstep "ec_booth" (llvm_verify m "bignum_ec_booth_g6" [] true (booth_spec {{ boothL }} {{ 51 : [64] }}) (w4_unint_z3 []));
+booth <- cstep "ec_booth" (llvm_verify m "bignum_ec_booth_g6_279" [] true (booth_spec {{ boothL }} {{ 51 : [64] }}) (w4_unint_z3 []));
 booth6 <- cstep "ec_booth6" (llvm_verify m "bignum_ec_booth6_g6" [] true (booth_spec {{ booth6L }} {{ 42 : [64] }}) (w4_unint_z3 []));
 
 // ct_cond_sub(r, 0, m) on eight limbs: r - m when r >= m.
@@ -132,7 +132,7 @@ let mul_jac_spec = do {
     llvm_points_to out (pt_val {{ mulJacL one s p }});
 };
 let mul_unint = ["jdblL", "jaddL", "jaddCompleteL", "jmaddL", "toJacL", "fromJacL", "selL", "fSub", "boothL", "booth6L", "condSubN", "ctEq", "ctIsZero", "maskL"];
-muljac <- cstep "fx_mul_jac" (llvm_verify m "bignum_fx_mul_jac_g6" [tojac, jinf, jdbl, jadd, jcomp, booth, cteq, mask, fselect, fsel, fxs, fromjac] true mul_jac_spec (w4_unint_z3 mul_unint));
+muljac <- cstep "fx_mul_jac" (llvm_verify m "bignum_fx_mul_jac_g6_251" [tojac, jinf, jdbl, jadd, jcomp, booth, cteq, mask, fselect, fsel, fxs, fromjac] true mul_jac_spec (w4_unint_z3 mul_unint));
 
 /* -- fx_mul_base_p256 --------------------------------------------------------------- */
 

@@ -1,0 +1,150 @@
+/*
+ * fx_mul_jac in the group: what proofs/p256_smul.saw proves about
+ * P256Mul.cry's limb form mulJacL, a window at a time, over P256Ec.cry's
+ * group and its lemmas on limbs.
+ *
+ * The table holds [j]P for j = 0 .. 16 (tabOK). Before window w (51 down
+ * to 0) the accumulator stands for [A]P with A = jacAccI s (w + 1),
+ * P256Mul.cry's jacAcc in integers: s >> 5(w + 1) plus the bit below.
+ * The window's five doublings make [32 A]P, the entry it selects (Booth's
+ * digit d, signed) is [d]P, and the addition [32 A + d]P = [A']P, A' =
+ * jacAccI s w, the next window's multiple. fx_jadd's addition never meets
+ * p = q: [32 A]P = [d]P only for 32 A = d mod n, which (jacNoPQI) leaves
+ * 32 A = 0, the accumulator at infinity; the last window's
+ * fx_jadd_complete adds any two points. At the end A = s, and
+ * fx_from_jac's projective coordinates stand for [s]P.
+ */
+module P256Smul where
+
+import P256Limbs
+import P256Proof (P, mv, canon)
+import P256Point
+import P256Mul
+import P256Ec
+import P256Group (jac)
+
+/* -- the scalars, in integers ------------------------------------------------------- */
+
+// A Booth digit (sign, |d|) as an integer.
+digI : ([32], [32]) -> Integer
+digI b = if b.0 == 1 then negate (toInteger b.1) else toInteger b.1
+
+// jacAcc (P256Mul.cry) in integers.
+jacAccI : [8][32] -> [64] -> Integer
+jacAccI s w = toInteger (scalarBits s >> (5 * w)) + toInteger (bitOr0 s (5 * w - 1))
+
+jacStepI : [8][32] -> [64] -> Bit
+jacStepI s w = jacAccI s w == 32 * jacAccI s (w + 1) + digI (boothL s w)
+
+jacEndsI : [8][32] -> Bit
+jacEndsI s = jacAccI s 52 == 0 /\ jacAccI s 0 == toInteger (scalarBits s)
+
+// jacNoPQ in integers: 32 A = d mod n only for 32 A = 0.
+jacNoPQI : [8][32] -> [64] -> Bit
+jacNoPQI s w = (32 * jacAccI s (w + 1) - digI (boothL s w)) % `N == 0 ==> 32 * jacAccI s (w + 1) == 0
+
+/* -- the table and a window's entry ------------------------------------------------- */
+
+// Entry j stands for [j]P.
+tabOK : [17]Pt -> Aff -> Bit
+tabOK tab p = and [ repL (tab @ j) (mulA (toInteger j) p) | j <- [0 .. 16 : [5]] ]
+
+tabLemma : Fe -> Pt -> Aff -> Bit
+tabLemma one pj p = (canon one /\ repL pj p /\ onCurveA p /\ ~ p.0) ==> tabOK (mulJacTab one pj) p
+
+// The scan selects entry |d|, y negated for d < 0.
+selOK : Fe -> [17]Pt -> [32] -> [32] -> Bit
+selOK one tab sign digit = (sign <= 1 /\ digit <= 16) ==>
+    mulJacSel one tab sign digit == (t.0, if sign == 1 then fSub zero t.1 else t.1, t.2)
+  where t = tab @ digit
+
+// ct_eq_u32 is 1 exactly for equal words (ct_barrier_u32 the identity).
+ctEqOK : [32] -> [32] -> Bit
+ctEqOK a b = ctEq a b == (if a == b then 1 else 0)
+
+selRep : Fe -> [17]Pt -> ([32], [32]) -> Aff -> Bit
+selRep one tab b p = (tabOK tab p /\ b.0 <= 1 /\ b.1 <= 16) ==> repL (mulJacSel one tab b.0 b.1) (mulA (digI b) p)
+
+/* -- the windows -------------------------------------------------------------------- */
+
+// Five doublings: [k]P to [32 k]P.
+dbl5 : Pt -> Integer -> Aff -> Bit
+dbl5 acc k p = (onCurveA p /\ repL acc (mulA k p)) ==> repL (jdblL (jdblL (jdblL (jdblL (jdblL acc))))) (mulA (32 * k) p)
+
+// The precondition the windows share.
+winPre : Fe -> [17]Pt -> [8][32] -> Pt -> [64] -> Integer -> Aff -> Bit
+winPre one tab s acc w k p = tabOK tab p /\ onCurveA p /\ ~ p.0 /\ repL acc (mulA k p) /\ boothRange s w
+
+// Windows 50 .. 1: [k]P to [32 k + d]P, given that 32 k = d mod n only
+// for 32 k = 0.
+winMid : Fe -> [17]Pt -> [8][32] -> Pt -> [64] -> Integer -> Aff -> Bit
+winMid one tab s acc w k p =
+    (1 <= w /\ w <= 50 /\ winPre one tab s acc w k p /\ ((32 * k - digI (boothL s w)) % `N == 0 ==> 32 * k == 0))
+    ==> repL (mulJacWin one tab s acc w) (mulA (32 * k + digI (boothL s w)) p)
+
+// Window 51: no doublings, the accumulator at infinity ([0]P).
+winTop : Fe -> [17]Pt -> [8][32] -> Pt -> Aff -> Bit
+winTop one tab s acc p = winPre one tab s acc 51 0 p ==> repL (mulJacWin one tab s acc 51) (mulA (32 * 0 + digI (boothL s 51)) p)
+
+// Window 0: fx_jadd_complete, any two points.
+winBot : Fe -> [17]Pt -> [8][32] -> Pt -> Integer -> Aff -> Bit
+winBot one tab s acc k p = winPre one tab s acc 0 k p ==> repL (mulJacWin one tab s acc 0) (mulA (32 * k + digI (boothL s 0)) p)
+
+/* -- fx_jadd_complete --------------------------------------------------------------- */
+
+// fx_jadd's H and r1 in Z p, before fx_jadd_hr.
+preZp : Pt -> Pt -> Bit
+preZp p q = (ptCanon p /\ ptCanon q) ==>
+    (mv pre.4 == preZ.4 /\ canon pre.4 /\ mv pre.5 == preZ.5 /\ canon pre.5)
+  where
+    pre = jaddPre p q
+    preZ = jaddPreZ (ptZ p) (ptZ q)
+
+// On Jacobian coordinates H = (x2 - x1)(z1 z2)^2, r1 = (y2 - y1)(z1 z2)^3.
+preExact : Z P -> Z P -> Z P -> Z P -> Z P -> Z P -> Bit
+preExact x1 y1 z1 x2 y2 z2 = pre.4 == (x2 - x1) * (w * w) /\ pre.5 == (y2 - y1) * (w * w * w)
+  where
+    pre = jaddPreZ (jac (x1, y1) z1) (jac (x2, y2) z2)
+    w = z1 * z2
+
+// fx_jadd_complete adds every two points.
+lcomp : Pt -> Pt -> Aff -> Aff -> Bit
+lcomp p q a b = (repL p a /\ repL q b) ==> repL (jaddCompleteL p q) (addA a b)
+
+/* -- the whole ---------------------------------------------------------------------- */
+
+// The accumulators, as P256Mul.cry's list defines them.
+accsDef : Fe -> [8][32] -> Pt -> Bit
+accsDef one s pp = accs @ 0 == jinfL one /\ and [ accs @ (k + 1) == mulJacWin one tab s (accs @ k) (51 - zext k) | k <- [0 .. 51 : [6]] ]
+  where
+    accs = mulJacAccs one s pp
+    tab = mulJacTab one (toJacL pp)
+
+// Before window w the accumulator stands for [jacAccI s (w + 1)]P.
+accAt : Fe -> [8][32] -> Pt -> Aff -> [6] -> Bit
+accAt one s pp p k = repL (mulJacAccs one s pp @ k) (mulA (jacAccI s (52 - zext k)) p)
+
+// fx_mul_jac(k, s, pp) for a point P other than inf of the curve, in
+// projective coordinates (EcPoint's) pp, k's one canonical: [s]P, in
+// projective coordinates.
+mulJacOK : Fe -> [8][32] -> Pt -> Aff -> Bit
+mulJacOK one s pp p = (canon one /\ repLP pp p /\ onCurveA p /\ ~ p.0) ==> repLP (mulJacL one s pp) (mulA (toInteger (scalarBits s)) p)
+
+// The table's entry 0, fx_jinf's point.
+infRep : Fe -> Aff -> Bit
+infRep one p = canon one ==> repL (jinfL one) (mulA 0 p)
+
+// One window of the chain: from the accumulator before window 51 - k to
+// the one after it.
+accStep : Fe -> [8][32] -> Pt -> Aff -> [6] -> Bit
+accStep one s pp p k = (canon one /\ repLP pp p /\ onCurveA p /\ ~ p.0 /\ accAt one s pp p k) ==> accAt one s pp p (k + 1)
+
+acc0 : Fe -> [8][32] -> Pt -> Aff -> Bit
+acc0 one s pp p = canon one ==> accAt one s pp p 0
+
+// jacNoPQI's argument in integers, and the ranges it needs.
+noPQInt : Integer -> Integer -> Bit
+noPQInt a d = (0 <= a /\ a <= 2 ^^ 246 /\ -16 <= d /\ d <= 16 /\ (32 * a - d) % `N == 0) ==> 32 * a == 0
+
+jacRange : [8][32] -> [64] -> Bit
+jacRange s w = 0 <= jacAccI s (w + 1) /\ jacAccI s (w + 1) <= 2 ^^ 246 /\ -16 <= digI (boothL s w) /\ digI (boothL s w) <= 16

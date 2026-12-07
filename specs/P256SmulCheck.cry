@@ -1,0 +1,51 @@
+/*
+ * P256Ec.cry's group against cryptol-specs' P-256, and fx_mul_jac's limb
+ * form (P256Mul.cry's mulJacL, evaluated) against both, on a few
+ * scalars. Tests, not proofs (proofs/p256_smul.saw proves mulJacL is
+ * P256Ec.cry's [s]P). Run:
+ *
+ *   cd specs && CRYPTOLPATH=.:cryptol-specs cryptol -b P256SmulCheck.icry
+ */
+module P256SmulCheck where
+
+import P256Limbs
+import P256Proof (P, mv)
+import P256Mul
+import P256Point (Pt)
+import P256Ec
+import Common::EC::PrimeField::Instantiations::P256 as EC
+
+// cryptol-specs' points as P256Ec.cry's.
+aff : EC::Point -> Aff
+aff p = case p of
+    EC::Affine x y -> (False, x, y)
+    EC::Infinity -> inf
+
+// [k]G both ways, for k < p: cryptol-specs' scmul takes its scalar into
+// Z p (ec_mult : Z P -> ...), so for k >= p it computes [k mod p]G,
+// which is not [k]G (the group's order is n, not p): [p + 1]G != G, but
+// its scmul (p + 1) G is G (scmulModP). No scalar of ECDH or ECDSA
+// reaches p (they are below n).
+mulAgrees : Integer -> Bit
+mulAgrees k = mulA k gA == aff (EC::scmul k EC::G)
+
+scmulModP : Bit
+scmulModP = aff (EC::scmul (`P + 1) EC::G) == gA /\ mulA (`P + 1) gA != gA
+
+// An element in Montgomery form as limbs, and G in EcPoint's coordinates.
+limbs : Integer -> Fe
+limbs v = reverse (split (fromInteger ((v * 2 ^^ 256) % `P) : [256]))
+
+gProj : Pt
+gProj = (limbs (fromZ gA.1), limbs (fromZ gA.2), limbs 1)
+
+// EcPoint's projective coordinates as a point.
+affP : Pt -> Aff
+affP (x, y, z) = if mv z == 0 then inf else (False, mv x * recip (mv z), mv y * recip (mv z))
+
+scalar : Integer -> [8][32]
+scalar k = reverse (split (fromInteger k : [256]))
+
+// fx_mul_jac's limb form on G, against [k]G.
+mulJacAgrees : Integer -> Bit
+mulJacAgrees k = affP (mulJacL (limbs 1) (scalar k) gProj) == mulA k gA
