@@ -419,7 +419,10 @@ sub_int <- step "fe_sub" (do {
     goal_insert_and_specialize mod_add [{{ val5 f - val5 g }}, {{ 16 : Integer }}];
     unfolding (concat ["subInt", "subBV", "feSub", "carryInt", "val16P"] int_unfold);
     beta_reduce_goal;
-    w4_unint_z3 ["ti", "w5", "subLimbs", "carryLimbs", "reduced", "sixteenP"];
+    // cvc5, not z3: z3 4.8.14 proves this in 17 s on macOS (arm64) and did
+    // not finish in 35 min on Linux (x86_64), the same z3 build (hash
+    // df8f9d7) given the same goal; cvc5 proves it in 1 s on both.
+    w4_unint_cvc5 ["ti", "w5", "subLimbs", "carryLimbs", "reduced", "sixteenP"];
   }) {{ \f g -> subInt f g }};
 
 subl_int <- step "fe_sub_lazy" (do {
