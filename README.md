@@ -96,7 +96,7 @@ compiler lives beside this repository in `goose-verif.git` (goose's
 ```sh
 make                    # the targets and what they do
 make list               # the proofs: what each proves, how long it takes, whether it holds now
-make quick              # the quick proofs (about 15 min)
+make quick              # the quick proofs (about 20 min)
 make all                # every proof (about 7 h)
 make poly1305_fips      # one proof, by its name in proofs/
 make status             # which proofs hold for the current files

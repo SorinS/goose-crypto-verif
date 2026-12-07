@@ -35,13 +35,18 @@ optimizer and goose's C generation.
 | ML-KEM KeyGen, Encaps, Decaps (C) | `mlkem_kem` | their Cryptol forms | cites the K-PKE, matrix, decode12 and hash proofs | 2026-12-06, Linux x86-64, 49 min |
 | ML-KEM (Cryptol level) | `mlkem_kem_fips` | FIPS 203's internal algorithms and input checks | cites the K-PKE and SHA-3 proofs (25 citations) | 2026-12-06, Linux x86-64, 15 min |
 | X25519 field arithmetic mod 2²⁵⁵−19 (`fe_add`, `fe_sub`, `fe_sub_lazy`, `fe_carry`, `fe_mul`, `fe_sq`, `fe_mul_a24`, `fe_cswap`, `fe_from_bytes`, `fe_to_bytes`), and `fe_sqn`, `fe_invert` as their addition chain | `x25519_field` | Z p (`X25519Proof.cry`); `fe_to_bytes` the canonical encoding; `fe_invert` the ref10 chain in Z p (`invChainZ`), which `x25519_inv` shows is z^(p−2) | limb bounds per operation (`fe_mul`, `fe_sq`, `fe_mul_a24`, `fe_invert` below 2⁵⁴; `fe_sub` minuend below 2⁶³, subtrahend up to 2⁵⁵−304; outputs below 2⁵¹+2¹⁸); **admits** `mulInt`: a 64×64-bit product's integer value (Poly1305's) | 2026-12-07, macOS arm64, 3 min 34 s |
-| X25519 (`x25519`: clamping, the ladder, the inversion, the encoding) | `x25519` | RFC 7748 for every scalar and u; cryptol-specs' `Common::EC::Curve25519` for every scalar whose clamped value is below p (cryptol-specs reduces the scalar mod p, RFC 7748 does not: they differ on 32 scalars) | **admits** `mulInt` (through `x25519_field`, which it includes) | 2026-12-07, macOS arm64, 7 min 10 s |
 | X25519 inversion: `fe_invert`'s addition chain is z^(p−2) (Cryptol level) | `x25519_inv` | z ^^ (p−2) in Z p, as cryptol-specs' Curve25519 writes it | | 2026-12-07, macOS arm64, 8 s |
+| X25519 (`x25519`: clamping, the ladder, the inversion, the encoding) | `x25519` | RFC 7748 for every scalar and u; cryptol-specs' `Common::EC::Curve25519` for every scalar whose clamped value is below p (cryptol-specs reduces the scalar mod p, RFC 7748 does not: they differ on 32 scalars) | **admits** `mulInt` (through `x25519_field`, which it includes) | 2026-12-07, macOS arm64, 7 min 10 s |
 | Ed25519 point addition and doubling (`ed_add`, `ed_dbl`) | `ed25519_point` | RFC 8032 §5.1.4 (`point_add`; the doubling up to the factor −1 on every coordinate, the same point), for reduced coordinates | **admits** `mulInt` (through `x25519_field`); `ED_D2` (2d) assumed in the start-up's table of constants, and checked to be 2d | 2026-12-07, macOS arm64, 4 min 11 s |
 
 "Linux x86-64": SAW 1.6 with its solvers, in an Ubuntu 24.04 container on
 the Linux test machine, four proofs at a time (so times there are under
 load, and longer than alone).
+
+The X25519 and Ed25519 proofs have been run on macOS only: on the Linux
+machine `x25519_field`'s integer step for `fe_sub` (`subInt`, 17 s on
+macOS arm64) did not finish in 35 minutes (2026-12-07), and `x25519` and
+`ed25519_point` include `x25519_field`.
 
 **Admitted** goals are of two kinds, and the log counts both as admitted.
 A **citation** states a theorem proved in another file, named in the
