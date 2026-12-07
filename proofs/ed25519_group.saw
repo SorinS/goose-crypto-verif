@@ -277,11 +277,12 @@ let sel_digit e = do {
       }) {{ \tab i c -> selZ tab i c e }};
 };
 sel_zs <- for (eval_list {{ [ fromInteger (x - 8) | x <- [0 .. 16 : Integer] ] : [17][64] }}) sel_digit;
+// Any digit in range is one of the 17, and selZ (opaque here) holds of each.
 sel_z <- step "ed_base_select's entry, any digit" (do {
     tab <- goal_intro "tab"; i <- goal_intro "i"; c <- goal_intro "c"; e <- goal_intro "e";
     for sel_zs (\t -> goal_insert_and_specialize t [tab, i, c]);
-    w4_unint_z3 ["edBaseSelect", "rowOK", "redNiels", "fzNiels", "mulAff", "niels", "bAff", "sToI"];
-  }) {{ \tab i c e -> selZ tab i c e }};
+    w4_unint_z3 ["selZ"];
+  }) {{ \tab i c e -> (e <=$ 8 /\ e >=$ -8) ==> selZ tab i c e }};
 
 /* -- the scalar ---------------------------------------------------------------------------- */
 
