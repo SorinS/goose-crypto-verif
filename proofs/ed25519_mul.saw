@@ -48,8 +48,8 @@ fneg <- cstep "fe_neg" (llvm_verify me "bignum_fe_neg_g6" [efsub] true (fe1_spec
 
 // k: a 32-byte slice, k[31] < 128.
 let scalar_in = do {
-    k <- llvm_fresh_var "k" (llvm_array 32 i8);
-    kp <- llvm_alloc_readonly_aligned 1 (llvm_array 32 i8);
+    k <- llvm_fresh_var "k" (llvm_array 32 (llvm_int 8));
+    kp <- llvm_alloc_readonly_aligned 1 (llvm_array 32 (llvm_int 8));
     llvm_points_to kp (llvm_term k);
     return (k, kp);
 };
