@@ -1,0 +1,19 @@
+// The numbers behind P-256's admitted facts (specs/P256Prime.cry), by
+// evaluation: p and n are prime (Pratt certificates, 79 primes), the
+// base point is on the curve and n G = inf (P256Ec.cry's group law and
+// mulA), and Hasse's window holds one multiple of n only. P256Ec.cry's
+// fermat and orderN are what textbook theorems make of them (Fermat's
+// little theorem for p prime; Lagrange's and Hasse's for the group's
+// order); those steps are not proved here.
+
+import "../specs/P256Prime.cry";
+
+let step name tac goal = do { print (str_concat "-- " name); time (prove_print tac goal); };
+let ev = w4_unint_z3 [];
+step "p is prime (Pratt)" ev {{ pPrime }};
+step "n is prime (Pratt)" ev {{ nPrime }};
+step "G is on the curve" ev {{ gOnCurve }};
+step "n G = inf" ev {{ nG }};
+step "2n > p + 1 + 2 sqrt p" ev {{ hasse }};
+
+print "Proved: p and n are prime, G is on the curve, n G = inf, and 2n > p + 1 + 2 sqrt p";
