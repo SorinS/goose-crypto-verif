@@ -465,3 +465,79 @@ win_bot <- step "window 0: fx_jadd_complete" (do {
     unfolding ["winBot", "winPre", "mulJacWin", "boothRange", "dbl5", "selRep", "lcomp", "multiples"];
     w4_unint_z3 win_unint;
   }) {{ \one tab s acc k p -> winBot one tab s acc k p }};
+
+// The scalars in integers, a window at a time.
+let int_tac = w4_unint_z3 [];
+jac_ends <- step "jacAccI: 0 before window 51, s after window 0" (do { unfolding ["jacEndsI", "jacAccI", "bitOr0", "ecBit", "scalarBits"]; int_tac; }) {{ \s -> jacEndsI s }};
+print "-- jacAccI's steps, windows 0 .. 51";
+jac_steps <- for (eval_list {{ [0 .. 51] : [52][64] }}) (\w ->
+    prove_print (do { unfolding ["jacStepI", "jacAccI", "digI", "boothL", "bitOr0", "ecBit", "scalarBits"]; int_tac; }) {{ \s -> jacStepI s w }});
+no_pq_int <- step "32 a = d mod n only for a = 0, |d| <= 16, 0 <= a <= 2^246" (do { unfolding ["noPQInt"]; int_tac; }) {{ \a d -> noPQInt a d }};
+print "-- no p = q in windows 1 .. 50";
+jac_nopqs <- for (eval_list {{ [1 .. 50] : [50][64] }}) (\w -> do {
+    r <- prove_print (do { unfolding ["jacRange", "jacAccI", "digI", "boothL", "bitOr0", "ecBit", "scalarBits"]; int_tac; }) {{ \s -> jacRange s w }};
+    prove_print (do {
+        s <- goal_intro "s";
+        goal_insert_and_specialize r [s];
+        goal_insert_and_specialize no_pq_int [{{ jacAccI s (w + 1) }}, {{ digI (boothL s w) }}];
+        unfolding ["jacNoPQI", "jacRange", "noPQInt"];
+        w4_unint_z3 ["jacAccI", "digI", "boothL"];
+      }) {{ \s -> jacNoPQI s w }};
+  });
+
+// The chain: the accumulators as the list defines them, then a window at
+// a time.
+accs_def <- step "the accumulators" (do { unfolding ["accsDef", "mulJacAccs"]; w4_unint_z3 ["mulJacWin", "mulJacTab", "toJacL", "jinfL"]; })
+    {{ \one s pp -> accsDef one s pp }};
+acc_0 <- step "before window 51: [0]P" (do {
+    one <- goal_intro "one"; s <- goal_intro "s"; pp <- goal_intro "pp"; p <- goal_intro "p";
+    goal_insert_and_specialize accs_def [one, s, pp];
+    goal_insert_and_specialize inf_rep [one, p];
+    goal_insert_and_specialize jac_ends [s];
+    unfolding ["acc0", "accAt", "accsDef", "infRep", "jacEndsI"];
+    w4_unint_z3 ["repL", "mulA", "mulJacAccs", "mulJacWin", "mulJacTab", "toJacL", "jinfL", "jacAccI"];
+  }) {{ \one s pp p -> acc0 one s pp p }};
+let chain_unint = ["repL", "repLP", "mulA", "mulJacAccs", "mulJacWin", "mulJacTab", "toJacL", "jinfL", "jacAccI", "digI", "boothL", "tabOK", "onCurveA", "boothRange"];
+let chain_unfold = ["accStep", "accAt", "accsDef", "lto", "tabLemma", "winTop", "winMid", "winBot", "winPre", "jacStepI", "jacNoPQI"];
+let chain_pre one s pp p = do {
+    goal_insert_and_specialize accs_def [one, s, pp];
+    goal_insert_and_specialize lto_ok [pp, p];
+    goal_insert_and_specialize tab_ok [one, {{ toJacL pp }}, p];
+};
+print "-- the windows, 51 down to 0";
+acc_steps <- for (eval_list {{ [0 .. 51] : [52][6] }}) (\k -> prove_print (do {
+    one <- goal_intro "one"; s <- goal_intro "s"; pp <- goal_intro "pp"; p <- goal_intro "p";
+    chain_pre one s pp p;
+    let w = {{ 51 - zext k : [64] }};
+    let acc = {{ mulJacAccs one s pp @ k }};
+    let tab = {{ mulJacTab one (toJacL pp) }};
+    goal_insert_and_specialize booth_range [s, w];
+    if eval_bool {{ k == 0 }} then do {
+        goal_insert_and_specialize win_top [one, tab, s, acc, p];
+        goal_insert_and_specialize (nth jac_steps 51) [s];
+        goal_insert_and_specialize jac_ends [s];
+        unfolding ["jacEndsI"];
+    } else if eval_bool {{ k == 51 }} then do {
+        goal_insert_and_specialize win_bot [one, tab, s, acc, {{ jacAccI s 1 }}, p];
+        goal_insert_and_specialize (nth jac_steps 0) [s];
+    } else do {
+        goal_insert_and_specialize win_mid [one, tab, s, acc, w, {{ jacAccI s (w + 1) }}, p];
+        goal_insert_and_specialize (nth jac_steps (eval_int {{ 51 - zext k : [64] }})) [s];
+        goal_insert_and_specialize (nth jac_nopqs (eval_int {{ 50 - zext k : [64] }})) [s];
+    };
+    unfolding chain_unfold;
+    w4_unint_z3 chain_unint;
+  }) {{ \one s pp p -> accStep one s pp p k }});
+
+// The whole: [s]P, out of Jacobian coordinates.
+mul_jac_ok <- step "fx_mul_jac's limb form computes [s]P" (do {
+    one <- goal_intro "one"; s <- goal_intro "s"; pp <- goal_intro "pp"; p <- goal_intro "p";
+    goal_insert_and_specialize acc_0 [one, s, pp, p];
+    for acc_steps (\t -> goal_insert_and_specialize t [one, s, pp, p]);
+    goal_insert_and_specialize lfrom_ok [{{ mulJacAccs one s pp @ 52 }}, {{ mulA (jacAccI s 0) p }}];
+    goal_insert_and_specialize jac_ends [s];
+    unfolding ["mulJacOK", "mulJacL", "acc0", "accStep", "accAt", "lfrom", "jacEndsI"];
+    w4_unint_z3 ["repL", "repLP", "mulA", "mulJacAccs", "fromJacL", "jacAccI", "onCurveA"];
+  }) {{ \one s pp p -> mulJacOK one s pp p }};
+
+print "Proved: on a point P of the curve other than infinity, in EcPoint's projective coordinates, fx_mul_jac's limb form (P256Mul.cry's mulJacL, which proofs/p256_mul.saw proves the C computes) returns [s]P in projective coordinates, for every 256-bit s; given fermat, multiples and orderN (admitted, specs/P256Ec.cry)";

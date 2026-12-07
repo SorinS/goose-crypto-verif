@@ -133,3 +133,18 @@ mulJacOK one s pp p = (canon one /\ repLP pp p /\ onCurveA p /\ ~ p.0) ==> repLP
 // The table's entry 0, fx_jinf's point.
 infRep : Fe -> Aff -> Bit
 infRep one p = canon one ==> repL (jinfL one) (mulA 0 p)
+
+// One window of the chain: from the accumulator before window 51 - k to
+// the one after it.
+accStep : Fe -> [8][32] -> Pt -> Aff -> [6] -> Bit
+accStep one s pp p k = (canon one /\ repLP pp p /\ onCurveA p /\ ~ p.0 /\ accAt one s pp p k) ==> accAt one s pp p (k + 1)
+
+acc0 : Fe -> [8][32] -> Pt -> Aff -> Bit
+acc0 one s pp p = canon one ==> accAt one s pp p 0
+
+// jacNoPQI's argument in integers, and the ranges it needs.
+noPQInt : Integer -> Integer -> Bit
+noPQInt a d = (0 <= a /\ a <= 2 ^^ 246 /\ -16 <= d /\ d <= 16 /\ (32 * a - d) % `N == 0) ==> 32 * a == 0
+
+jacRange : [8][32] -> [64] -> Bit
+jacRange s w = 0 <= jacAccI s (w + 1) /\ jacAccI s (w + 1) <= 2 ^^ 246 /\ -16 <= digI (boothL s w) /\ digI (boothL s w) <= 16
