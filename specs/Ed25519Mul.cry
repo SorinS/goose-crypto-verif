@@ -1,0 +1,140 @@
+/*
+ * Ed25519's scalar multiplications as goose-crypto computes them
+ * (bignum/ed25519.goose), over Ed25519Point.cry's point formulas: each is
+ * the C's loop written out, its callees by name, so that
+ * proofs/ed25519_mul.saw only matches them.
+ *
+ *   - ed_mul_base(k): k B in constant time, for k < 2^255: 64 signed
+ *     radix-16 digits (ed_digits), the odd digits' entries of the table
+ *     ED_BTAB (row i holds j 256^i B, j = 1 .. 8, as EdNiels) added by
+ *     ed_madd, four doublings, the even digits' entries added;
+ *   - ed_mul(k, p): k p in constant time, by 4-bit windows from the top
+ *     over a table of j p, j < 16 (as EdCached), read by scanning.
+ *
+ * The accumulators are lists (accs), so that the proof of the group level
+ * (proofs/ed25519_group.saw) can name each.
+ */
+module Ed25519Mul where
+
+import X25519Limbs
+import X25519Proof (P, fz, reduced)
+import Ed25519Point
+
+/* -- the constant-time helpers, as the C has them (ct_barrier_u32 the identity) ------ */
+
+ctIsZero : [32] -> [32]
+ctIsZero x = ((x || (0 - x)) >> 31) ^ 1
+
+ctEq : [32] -> [32] -> [32]
+ctEq a b = ctIsZero (a ^ b)
+
+// fe_select(f, g, mask): f where mask is all ones, g where it is 0.
+feSelect : Fe -> Fe -> [64] -> Fe
+feSelect f g m = [ y ^ (m && (x ^ y)) | x <- f | y <- g ]
+
+feZeroL : Fe
+feZeroL = [0, 0, 0, 0, 0]
+
+feOneL : Fe
+feOneL = [1, 0, 0, 0, 0]
+
+// fe_neg(f): fe_sub(0, f).
+feNeg : Fe -> Fe
+feNeg f = feSub feZeroL f
+
+edIdentityL : Ext
+edIdentityL = (feZeroL, feOneL, feOneL, feZeroL)
+
+/* -- ed_mul_base -------------------------------------------------------------------------- */
+
+// ed_digits(k): k's 64 nibbles, then carried so that each is in [-8, 8).
+edDigits : [32][8] -> [64][64]
+edDigits k = [ (cs @ i).1 | i <- [1 .. 63 : [7]] ] # [ raw @ 63 + (cs @ 63).0 ]
+  where
+    raw = join [ [zext (b && 15), zext (b >> 4)] | b <- k ] : [64][64]
+    cs = [ (0, 0) ] # [ carry (c.0 + x) | c <- cs | x <- take`{63} raw ] : [64]([64], [64])
+    carry v = (c, v - (c << 4))
+      where c = (v + 8) >>$ 4
+
+// ed_base_select(i, e): row i's entry for |e| (the identity's for e = 0),
+// every entry of the row read under a mask, then negated by mask for e < 0.
+edBaseSelect : [3840][64] -> [64] -> [64] -> Niels
+edBaseSelect tab i e = (feSelect q.1 q.0 neg, feSelect q.0 q.1 neg, feSelect (feNeg q.2) q.2 neg)
+  where
+    neg = e >>$ 63
+    mag = (e ^ neg) - neg
+    q = foldl pick (feOneL, feOneL, feZeroL) [0 .. 7 : [64]]
+    pick (yp, ym, t2d) j = (mix yp o, mix ym (o + 5), mix t2d (o + 10))
+      where
+        m = 0 - zext (ctEq (drop mag) (drop (j + 1))) : [64]
+        o = 15 * (8 * i + j)
+        mix f off = [ x ^ (m && (x ^ tab @ (off + l))) | x <- f | l <- [0 .. 4 : [64]] ]
+
+// The madds of one half: the accumulator before each digit's addition and
+// after the last; half 1 takes the odd digits, half 0 the even.
+mulBaseHalf : [3840][64] -> [64][64] -> [64] -> Ext -> [33]Ext
+mulBaseHalf tab e h a0 = accs
+  where
+    accs = [a0] # [ edToP3 (edMaddP1P1 a (edBaseSelect tab i (e @ (2 * i + h)))) | a <- accs | i <- [0 .. 31 : [64]] ]
+
+// Four doublings, the first three to projective coordinates.
+dbl4L : Ext -> Ext
+dbl4L a = edToP3 (edDblP1P1 r3)
+  where
+    r0 = edP3ToP2 a
+    r1 = edToP2 (edDblP1P1 r0)
+    r2 = edToP2 (edDblP1P1 r1)
+    r3 = edToP2 (edDblP1P1 r2)
+
+edMulBaseL : [3840][64] -> [32][8] -> Ext
+edMulBaseL tab k = mulBaseHalf tab e 0 (dbl4L (mulBaseHalf tab e 1 edIdentityL @ 32)) @ 32
+  where e = edDigits k
+
+/* -- ed_mul ------------------------------------------------------------------------------ */
+
+edCachedId : Ext
+edCachedId = (feOneL, feOneL, feOneL, feZeroL)
+
+// ed_cached_select(dst, src, mask).
+cachedSelect : Ext -> Ext -> [64] -> Ext
+cachedSelect d s m = (feSelect s.0 d.0 m, feSelect s.1 d.1 m, feSelect s.2 d.2 m, feSelect s.3 d.3 m)
+
+// j p for j = 1 .. 15 (pjs @ (j - 1)), and the table: the identity, then
+// ed_cached of each.
+mulPjs : Ext -> [15]Ext
+mulPjs p = pjs
+  where pjs = [p] # [ edToP3 (edAddP1P1 pj (edCached p)) | pj <- take`{14} pjs ]
+
+mulTab : Ext -> [16]Ext
+mulTab p = [edCachedId] # [ edCached pj | pj <- mulPjs p ]
+
+// Window w's digit: k's nibble w.
+mulWin : [32][8] -> [64] -> [32]
+mulWin k w = zext ((k @ (w / 2) >> (4 * (w % 2))) && 15)
+
+mulSel : [16]Ext -> [32] -> Ext
+mulSel tab win = foldl (\s j -> cachedSelect s (tab @ j) (0 - zext (ctEq win (zext j)))) edCachedId [0 .. 15 : [4]]
+
+// The identity doubled four times, as SAW computes it on the C's side
+// (all its inputs concrete): ed_mul's first window (X = p, Y = p + 1, Z =
+// p + 1, T = p; the identity, unreduced).
+dbl4Id : Ext
+dbl4Id = ([2251799813685229, 2251799813685247, 2251799813685247, 2251799813685247, 2251799813685247],
+          [2251799813685230, 2251799813685247, 2251799813685247, 2251799813685247, 2251799813685247],
+          [2251799813685230, 2251799813685247, 2251799813685247, 2251799813685247, 2251799813685247],
+          [2251799813685229, 2251799813685247, 2251799813685247, 2251799813685247, 2251799813685247])
+
+dbl4IdOK : Bit
+dbl4IdOK = dbl4L edIdentityL == dbl4Id
+
+// The accumulator before each window (from the top, w = 63) and after the
+// last.
+mulAccs : [32][8] -> Ext -> [65]Ext
+mulAccs k p = accs
+  where
+    tab = mulTab p
+    accs = [edIdentityL] # [ edToP3 (edAddP1P1 (if w == 63 then dbl4Id else dbl4L a) (mulSel tab (mulWin k w)))
+                          | a <- accs | w <- reverse [0 .. 63 : [64]] ]
+
+edMulL : [32][8] -> Ext -> Ext
+edMulL k p = mulAccs k p @ 64
