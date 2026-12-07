@@ -157,6 +157,13 @@ CRYPTOLPATH=../specs/cryptol-specs:../specs saw sha256.saw
 
 `build/NAME.goose-version` records the goose that made each bitcode file.
 
+The same SAW release's solvers can behave differently on macOS (arm64)
+and Linux (x86-64), on the same goal: `x25519_field`'s integer step for
+`fe_sub` took z3 4.8.14 (the same build on both) 17 s on macOS and did not
+finish in 35 minutes on Linux, so it is cvc5's now (1 s on both). A step
+that hangs on one machine only is worth trying with the other solvers
+before restructuring.
+
 ## Status
 
 [VERIFIED.md](VERIFIED.md) tracks, primitive by primitive, what is proved,
