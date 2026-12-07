@@ -1,0 +1,273 @@
+/*
+ * fx_mul_base_p256 in the group: what proofs/p256_smul.saw proves about
+ * P256Mul.cry's limb form mulBaseL, a window at a time, over P256Ec.cry's
+ * group.
+ *
+ * The table (P256Table.cry's P256_G_TABLE) holds, at entry (w, j), the
+ * affine point [(j + 1) 64^w]G in Montgomery form (tabFacts; for the
+ * program's table by evaluation, an entry from its neighbour: (w, j + 1)
+ * = (w, j) + (w, 0), (w + 1, 0) = 64 (w, 0), (0, 0) = G). The scalar is
+ * first reduced by n once (s mod n, below n). Before window w (from the
+ * bottom) the accumulator stands for [B]G, B = baseAccI s w (P256Mul.cry's
+ * baseAcc in integers), and the window adds the entry for Booth's digit
+ * d, [d 64^w]G, by fx_jmadd unless d = 0, giving [B + d 64^w]G; fx_jmadd
+ * never meets p = q there (baseNoPQI). At the end B = s.
+ */
+module P256Base where
+
+import P256Limbs
+import P256Proof (P, mv, canon)
+import P256Point
+import P256Mul
+import P256Ec
+import P256Smul (digI)
+import P256Group (jac)
+import Poly1305Proof (ti)
+
+/* -- the table ---------------------------------------------------------------------- */
+
+// Entry (w, j): its x and y limbs, and the point they stand for.
+entXY : [11008][64] -> [64] -> [64] -> (Fe, Fe)
+entXY tbl w j = rowXY (rowOf tbl w) j
+
+entA : [11008][64] -> [64] -> [64] -> Aff
+entA tbl w j = (False, mv e.0, mv e.1)
+  where e = entXY tbl w j
+
+entCanon : [11008][64] -> [64] -> [64] -> Bit
+entCanon tbl w j = canon e.0 /\ canon e.1
+  where e = entXY tbl w j
+
+// 64^w, the base of window w, and a multiple of it (named, so that
+// proofs keep the product opaque).
+pow64 : [64] -> Integer
+pow64 w = 2 ^^ (6 * toInteger w)
+
+km : Integer -> [64] -> Integer
+km d w = d * pow64 w
+
+kmNeg : Integer -> [64] -> Bit
+kmNeg d w = km (negate d) w == negate (km d w)
+
+// What the table holds: entry (w, j) is [(j + 1) 64^w]G, canonical.
+entOK : [11008][64] -> [64] -> [64] -> Bit
+entOK tbl w j = entCanon tbl w j /\ entA tbl w j == mulA (km (toInteger j + 1) w) gA
+
+tabFacts : [11008][64] -> Bit
+tabFacts tbl = rowOK tbl 0 /\ rowOK tbl 1 /\ rowOK tbl 2 /\ rowOK tbl 3 /\ rowOK tbl 4 /\ rowOK tbl 5 /\ rowOK tbl 6 /\ rowOK tbl 7 /\ rowOK tbl 8 /\ rowOK tbl 9 /\ rowOK tbl 10 /\ rowOK tbl 11 /\ rowOK tbl 12 /\ rowOK tbl 13 /\ rowOK tbl 14 /\ rowOK tbl 15 /\ rowOK tbl 16 /\ rowOK tbl 17 /\ rowOK tbl 18 /\ rowOK tbl 19 /\ rowOK tbl 20 /\ rowOK tbl 21 /\ rowOK tbl 22 /\ rowOK tbl 23 /\ rowOK tbl 24 /\ rowOK tbl 25 /\ rowOK tbl 26 /\ rowOK tbl 27 /\ rowOK tbl 28 /\ rowOK tbl 29 /\ rowOK tbl 30 /\ rowOK tbl 31 /\ rowOK tbl 32 /\ rowOK tbl 33 /\ rowOK tbl 34 /\ rowOK tbl 35 /\ rowOK tbl 36 /\ rowOK tbl 37 /\ rowOK tbl 38 /\ rowOK tbl 39 /\ rowOK tbl 40 /\ rowOK tbl 41 /\ rowOK tbl 42
+
+// The checks by evaluation that give it for the program's table.
+rowStep : [11008][64] -> [64] -> [64] -> Bit
+rowStep tbl w j = entA tbl w (j + 1) == addA (entA tbl w j) (entA tbl w 0)
+
+dbl6 : Aff -> Aff
+dbl6 a = d (d (d (d (d (d a))))) where d x = addA x x
+
+colStep : [11008][64] -> [64] -> Bit
+colStep tbl w = entA tbl (w + 1) 0 == dbl6 (entA tbl w 0)
+
+/* -- a window's entry --------------------------------------------------------------- */
+
+// The scan of row w for a digit d in [0, 32]: entry d - 1's limbs, or
+// zeros for d = 0.
+scanOK : [11008][64] -> [64] -> [32] -> Bit
+scanOK tbl w digit = digit <= 32 ==> mulBaseScan tbl w digit == (if digit == 0 then (zero, zero) else entXY tbl w (zext digit - 1))
+
+// The entry as fx_jmadd gets it: y negated for a negative digit, z the
+// curve's one.
+baseQ : [11008][64] -> Fe -> [64] -> ([32], [32]) -> Pt
+baseQ tbl one w b = (e.0, selL e.1 (fSub zero e.1) (maskL b.0), one)
+  where e = mulBaseScan tbl w b.1
+
+/* -- fx_jmadd, on limbs ------------------------------------------------------------- */
+
+// fx_jmadd adds an affine point (z the one, mv one = 1) to any point but
+// an equal one.
+lmadd : Pt -> Pt -> Aff -> Bit
+lmadd p q a = (repL p a /\ canon q.0 /\ canon q.1 /\ canon q.2 /\ mv q.2 == 1 /\ ~ (~ a.0 /\ a.1 == mv q.0 /\ a.2 == mv q.1 /\ a.2 != 0))
+    ==> repL (jmaddL p q) (addA a (False, mv q.0, mv q.1))
+
+/* -- the scalars, in integers ------------------------------------------------------- */
+
+baseAccI : [8][32] -> [64] -> Integer
+baseAccI s w = toInteger (scalarBits s && ((1 << (6 * w)) - 1)) - toInteger (bitOr0 s (6 * w - 1)) * pow64 w
+
+baseStepI : [8][32] -> [64] -> Bit
+baseStepI s w = baseAccI s (w + 1) == baseAccI s w + km (digI (booth6L s w)) w
+
+baseEndsI : [8][32] -> Bit
+baseEndsI s = baseAccI s 0 == 0 /\ baseAccI s 43 == toInteger (scalarBits s)
+
+// The ranges: B within half of 64^w, the digit within 32.
+baseRange : [8][32] -> [64] -> Bit
+baseRange s w = 0 - pow64 w <= 2 * b /\ 2 * b <= pow64 w /\ -32 <= d /\ d <= 32
+  where
+    b = baseAccI s w
+    d = digI (booth6L s w)
+
+// [B]G = [d 64^w]G (d != 0) only for B = 0: below the top window, as
+// |B - d 64^w| < n; in the top one, for s = B + d 2^252 < n.
+noPQB : Integer -> Integer -> Integer -> Bit
+noPQB m b d = (0 < m /\ 66 * m < `N /\ 0 - m <= 2 * b /\ 2 * b <= m /\ -32 <= d /\ d <= 32 /\ (b - d * m) % `N == 0) ==> (b == 0 /\ d == 0)
+
+noPQTop : Integer -> Integer -> Bit
+noPQTop b d = (0 - 2 ^^ 252 <= 2 * b /\ 2 * b <= 2 ^^ 252 /\ -32 <= d /\ d <= 32 /\ 0 <= b + d * 2 ^^ 252 /\ b + d * 2 ^^ 252 < `N
+               /\ (b - d * 2 ^^ 252) % `N == 0) ==> (b == 0 /\ d == 0)
+
+// ct_cond_sub by n: s0 itself below n, s0 - n (as words) from n up,
+// below n either way; and in integers.
+csBelow : [8][32] -> Bit
+csBelow s = scalarBits (condSubN s nLimbs) < drop nP
+
+csKeep : [8][32] -> Bit
+csKeep s = scalarBits s < drop nP ==> condSubN s nLimbs == s
+
+csSub : [8][32] -> Bit
+csSub s = scalarBits s >= drop nP ==> (scalarBits s == scalarBits (condSubN s nLimbs) + drop nP /\ scalarBits (condSubN s nLimbs) < 2 ^^ 256 - drop nP)
+
+ltInt : [256] -> Bit
+ltInt r = r < drop nP ==> toInteger r < `N
+
+// r + n as integers, without overflow, through the 257-bit sum.
+addNWide : [256] -> Bit
+addNWide r = r + drop nP == drop`{1} w /\ (r < 2 ^^ 256 - drop nP ==> take`{1} w == 0) /\ take`{1} w # drop`{1} w == w
+  where w = zext r + zext (drop nP : [256]) : [257]
+
+addNInt : [256] -> Bit
+addNInt r = r < 2 ^^ 256 - drop nP ==> ti (r + drop nP) == ti r + `N
+
+condLt : [8][32] -> Bit
+condLt s0 = toInteger (scalarBits (condSubN s0 nLimbs)) < `N
+
+/* -- the windows and the whole ------------------------------------------------------ */
+
+baseWin : [11008][64] -> Fe -> [8][32] -> Pt -> [64] -> Integer -> Bit
+baseWin tbl one s acc w b =
+    (canon one /\ mv one == 1 /\ rowOK tbl w /\ rowEq tbl w (booth6L s w).1 /\ repL acc (mulA b gA) /\ booth6Range s w
+     /\ ((b - km (digI (booth6L s w)) w) % `N == 0 ==> (b == 0 /\ digI (booth6L s w) == 0)))
+    ==> repL (mulBaseWin tbl one s acc w) (mulA (b + km (digI (booth6L s w)) w) gA)
+
+// fx_sel and ct_is_zero_u32 on their two cases.
+selLOK : Fe -> Fe -> Bit
+selLOK d x = selL d x (maskL 1) == x /\ selL d x (maskL 0) == d
+
+ctIsZeroOK : [32] -> Bit
+ctIsZeroOK x = ctIsZero x == (if x == 0 then 1 else 0)
+
+// -(x, y) for an affine point's limbs.
+negAff : Fe -> Fe -> Bit
+negAff x y = (canon x /\ canon y) ==> (canon (fSub zero y) /\ (False, mv x, mv (fSub zero y)) == negA (False, mv x, mv y))
+
+baseAt : [11008][64] -> Fe -> [8][32] -> [8][32] -> [6] -> Bit
+baseAt tbl one n s0 k = repL (mulBaseAccs tbl one n s0 @ k) (mulA (baseAccI (condSubN s0 n) (zext k)) gA)
+
+baseStepAt : [11008][64] -> Fe -> [8][32] -> [6] -> Bit
+baseStepAt tbl one s0 k = (canon one /\ mv one == 1 /\ tabFacts tbl /\ baseAt tbl one nLimbs s0 k) ==> baseAt tbl one nLimbs s0 (k + 1)
+
+base0 : [11008][64] -> Fe -> [8][32] -> Bit
+base0 tbl one s0 = canon one ==> baseAt tbl one nLimbs s0 0
+
+basesDef : [11008][64] -> Fe -> [8][32] -> [8][32] -> Bit
+basesDef tbl one n s0 = accs @ 0 == jinfL one /\ and [ accs @ (k + 1) == mulBaseWin tbl one (condSubN s0 n) (accs @ k) (zext k) | k <- [0 .. 42 : [6]] ]
+  where accs = mulBaseAccs tbl one n s0
+
+// fx_mul_base_p256(k, n, s0) with k's one canonical (R mod p), n the
+// group's order and the table's facts: [s0]G in projective coordinates.
+mulBaseOK : [11008][64] -> Fe -> [8][32] -> Bit
+mulBaseOK tbl one s0 = (canon one /\ mv one == 1 /\ tabFacts tbl) ==> repLP (mulBaseL tbl one nLimbs s0) (mulA (toInteger (scalarBits s0)) gA)
+
+// The table's facts a row at a time.
+colOK : [11008][64] -> [64] -> Bit
+colOK tbl w = entA tbl w 0 == mulA (km 1 w) gA
+
+rowOK : [11008][64] -> [64] -> Bit
+rowOK tbl w = and [ entOK tbl w j | j <- [0 .. 31 : [64]] ]
+
+rowSteps : [11008][64] -> [64] -> Bit
+rowSteps tbl w = and [ rowStep tbl w j | j <- [0 .. 30 : [64]] ]
+
+canonRow : [11008][64] -> [64] -> Bit
+canonRow tbl w = and [ entCanon tbl w j | j <- [0 .. 31 : [64]] ]
+
+// Row w of the table, and the scan and the entries on a row, so that
+// the scan is proved once for any row.
+rowOf : [11008][64] -> [64] -> [256][64]
+rowOf tbl w = [ tbl @ (256 * w + i) | i <- [0 .. 255 : [64]] ]
+
+rowXY : [256][64] -> [64] -> (Fe, Fe)
+rowXY r j = ([ r @ (8 * j + t) | t <- [0 .. 3 : [64]] ], [ r @ (8 * j + 4 + t) | t <- [0 .. 3 : [64]] ])
+
+scanRow : [256][64] -> [32] -> (Fe, Fe)
+scanRow r digit = foldl add (zero, zero) [0 .. 31 : [64]]
+  where
+    add (x, y) j = ([ a || (r @ (8 * j + t) && m) | a <- x | t <- [0 .. 3 : [64]] ],
+                    [ a || (r @ (8 * j + 4 + t) && m) | a <- y | t <- [0 .. 3 : [64]] ])
+      where
+        m32 = maskL (ctEq digit (drop`{32} j + 1))
+        m = zext m32 || (zext m32 << 32) : [64]
+
+scanRowOK : [256][64] -> [32] -> Bit
+scanRowOK r digit = digit <= 32 ==> scanRow r digit == (if digit == 0 then (zero, zero) else rowXY r (zext digit - 1))
+
+// Row w's scan is the row's.
+rowEq : [11008][64] -> [64] -> [32] -> Bit
+rowEq tbl w digit = mulBaseScan tbl w digit == scanRow (rowOf tbl w) digit
+
+// Booth's 6-bit windows in integers: no p = q in fx_jmadd's additions.
+baseNoPQI : [8][32] -> [64] -> Bit
+baseNoPQI s w = (b - km d w) % `N == 0 ==> (b == 0 /\ d == 0)
+  where
+    b = baseAccI s w
+    d = digI (booth6L s w)
+
+baseNoPQTopI : [8][32] -> Bit
+baseNoPQTopI s = toInteger (scalarBits s) < `N ==> baseNoPQI s 42
+
+// The table's columns: entry (w, 0) is [64^w]G, w = 0 .. 42.
+colsOK : [11008][64] -> Bit
+colsOK tbl = and [ colOK tbl w | w <- [0 .. 42 : [64]] ]
+
+// tabFacts gives each row's facts.
+tabRow : [11008][64] -> [64] -> Bit
+tabRow tbl w = w <= 42 ==> (tabFacts tbl ==> rowOK tbl w)
+
+// [s mod n]G = [s0]G.
+modN : [8][32] -> Bit
+modN s0 = mulA (toInteger (scalarBits (condSubN s0 nLimbs))) gA == mulA (toInteger (scalarBits s0)) gA
+
+// The same with toInteger named (ti), so that the solvers keep it opaque.
+modNti : [8][32] -> Bit
+modNti s0 = mulA (ti (scalarBits (condSubN s0 nLimbs))) gA == mulA (ti (scalarBits s0)) gA
+
+// Row w's facts at a symbolic entry j.
+rowAt : [11008][64] -> [64] -> [64] -> Bit
+rowAt tbl w j = (rowOK tbl w /\ j <= 31) ==> entOK tbl w j
+
+// The entry fx_jmadd gets for a digit d != 0: canonical, and [d 64^w]G.
+baseEntry : [11008][64] -> Fe -> [64] -> ([32], [32]) -> Bit
+baseEntry tbl one w b = (rowOK tbl w /\ rowEq tbl w b.1 /\ b.0 <= 1 /\ b.1 <= 32 /\ b.1 != 0) ==>
+    (canon q.0 /\ canon q.1 /\ (False, mv q.0, mv q.1) == mulA (km (digI b) w) gA)
+  where q = baseQ tbl one w b
+
+kmZero : [64] -> Bit
+kmZero w = km 0 w == 0
+
+// Entry d - 1's index as an integer, and the scan's entry for d != 0.
+digitIdx : [32] -> Bit
+digitIdx d = (1 <= d /\ d <= 32) ==> toInteger (zext d - 1 : [64]) + 1 == toInteger d
+
+rowEnt : [11008][64] -> [64] -> [32] -> Bit
+rowEnt tbl w d = (rowOK tbl w /\ rowEq tbl w d /\ 1 <= d /\ d <= 32) ==>
+    (canon e.0 /\ canon e.1 /\ (False, mv e.0, mv e.1) == mulA (km (toInteger d) w) gA)
+  where e = mulBaseScan tbl w d
+
+// fx_mul_base_p256's selection: the sum unless the digit is 0.
+baseSel : Pt -> Pt -> [32] -> Bit
+baseSel acc x d = selectL acc x (maskL (ctIsZero d ^ 1)) == (if d == 0 then acc else x)
+
+// Adding [dv]G, an affine point's limbs (qx, qy) with z the one, to [b]G.
+maddStep : Pt -> Fe -> Fe -> Fe -> Integer -> Integer -> Bit
+maddStep acc qx qy one b dv =
+    (canon one /\ mv one == 1 /\ canon qx /\ canon qy /\ (False, mv qx, mv qy) == mulA dv gA /\ repL acc (mulA b gA)
+     /\ ((b - dv) % `N == 0 ==> b == 0))
+    ==> repL (jmaddL acc (qx, qy, one)) (mulA (b + dv) gA)

@@ -119,6 +119,11 @@ mulN k p = if k <= 0 then inf else (if k % 2 == 1 then addA d p else d)
 mulA : Integer -> Aff -> Aff
 mulA k p = if k < 0 then negA (mulN (negate k) p) else mulN k p
 
+// The base point G (FIPS 186-5).
+gA : Aff
+gA = (False, fromInteger 48439561293906451759052585252797914202762949526041747995844080717082404635286,
+             fromInteger 36134250956749795798585127919587881956611106672985015071877198253568414405109)
+
 /* -- the admitted facts ------------------------------------------------------------- */
 
 fermat : Z P -> Bit
@@ -170,7 +175,7 @@ z4 : Z P -> Z P
 z4 z = z * z * z * z
 
 jdblExact : Z P -> Z P -> Z P -> Bit
-jdblExact x y z = jdblZ (jac (x, y) z) == (nx * (w * w), ny * (w * w * w), d * w)
+jdblExact x y z = jdblZ (jac (x, y) z) == (zmul nx (zmul w w), zmul ny (zmul (zmul w w) w), zmul d w)
   where
     (nx, ny, d) = dblNum' x y
     w = z4 z
@@ -199,13 +204,13 @@ wMadd : Z P -> Z P
 wMadd z1 = 2 * (z1 * z1 * z1)
 
 jaddExact : Z P -> Z P -> Z P -> Z P -> Z P -> Z P -> Bit
-jaddExact x1 y1 z1 x2 y2 z2 = jaddZ (jac (x1, y1) z1) (jac (x2, y2) z2) == (nx * (w * w), ny * (w * w * w), d * w)
+jaddExact x1 y1 z1 x2 y2 z2 = jaddZ (jac (x1, y1) z1) (jac (x2, y2) z2) == (zmul nx (zmul w w), zmul ny (zmul (zmul w w) w), zmul d w)
   where
     (nx, ny, d) = addNum' x1 y1 x2 y2
     w = wAdd z1 z2
 
 jmaddExact : Z P -> Z P -> Z P -> Z P -> Z P -> Bit
-jmaddExact x1 y1 z1 x2 y2 = jmaddZ (jac (x1, y1) z1) (x2, y2) == (nx * (w * w), ny * (w * w * w), d * w)
+jmaddExact x1 y1 z1 x2 y2 = jmaddZ (jac (x1, y1) z1) (x2, y2) == (zmul nx (zmul w w), zmul ny (zmul (zmul w w) w), zmul d w)
   where
     (nx, ny, d) = addNum' x1 y1 x2 y2
     w = wMadd z1
@@ -213,8 +218,10 @@ jmaddExact x1 y1 z1 x2 y2 = jmaddZ (jac (x1, y1) z1) (x2, y2) == (nx * (w * w), 
 // The affine coordinates scaled by Z3 = d w, against the exact values:
 // equal up to (d u - 1) times a cofactor.
 dblXId : Z P -> Z P -> Z P -> Z P -> Bit
-dblXId x y w u = dblXu x y u * (d * w) * (d * w) == nx * (w * w) + zmul (d * u - 1) (dblXc x y w u)
-  where (nx, _, d) = dblNum' x y
+dblXId x y w u = zmul (zmul (dblXu x y u) dw) dw == zmul nx (zmul w w) + zmul (zmul d u - 1) (dblXc x y w u)
+  where
+    (nx, _, d) = dblNum' x y
+    dw = zmul d w
 
 dblXc : Z P -> Z P -> Z P -> Z P -> Z P
 dblXc x y w u = (d * u + 1) * t * t * (w * w)
@@ -223,8 +230,10 @@ dblXc x y w u = (d * u + 1) * t * t * (w * w)
     t = 3 * x * x - 3
 
 dblYId : Z P -> Z P -> Z P -> Z P -> Bit
-dblYId x y w u = dblYu x y u * (d * w) * (d * w) * (d * w) == ny * (w * w * w) + zmul (d * u - 1) (dblYc x y w u)
-  where (_, ny, d) = dblNum' x y
+dblYId x y w u = zmul (zmul (zmul (dblYu x y u) dw) dw) dw == zmul ny (zmul (zmul w w) w) + zmul (zmul d u - 1) (dblYc x y w u)
+  where
+    (_, ny, d) = dblNum' x y
+    dw = zmul d w
 
 dblYc : Z P -> Z P -> Z P -> Z P -> Z P
 dblYc x y w u = t * (w * w * w) * (3 * x * d * d - t * t * (e * e + e + 1))
@@ -234,8 +243,10 @@ dblYc x y w u = t * (w * w * w) * (3 * x * d * d - t * t * (e * e + e + 1))
     e = d * u
 
 sumXId : Z P -> Z P -> Z P -> Z P -> Z P -> Z P -> Bit
-sumXId x1 y1 x2 y2 w u = sumXu x1 y1 x2 y2 u * (d * w) * (d * w) == nx * (w * w) + zmul (d * u - 1) (sumXc x1 y1 x2 y2 w u)
-  where (nx, _, d) = addNum' x1 y1 x2 y2
+sumXId x1 y1 x2 y2 w u = zmul (zmul (sumXu x1 y1 x2 y2 u) dw) dw == zmul nx (zmul w w) + zmul (zmul d u - 1) (sumXc x1 y1 x2 y2 w u)
+  where
+    (nx, _, d) = addNum' x1 y1 x2 y2
+    dw = zmul d w
 
 sumXc : Z P -> Z P -> Z P -> Z P -> Z P -> Z P -> Z P
 sumXc x1 y1 x2 y2 w u = (d * u + 1) * n * n * (w * w)
@@ -244,8 +255,10 @@ sumXc x1 y1 x2 y2 w u = (d * u + 1) * n * n * (w * w)
     n = y2 - y1
 
 sumYId : Z P -> Z P -> Z P -> Z P -> Z P -> Z P -> Bit
-sumYId x1 y1 x2 y2 w u = sumYu x1 y1 x2 y2 u * (d * w) * (d * w) * (d * w) == ny * (w * w * w) + zmul (d * u - 1) (sumYc x1 y1 x2 y2 w u)
-  where (_, ny, d) = addNum' x1 y1 x2 y2
+sumYId x1 y1 x2 y2 w u = zmul (zmul (zmul (sumYu x1 y1 x2 y2 u) dw) dw) dw == zmul ny (zmul (zmul w w) w) + zmul (zmul d u - 1) (sumYc x1 y1 x2 y2 w u)
+  where
+    (_, ny, d) = addNum' x1 y1 x2 y2
+    dw = zmul d w
 
 sumYc : Z P -> Z P -> Z P -> Z P -> Z P -> Z P -> Z P
 sumYc x1 y1 x2 y2 w u = n * (w * w * w) * ((x1 + x1 + x2) * d * d - n * n * (e * e + e + 1))
@@ -259,9 +272,13 @@ sumYc x1 y1 x2 y2 w u = n * (w * w * w) * ((x1 + x1 + x2) * d * d - n * n * (e *
 affOf : (Z P, Z P) -> Aff
 affOf (x, y) = (False, x, y)
 
-// jac's definition and a product as zmul, by their arguments.
+// jac's definition with its products as zmul, at z = 1, and a product
+// as zmul, by their arguments.
 jacDef : Z P -> Z P -> Z P -> Bit
-jacDef x y z = jac (x, y) z == (x * z * z, y * z * z * z, z)
+jacDef x y z = jac (x, y) z == (zmul (zmul x z) z, zmul (zmul (zmul y z) z) z, z)
+
+jacOne : Z P -> Z P -> Bit
+jacOne x y = jac (x, y) 1 == (x, y, 1)
 
 mulDef : Z P -> Z P -> Bit
 mulDef a b = a * b == zmul a b
@@ -371,3 +388,54 @@ cubeNz z = z != 0 ==> cube z != 0
 
 projZ : Z P -> Z P -> Z P -> Bit
 projZ x y z = (proj (x, y) z).2 == z
+
+/* -- the joins a coordinate at a time ----------------------------------------------- */
+
+// Z3 = d w, nonzero; X3 and Y3 the affine point's, scaled by Z3 = d w.
+dblZ3 : Z P -> Z P -> Z P -> Bit
+dblZ3 x y z = (z != 0 /\ y != 0) ==> (j.2 != 0 /\ j.2 == zmul (y + y) (z4 z))
+  where j = jdblZ (jac (x, y) z)
+
+dblX3 : Z P -> Z P -> Z P -> Bit
+dblX3 x y z = y != 0 ==> j.0 == zmul (zmul (dblXu x y (inv (y + y))) dw) dw
+  where
+    j = jdblZ (jac (x, y) z)
+    dw = zmul (y + y) (z4 z)
+
+dblY3 : Z P -> Z P -> Z P -> Bit
+dblY3 x y z = y != 0 ==> j.1 == zmul (zmul (zmul (dblYu x y (inv (y + y))) dw) dw) dw
+  where
+    j = jdblZ (jac (x, y) z)
+    dw = zmul (y + y) (z4 z)
+
+addZ3 : Z P -> Z P -> Z P -> Z P -> Z P -> Z P -> Bit
+addZ3 x1 y1 z1 x2 y2 z2 = (z1 != 0 /\ z2 != 0 /\ x1 != x2) ==> (j.2 != 0 /\ j.2 == zmul (x2 - x1) (wAdd z1 z2))
+  where j = jaddZ (jac (x1, y1) z1) (jac (x2, y2) z2)
+
+addX3 : Z P -> Z P -> Z P -> Z P -> Z P -> Z P -> Bit
+addX3 x1 y1 z1 x2 y2 z2 = x1 != x2 ==> j.0 == zmul (zmul (sumXu x1 y1 x2 y2 (inv (x2 - x1))) dw) dw
+  where
+    j = jaddZ (jac (x1, y1) z1) (jac (x2, y2) z2)
+    dw = zmul (x2 - x1) (wAdd z1 z2)
+
+addY3 : Z P -> Z P -> Z P -> Z P -> Z P -> Z P -> Bit
+addY3 x1 y1 z1 x2 y2 z2 = x1 != x2 ==> j.1 == zmul (zmul (zmul (sumYu x1 y1 x2 y2 (inv (x2 - x1))) dw) dw) dw
+  where
+    j = jaddZ (jac (x1, y1) z1) (jac (x2, y2) z2)
+    dw = zmul (x2 - x1) (wAdd z1 z2)
+
+maddZ3 : Z P -> Z P -> Z P -> Z P -> Z P -> Bit
+maddZ3 x1 y1 z1 x2 y2 = (z1 != 0 /\ x1 != x2) ==> (j.2 != 0 /\ j.2 == zmul (x2 - x1) (wMadd z1))
+  where j = jmaddZ (jac (x1, y1) z1) (x2, y2)
+
+maddX3 : Z P -> Z P -> Z P -> Z P -> Z P -> Bit
+maddX3 x1 y1 z1 x2 y2 = x1 != x2 ==> j.0 == zmul (zmul (sumXu x1 y1 x2 y2 (inv (x2 - x1))) dw) dw
+  where
+    j = jmaddZ (jac (x1, y1) z1) (x2, y2)
+    dw = zmul (x2 - x1) (wMadd z1)
+
+maddY3 : Z P -> Z P -> Z P -> Z P -> Z P -> Bit
+maddY3 x1 y1 z1 x2 y2 = x1 != x2 ==> j.1 == zmul (zmul (zmul (sumYu x1 y1 x2 y2 (inv (x2 - x1))) dw) dw) dw
+  where
+    j = jmaddZ (jac (x1, y1) z1) (x2, y2)
+    dw = zmul (x2 - x1) (wMadd z1)

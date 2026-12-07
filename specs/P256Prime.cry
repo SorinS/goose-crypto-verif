@@ -145,16 +145,6 @@ nPrime = prattOK /\ or [ c.0 == `N | c <- certs ]
 
 /* -- n G = inf, and Hasse's window -------------------------------------------------- */
 
-// The base point (FIPS 186-5).
-gx : Z P
-gx = fromInteger (toInteger (0x6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296 : [256]))
-
-gy : Z P
-gy = fromInteger (toInteger (0x4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5 : [256]))
-
-gA : Aff
-gA = (False, gx, gy)
-
 gOnCurve : Bit
 gOnCurve = onCurveA gA
 

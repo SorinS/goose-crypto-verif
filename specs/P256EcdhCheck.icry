@@ -1,0 +1,5 @@
+:l P256EcdhCheck.cry
+:set prover-stats=off
+specVector
+cVector
+refused
