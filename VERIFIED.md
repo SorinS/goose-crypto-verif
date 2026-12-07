@@ -35,7 +35,9 @@ optimizer and goose's C generation.
 | ML-KEM KeyGen, Encaps, Decaps (C) | `mlkem_kem` | their Cryptol forms | cites the K-PKE, matrix, decode12 and hash proofs | 2026-12-06, Linux x86-64, 49 min |
 | ML-KEM (Cryptol level) | `mlkem_kem_fips` | FIPS 203's internal algorithms and input checks | cites the K-PKE and SHA-3 proofs (25 citations) | 2026-12-06, Linux x86-64, 15 min |
 | X25519 field arithmetic mod 2²⁵⁵−19 (`fe_add`, `fe_sub`, `fe_sub_lazy`, `fe_carry`, `fe_mul`, `fe_sq`, `fe_mul_a24`, `fe_cswap`, `fe_from_bytes`, `fe_to_bytes`), and `fe_sqn`, `fe_invert` as their addition chain | `x25519_field` | Z p (`X25519Proof.cry`); `fe_to_bytes` the canonical encoding; `fe_invert` the ref10 chain in Z p (`invChainZ`), which `x25519_inv` shows is z^(p−2) | limb bounds per operation (`fe_mul`, `fe_sq`, `fe_mul_a24`, `fe_invert` below 2⁵⁴; `fe_sub` minuend below 2⁶³, subtrahend up to 2⁵⁵−304; outputs below 2⁵¹+2¹⁸); **admits** `mulInt`: a 64×64-bit product's integer value (Poly1305's) | 2026-12-06, macOS arm64, 3 min 40 s |
+| X25519 (`x25519`: clamping, the ladder, the inversion, the encoding) | `x25519` | RFC 7748 for every scalar and u; cryptol-specs' `Common::EC::Curve25519` for every scalar whose clamped value is below p (cryptol-specs reduces the scalar mod p, RFC 7748 does not: they differ on 32 scalars) | **admits** `mulInt` (through `x25519_field`, which it includes) | 2026-12-07, macOS arm64, 7 min 10 s |
 | X25519 inversion: `fe_invert`'s addition chain is z^(p−2) (Cryptol level) | `x25519_inv` | z ^^ (p−2) in Z p, as cryptol-specs' Curve25519 writes it | | 2026-12-06, macOS arm64, 11 s |
+| Ed25519 point addition and doubling (`ed_add`, `ed_dbl`) | `ed25519_point` | RFC 8032 §5.1.4 (`point_add`; the doubling up to the factor −1 on every coordinate, the same point), for reduced coordinates | **admits** `mulInt` (through `x25519_field`); `ED_D2` (2d) assumed in the start-up's table of constants, and checked to be 2d | 2026-12-07, macOS arm64, 4 min 11 s |
 
 "Linux x86-64": SAW 1.6 with its solvers, in an Ubuntu 24.04 container on
 the Linux test machine, four proofs at a time (so times there are under
@@ -49,6 +51,9 @@ real **admit** is a fact no proof here establishes; there are two, in
 bold in the Assumes column: `mulInt` and `recip 128 == 3303`.
 
 ## Partly verified
+
+- **X25519's wrappers** `x25519_base`, `x25519_keypair` and
+  `x25519_shared` are not proved; each calls the proved `x25519`.
 
 - **ChaCha20-Poly1305 decryption**: proved down to `Poly1305Limbs.cry`'s
   `aeadDecryptImpl`, not compared with an RFC 8439 decryption, which
@@ -65,8 +70,7 @@ the Linux box as they are written):
 
 | Primitive | goose-crypto | Notes |
 |---|---|---|
-| X25519 | `x25519` | the field arithmetic and the inversion (as z^(p−2)) are proved (above); next the ladder step, and `x25519` against RFC 7748 (cryptol-specs' `Common::EC::Curve25519`) |
-| Ed25519 | `ed25519` | shares X25519's field |
+| Ed25519 | `ed25519` | point addition and doubling proved (above); next the scalar multiplications (`ed_mul_base` with its table, `ed_mul`), which compose them and need the group law's associativity in some form, then encoding, decoding, the scalar arithmetic mod L and signing/verifying over SHA-512 (proved on main) |
 | P-256, P-384 (ECDH, ECDSA) | `ec`, `p256_table`, `mont` | Montgomery field arithmetic first |
 | RSA | `rsa`, `mont` | Montgomery multiplication and exponentiation |
 | Finite-field DH | `ffdh` | over the same modular arithmetic as RSA |
