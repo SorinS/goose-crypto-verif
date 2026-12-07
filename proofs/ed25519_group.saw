@@ -178,17 +178,26 @@ madd_step <- step "a mixed addition's step" (do {
     unfolding ["maddStep", "accOK"];
     step_tac;
   }) {{ \a acc q n m -> maddStep a acc q n m }};
-cadd_step <- step "a cached addition's step" (do {
-    a <- goal_intro "a"; acc <- goal_intro "acc"; q <- goal_intro "q"; n <- goal_intro "n"; m <- goal_intro "m";
+scale_rep <- step "a scaled point stands for its point" (do { unfolding ["rep", "scale"]; w4_unint_z3 ["zmul"]; }) {{ \b z -> z != 0 ==> rep (scale b z) b }};
+cached_step <- step "ed_cached's step" (do {
+    a <- goal_intro "a"; q <- goal_intro "q"; m <- goal_intro "m";
     goal_insert_and_specialize cached_ok [q];
-    goal_insert_and_specialize cadd_ok [acc, {{ edCached q }}];
-    goal_insert_and_specialize cadd_poly [{{ fzExt acc }}, {{ fzExt q }}];
-    goal_insert_and_specialize add_rep [{{ fzExt acc }}, {{ fzExt q }}, {{ mulAff n a }}, {{ mulAff m a }}];
+    unfolding ["cachedStep", "cachedOK", "accOK", "rep", "cachedZ"];
+    w4_unint_z3 (concat ["zadd", "zsub", "zmul"] (concat fe_un ["scale", "mulAff", "cachedBnd", "dRfc"]));
+  }) {{ \a q m -> cachedStep a q m }};
+cadd_step <- step "a cached addition's step" (do {
+    a <- goal_intro "a"; acc <- goal_intro "acc"; cq <- goal_intro "cq"; n <- goal_intro "n"; m <- goal_intro "m";
+    let z = {{ (fzExt cq).2 }};
+    let q = {{ scale (mulAff m a) (fzExt cq).2 }};
+    goal_insert_and_specialize cadd_ok [acc, cq];
+    goal_insert_and_specialize cadd_poly [{{ fzExt acc }}, q];
+    goal_insert_and_specialize scale_rep [{{ mulAff m a }}, z];
+    goal_insert_and_specialize add_rep [{{ fzExt acc }}, q, {{ mulAff n a }}, {{ mulAff m a }}];
     goal_insert_and_specialize group_hom [a, n, m];
     goal_insert_and_specialize group_hom [a, m, n];
-    unfolding ["caddStep", "accOK"];
-    step_tac;
-  }) {{ \a acc q n m -> caddStep a acc q n m }};
+    unfolding ["caddStep", "accOK", "cachedOK"];
+    unint_z3 (concat ["scale", "cachedBnd"] (concat fe_un grp_un));
+  }) {{ \a acc cq n m -> caddStep a acc cq n m }};
 p32_step <- step "extended to projective" (do {
     a <- goal_intro "a"; acc <- goal_intro "acc"; n <- goal_intro "n";
     goal_insert_and_specialize rep_32 [{{ fzExt acc }}, {{ mulAff n a }}];
@@ -223,5 +232,221 @@ dbl4_step <- step "four doublings" (do {
     goal_insert_and_specialize dbl2_step [a, r2, {{ (n + n) + (n + n) }}];
     goal_insert_and_specialize dbl3_step [a, r3, {{ ((n + n) + (n + n)) + ((n + n) + (n + n)) }}];
     unfolding ["dbl4Step", "dbl4L"];
-    unint_z3 (concat ["accOK", "acc2OK", "inRange"] (concat fe_un grp_un));
+    unint_z3 (concat ["accOK", "acc2OK"] (concat fe_un grp_un));
   }) {{ \a acc n -> dbl4Step a acc n }};
+
+/* -- ed_base_select's entries ------------------------------------------------------------ */
+
+sub_53 <- cite "proofs/ed25519_point.saw: fe_sub of values below 2^53 (sub53)" {{ \f g -> sub53 f g }};
+r53 <- step "a reduced value is below 2^53" (w4_unint_z3 []) {{ \(f : Fe) -> reduced f ==> b53 f }};
+z0 <- step "0's value" (do { unfolding ["fz", "val5", "ti", "feZeroL"]; w4_unint_z3 []; }) {{ fz feZeroL == 0 }};
+neg_nz <- step "the negated entry" (do {
+    q <- goal_intro "q";
+    goal_insert_and_specialize sub_53 [{{ feZeroL }}, {{ q.2 }}];
+    goal_insert_and_specialize r53 [{{ q.2 }}];
+    goal_insert z0;
+    unfolding ["negNZ", "negN", "feNeg", "redNiels", "fzNiels", "nielsNeg", "zsub"];
+    w4_unint_z3 ["feSub", "fz", "reduced"];
+  }) {{ \q -> negNZ q }};
+id_z <- step "the identity's entry" (do { unfolding ["nielsIdZ", "nielsId", "redNiels", "fzNiels", "niels", "affO", "feOneL", "feZeroL", "fz", "val5", "ti", "reduced"]; w4_unint_z3 ["dRfc"]; }) {{ nielsIdZ }};
+mul_neg <- step "[-n] a" (do { unfolding ["mulNeg", "mulAff"]; w4_unint_z3 ["mulNat", "affNeg"]; }) {{ \n a -> mulNeg n a }};
+
+// Digit e (each of -8 .. 8): ed_base_select by cases (bit vectors), then
+// its entry's value; then any digit.
+row_entries <- for (eval_list {{ [0 .. 7] : [8][64] }}) (\j -> prove_print (do { unfolding ["rowOK"]; w4_unint_z3 ["entryOK"]; }) {{ \tab i c -> rowOK tab i c ==> entryOK tab i c j }});
+let sel_digit e = do {
+    let ei = eval_int {{ (e + 8) : [64] }};
+    bits <- step (str_concat "ed_base_select by cases, digit + 8 = " (show ei)) (w4_unint_bitwuzla ["feNeg"]) {{ \tab i -> selBits tab i e }};
+    step (str_concat "ed_base_select's entry, digit + 8 = " (show ei)) (do {
+        tab <- goal_intro "tab"; i <- goal_intro "i"; c <- goal_intro "c";
+        goal_insert_and_specialize bits [tab, i];
+        if eval_bool {{ e == 0 }} then return () else
+            goal_insert_and_specialize (nth row_entries (eval_int {{ (if e <$ 0 then - e - 1 else e - 1) : [64] }})) [tab, i, c];
+        if eval_bool {{ e == 0 }} then do {
+            goal_insert id_z;
+            goal_insert_and_specialize mul_zero [{{ bAff }}];
+        } else if eval_bool {{ e <$ 0 }} then do {
+            let m = {{ toInteger (- e) * c }};
+            let j = {{ - e - 1 }};
+            goal_insert_and_specialize neg_nz [{{ entryN tab i j }}];
+            goal_insert_and_specialize nneg [{{ mulAff m bAff }}];
+            goal_insert_and_specialize mul_neg [m, {{ bAff }}];
+        } else return ();
+        unfolding ["selZ", "selSpec"];
+        w4_unint_z3 ["edBaseSelect", "entryN", "fz", "reduced", "feNeg", "mulAff", "niels", "nielsNeg", "affNeg", "affO", "bAff", "negN", "nielsId", "onCurve", "rowOK"];
+      }) {{ \tab i c -> selZ tab i c e }};
+};
+sel_zs <- for (eval_list {{ [ fromInteger (x - 8) | x <- [0 .. 16 : Integer] ] : [17][64] }}) sel_digit;
+sel_z <- step "ed_base_select's entry, any digit" (do {
+    tab <- goal_intro "tab"; i <- goal_intro "i"; c <- goal_intro "c"; e <- goal_intro "e";
+    for sel_zs (\t -> goal_insert_and_specialize t [tab, i, c]);
+    w4_unint_z3 ["edBaseSelect", "rowOK", "redNiels", "fzNiels", "mulAff", "niels", "bAff", "sToI"];
+  }) {{ \tab i c e -> selZ tab i c e }};
+
+/* -- the scalar ---------------------------------------------------------------------------- */
+
+digit_step <- step "a digit and its carry" (unint_z3 []) {{ \x c -> digitStep x c }};
+last_step <- step "the last digit" (unint_z3 []) {{ \x c -> lastStep x c }};
+byte_split <- step "a byte's nibbles" (unint_z3 []) {{ \b -> byteSplit b }};
+digits_range <- step "the digits are in -8 .. 8" (w4_unint_bitwuzla []) {{ \k -> k @ 31 < 128 ==> dRange (edDigits k) }};
+let raw k j = if eval_bool {{ (`j : Integer) % 2 == 0 }} then {{ zext (k @ (`j / 2 : Integer) && 15) : [64] }} else {{ zext (k @ (`j / 2 : Integer) >> 4) : [64] }};
+digits_sum <- step "the digits' sum is the scalar" (do {
+    k <- goal_intro "k";
+    for (eval_list {{ [0 .. 62] : [63][8] }}) (\jj -> do {
+        let j = eval_int jj;
+        goal_insert_and_specialize digit_step [raw k j, {{ digitCarries k @ (`j : Integer) }}];
+    });
+    goal_insert_and_specialize last_step [raw k 63, {{ digitCarries k @ (63 : Integer) }}];
+    for (eval_list {{ [0 .. 31] : [32][8] }}) (\ii -> goal_insert_and_specialize byte_split [{{ k @ ii }}]);
+    unfolding ["digitsSum", "edDigits", "digitCarries", "leInt", "digitStep", "lastStep", "byteSplit"];
+    unint_z3 [];
+  }) {{ \k -> digitsSum k }};
+d_int <- step "a digit's integer" (unint_z3 []) {{ \(d : [64]) -> (d <=$ 8 /\ d >=$ -8) ==> (-8 <= sToI d /\ sToI d <= 8) }};
+
+/* -- ed_mul_base: [k] B ----------------------------------------------------------------- */
+
+let ii n = {{ fromInteger `n : [64] }};
+let half_step h i = step (str_concat (str_concat "ed_mul_base, half " (show h)) (str_concat ", step " (show i))) (do {
+    tab <- goal_intro "tab"; e <- goal_intro "e"; a0 <- goal_intro "a0"; n0 <- goal_intro "n0";
+    let d = {{ e @ (2 * `i + `h : Integer) }};
+    let c = {{ (256 : Integer) ^^ (`i : Integer) }};
+    let acc = {{ mulBaseHalf tab e (`h : [64]) a0 @ (`i : Integer) }};
+    let n = {{ n0 + nsHalf e (`h : [64]) @ (`i : Integer) }};
+    goal_insert_and_specialize sel_z [tab, ii i, c, d];
+    goal_insert_and_specialize madd_step [{{ bAff }}, acc, {{ edBaseSelect tab (`i : [64]) (e @ (2 * `i + `h : Integer)) }}, n, {{ sToI (e @ (2 * `i + `h : Integer)) * 256 ^^ (`i : Integer) }}];
+    goal_insert o_rep;
+    for (eval_list {{ [0 .. 63] : [64][8] }}) (\jj -> goal_insert_and_specialize d_int [{{ e @ jj }}]);
+    unfolding ["halfStep", "mulBaseHalf", "nsHalf", "dRange", "pointORep"];
+    w4_unint_z3 ["accOK", "edToP3", "edMaddP1P1", "edBaseSelect", "rowOK", "mulAff", "bAff", "niels", "fz", "reduced", "sToI", "rep", "pointO", "affO", "onCurve"];
+  }) {{ \tab e a0 n0 -> halfStep tab e (`h : [64]) a0 n0 (`i : [64]) }};
+let steps32 h = for (eval_list {{ [0 .. 31] : [32][8] }}) (\i -> half_step h (eval_int i));
+half1 <- steps32 1;
+half0 <- steps32 0;
+init_ok <- step "the neutral element stands for [0] a" (do {
+    a <- goal_intro "a";
+    goal_insert_and_specialize mul_zero [a];
+    goal_insert o_rep;
+    unfolding ["initOK", "accOK", "pointORep", "edIdentityL", "feZeroL", "feOneL", "redExt", "fzExt"];
+    goal_eval_unint ["rep", "mulAff", "affO", "pointO", "onCurve", "bAff"];
+    unfolding ["pointO"];
+    w4_unint_z3 ["rep", "mulAff", "affO", "onCurve", "bAff"];
+  }) {{ \a -> initOK a }};
+half_start <- step "a half starts from its accumulator" (do { unfolding ["mulBaseHalf"]; w4_unint_z3 ["edToP3", "edMaddP1P1", "edBaseSelect"]; }) {{ \tab e h a0 -> mulBaseHalf tab e h a0 @ 0 == a0 }};
+chain_ok <- step "ed_mul_base's chain: [sum e_j 16^j] B" (do {
+    tab <- goal_intro "tab"; e <- goal_intro "e";
+    let acc1 = {{ mulBaseHalf tab e 1 edIdentityL @ 32 }};
+    let n1 = {{ 0 + nsHalf e 1 @ 32 }};
+    let a0 = {{ dbl4L (mulBaseHalf tab e 1 edIdentityL @ 32) }};
+    let n0 = {{ 16 * (0 + nsHalf e 1 @ 32) }};
+    goal_insert_and_specialize init_ok [{{ bAff }}];
+    goal_insert o_rep;
+    goal_insert_and_specialize half_start [tab, e, {{ 1 : [64] }}, {{ edIdentityL }}];
+    goal_insert_and_specialize half_start [tab, e, {{ 0 : [64] }}, a0];
+    for half1 (\t -> goal_insert_and_specialize t [tab, e, {{ edIdentityL }}, {{ 0 : Integer }}]);
+    goal_insert_and_specialize dbl4_step [{{ bAff }}, acc1, n1];
+    for half0 (\t -> goal_insert_and_specialize t [tab, e, a0, n0]);
+    for (eval_list {{ [0 .. 63] : [64][8] }}) (\jj -> goal_insert_and_specialize d_int [{{ e @ jj }}]);
+    unfolding ["chainOK", "tableOK", "dRange", "halfStep", "dbl4Step", "initOK", "pointORep"];
+    w4_unint_z3 ["accOK", "mulBaseHalf", "dbl4L", "rowOK", "edIdentityL", "bAff", "sToI", "onCurve", "rep", "pointO", "affO"];
+  }) {{ \tab e -> chainOK tab e }};
+mul_base_ok <- step "ed_mul_base's limb form is [k] B" (do {
+    tab <- goal_intro "tab"; k <- goal_intro "k";
+    goal_insert_and_specialize chain_ok [tab, {{ edDigits k }}];
+    goal_insert_and_specialize digits_range [k];
+    goal_insert_and_specialize digits_sum [k];
+    unfolding ["mulBaseOK", "edMulBaseL", "chainOK", "digitsSum"];
+    w4_unint_z3 ["accOK", "mulBaseHalf", "dbl4L", "tableOK", "dRange", "edDigits", "leInt", "sToI", "bAff", "edIdentityL"];
+  }) {{ \tab k -> mulBaseOK tab k }};
+
+/* -- ed_mul: [k] p ---------------------------------------------------------------------- */
+
+win_byte <- step "a byte's two windows" (unint_z3 []) {{ \b -> winByte b }};
+win_bound <- step "a window is below 16" (unint_z3 []) {{ \k w -> winBound k w }};
+win_sum <- step "the windows' sum is the scalar" (do {
+    k <- goal_intro "k";
+    for (eval_list {{ [0 .. 31] : [32][8] }}) (\ii -> goal_insert_and_specialize win_byte [{{ k @ ii }}]);
+    unfolding ["winSum", "mulWin", "leInt", "winByte"];
+    unint_z3 [];
+  }) {{ \k -> winSum k }};
+mul_sel <- step "the scan picks the window's entry" (w4_unint_bitwuzla []) {{ \tab win -> mulSelOK tab win }};
+tab_sel <- step "the table's entry for a window" (do {
+    unfolding ["tabSel", "tabOK"];
+    w4_unint_z3 ["cachedOK"];
+  }) {{ \tab a win -> tabSel tab a win }};
+id_cached <- step "the identity's cached form" (do {
+    a <- goal_intro "a";
+    goal_insert_and_specialize mul_zero [a];
+    unfolding ["idCachedOK", "cachedOK", "cachedBnd", "edCachedId", "feOneL", "feZeroL", "fzExt"];
+    goal_eval_unint ["mulAff", "affO", "dRfc"];
+    unfolding ["affO", "scale", "cachedZ", "zadd", "zsub", "zmul", "fz", "val5", "ti"];
+    w4_unint_z3 ["mulAff", "dRfc"];
+  }) {{ \a -> idCachedOK a }};
+dbl4_id <- step "the identity doubled four times" (w4_unint_z3 []) {{ dbl4IdOK }};
+let mul_un = ["accOK", "cachedOK", "edToP3", "edAddP1P1", "edCached", "mulAff", "rep", "onCurve", "fz", "reduced", "dbl4L", "mulSel"];
+pjs_ok <- step "ed_mul's multiples j p stand for [j] a" (do {
+    p <- goal_intro "p"; a <- goal_intro "a";
+    goal_insert_and_specialize mul_one [a];
+    goal_insert_and_specialize cached_step [a, p, {{ 1 : Integer }}];
+    for (eval_list {{ [1 .. 14] : [14][8] }}) (\jj -> do {
+        let j = eval_int jj;
+        goal_insert_and_specialize cadd_step [a, {{ mulPjs p @ (`j - 1 : Integer) }}, {{ edCached p }}, {{ `j : Integer }}, {{ 1 : Integer }}];
+    });
+    unfolding ["pjsOK", "mulPjs", "mulOne"];
+    w4_unint_z3 ["cachedOK", "edToP3", "edAddP1P1", "edCached", "mulAff", "rep", "onCurve", "fz", "reduced"];
+  }) {{ \p a -> (onCurve a /\ redExt p /\ rep (fzExt p) a) ==> pjsOK p a }};
+tab_ok <- step "ed_mul's table: entry j stands for [j] a" (do {
+    p <- goal_intro "p"; a <- goal_intro "a";
+    goal_insert_and_specialize id_cached [a];
+    for (eval_list {{ [0 .. 14] : [15][8] }}) (\jj -> do {
+        let j = eval_int jj;
+        goal_insert_and_specialize cached_step [a, {{ mulPjs p @ (`j : Integer) }}, {{ `j + 1 : Integer }}];
+    });
+    unfolding ["tabOK", "mulTab", "pjsOK", "idCachedOK", "mulPjs"];
+    w4_unint_z3 (concat ["edCachedId"] mul_un);
+  }) {{ \p a -> (onCurve a /\ pjsOK p a) ==> tabOK (mulTab p) a }};
+win_gen <- step "one of ed_mul's windows" (do {
+    k <- goal_intro "k"; p <- goal_intro "p"; a <- goal_intro "a"; w <- goal_intro "w"; acc <- goal_intro "acc"; n <- goal_intro "n";
+    let win = {{ mulWin k w }};
+    goal_insert_and_specialize dbl4_step [a, acc, n];
+    goal_insert_and_specialize win_bound [k, w];
+    goal_insert_and_specialize mul_sel [{{ mulTab p }}, win];
+    goal_insert_and_specialize tab_sel [{{ mulTab p }}, a, win];
+    goal_insert_and_specialize cadd_step [a, {{ dbl4L acc }}, {{ mulSel (mulTab p) (mulWin k w) }}, {{ 16 * n }}, {{ toInteger (mulWin k w) }}];
+    unfolding ["winGen"];
+    w4_unint_z3 (concat ["tabOK", "mulWin", "mulTab"] mul_un);
+  }) {{ \k p a w acc n -> winGen k p a w acc n }};
+win_first <- step "ed_mul's first window" (do {
+    k <- goal_intro "k"; p <- goal_intro "p"; a <- goal_intro "a";
+    let win = {{ mulWin k 63 }};
+    goal_insert_and_specialize init_ok [a];
+    goal_insert_and_specialize dbl4_step [a, {{ edIdentityL }}, {{ 0 : Integer }}];
+    goal_insert dbl4_id;
+    goal_insert_and_specialize win_bound [k, {{ 63 : [64] }}];
+    goal_insert_and_specialize mul_sel [{{ mulTab p }}, win];
+    goal_insert_and_specialize tab_sel [{{ mulTab p }}, a, win];
+    goal_insert_and_specialize cadd_step [a, {{ dbl4Id }}, {{ mulSel (mulTab p) win }}, {{ 0 : Integer }}, {{ toInteger (mulWin k 63) }}];
+    unfolding ["winFirst", "dbl4IdOK", "initOK"];
+    w4_unint_z3 (concat ["tabOK", "mulWin", "mulTab", "dbl4Id", "edIdentityL"] mul_un);
+  }) {{ \k p a -> winFirst k p a }};
+mul_chain <- step "ed_mul's loop: [the windows' sum] a" (do {
+    k <- goal_intro "k"; p <- goal_intro "p"; a <- goal_intro "a";
+    goal_insert_and_specialize pjs_ok [p, a];
+    goal_insert_and_specialize tab_ok [p, a];
+    goal_insert_and_specialize win_first [k, p, a];
+    for (eval_list {{ [1 .. 63] : [63][8] }}) (\tt -> do {
+        let t = eval_int tt;
+        goal_insert_and_specialize win_gen [k, p, a, {{ 63 - `t : [64] }}, {{ mulAccs k p @ (`t : Integer) }}, {{ nsWin k @ (`t : Integer) }}];
+    });
+    for (eval_list {{ [0 .. 63] : [64][8] }}) (\ww -> goal_insert_and_specialize win_bound [k, {{ zext ww : [64] }}]);
+    unfolding ["mulChainOK", "mulAccs", "nsWin"];
+    w4_unint_z3 (concat ["tabOK", "pjsOK", "mulWin", "mulTab", "dbl4Id", "edIdentityL"] mul_un);
+  }) {{ \k p a -> mulChainOK k p a }};
+mul_ok <- step "ed_mul's limb form is [k] p" (do {
+    k <- goal_intro "k"; p <- goal_intro "p"; a <- goal_intro "a";
+    goal_insert_and_specialize mul_chain [k, p, a];
+    goal_insert_and_specialize win_sum [k];
+    unfolding ["mulOK", "edMulL", "mulChainOK", "winSum", "nsWin"];
+    w4_unint_z3 ["accOK", "mulAccs", "mulWin", "leInt", "rep", "onCurve", "fz", "reduced"];
+  }) {{ \k p a -> mulOK k p a }};
+
+print "Proved: for reduced coordinates, goose-crypto's point formulas (Ed25519Point.cry's Z p forms) stand for the affine group law of -x^2 + y^2 = 1 + d x^2 y^2; ed_mul_base's limb form is [k] B for k < 2^255 and any table holding (j + 1) 256^i B, and ed_mul's is [k] p for any 32-byte k and p standing for a point on the curve, [k] being RFC 8032's point_mul; given fieldInv, complete and groupHom (ADMITTED), and proofs/ed25519_point.saw's theorems (cited)";

@@ -43,8 +43,12 @@ digitStep : [64] -> [64] -> Bit
 digitStep x c = (x < 16 /\ c <=$ 1 /\ c >=$ -1) ==>
     (sToI (v - (c' << 4)) == toInteger x + sToI c - 16 * sToI c' /\ c' <=$ 1 /\ c' >=$ -1 /\ v - (c' << 4) <=$ 8 /\ v - (c' << 4) >=$ -8)
   where
-    v = x + c
+    v = c + x
     c' = (v + 8) >>$ 4
+
+// The last digit: the nibble plus the carry, for a nibble below 8.
+lastStep : [64] -> [64] -> Bit
+lastStep x c = (x < 8 /\ c <=$ 1 /\ c >=$ -1) ==> (sToI (x + c) == toInteger x + sToI c /\ x + c <=$ 8 /\ x + c >=$ -8)
 
 byteSplit : [8] -> Bit
 byteSplit b = toInteger b == toInteger (b && 15) + 16 * toInteger (b >> 4)
@@ -71,15 +75,19 @@ negN (a, b, c) = (b, a, feNeg c)
 
 // ed_base_select by cases.
 selSpec : [3840][64] -> [64] -> [64] -> Niels
-selSpec tab i e = if e == 0 then nielsId else if e >$ 0 then entryN tab i (e - 1) else negN (entryN tab i (- e - 1))
+selSpec tab i e = if e >=$ 0 then pick e else negN (pick (- e))
+  where pick m = foldl (\q j -> if m == j + 1 then entryN tab i j else q) nielsId [0 .. 7 : [64]]
 
 selBits : [3840][64] -> [64] -> [64] -> Bit
 selBits tab i e = (i < 32 /\ e <=$ 8 /\ e >=$ -8) ==> edBaseSelect tab i e == selSpec tab i e
 
 // Row i of the table, c standing for 256^i: entry j is (j + 1) c B as
 // EdNiels, reduced.
+entryOK : [3840][64] -> [64] -> Integer -> [64] -> Bit
+entryOK tab i c j = redNiels (entryN tab i j) /\ fzNiels (entryN tab i j) == niels (mulAff (toInteger (j + 1) * c) bAff)
+
 rowOK : [3840][64] -> [64] -> Integer -> Bit
-rowOK tab i c = and [ redNiels (entryN tab i j) /\ fzNiels (entryN tab i j) == niels (mulAff (toInteger (j + 1) * c) bAff) | j <- [0 .. 7 : [64]] ]
+rowOK tab i c = and [ entryOK tab i c j | j <- [0 .. 7 : [64]] ]
 
 // The whole table, as Ed25519TableCheck.cry checks it of the program's.
 tableOK : [3840][64] -> Bit
@@ -116,10 +124,18 @@ maddStep : Aff -> Ext -> Niels -> Integer -> Integer -> Bit
 maddStep a acc q n m = (onCurve a /\ accOK acc n a /\ redNiels q /\ fzNiels q == niels (mulAff m a) /\ inRange n /\ inRange m /\ inRange (n + m)) ==>
     accOK (edToP3 (edMaddP1P1 acc q)) (n + m) a
 
-// ed_add_p1p1 then ed_to_p3 of ed_cached of a point that stands for [m] a.
+// A cached point (EdCached's bounds) that stands for [m] a.
+cachedOK : Ext -> Integer -> Aff -> Bit
+cachedOK cq m a = cachedBnd cq /\ fzExt cq == cachedZ (2 * dRfc) (scale (mulAff m a) (fzExt cq).2) /\ (fzExt cq).2 != 0
+
+// ed_cached of a point that stands for [m] a.
+cachedStep : Aff -> Ext -> Integer -> Bit
+cachedStep a q m = accOK q m a ==> cachedOK (edCached q) m a
+
+// ed_add_p1p1 then ed_to_p3 of a cached point that stands for [m] a.
 caddStep : Aff -> Ext -> Ext -> Integer -> Integer -> Bit
-caddStep a acc q n m = (onCurve a /\ accOK acc n a /\ accOK q m a /\ inRange n /\ inRange m /\ inRange (n + m)) ==>
-    accOK (edToP3 (edAddP1P1 acc (edCached q))) (n + m) a
+caddStep a acc cq n m = (onCurve a /\ accOK acc n a /\ cachedOK cq m a /\ inRange n /\ inRange m /\ inRange (n + m)) ==>
+    accOK (edToP3 (edAddP1P1 acc cq)) (n + m) a
 
 // The doublings: extended to projective, projective doubled to projective
 // or to extended.
@@ -137,6 +153,49 @@ dbl3Step a r n = (onCurve a /\ acc2OK r n a /\ inRange n /\ inRange (n + n)) ==>
 dbl4Step : Aff -> Ext -> Integer -> Bit
 dbl4Step a acc n = (onCurve a /\ accOK acc n a /\ inRange (16 * n)) ==> accOK (dbl4L acc) (16 * n) a
 
+/* -- the loops ------------------------------------------------------------------------- */
+
+dRange : [64][64] -> Bit
+dRange e = all (\d -> d <=$ 8 /\ d >=$ -8) e
+
+// ed_mul_base's halves: the multiples so far.
+nsHalf : [64][64] -> [64] -> [33]Integer
+nsHalf e h = ns
+  where ns = [0] # [ n + sToI (e @ (2 * i + h)) * 256 ^^ toInteger i | n <- ns | i <- [0 .. 31 : [64]] ]
+
+// Step i of half h, from [n0 + ns_i] B to [n0 + ns_(i+1)] B.
+halfStep : [3840][64] -> [64][64] -> [64] -> Ext -> Integer -> [64] -> Bit
+halfStep tab e h a0 n0 i = (rowOK tab i (256 ^^ toInteger i) /\ dRange e /\ h <= 1 /\ i < 32 /\
+                            - (2 ^^ 256 - 2 ^^ 252) < n0 /\ n0 < 2 ^^ 256 - 2 ^^ 252 /\
+                            accOK (accs @ i) (n0 + ns @ i) bAff) ==>
+                           accOK (accs @ (i + 1)) (n0 + ns @ (i + 1)) bAff
+  where
+    accs = mulBaseHalf tab e h a0
+    ns = nsHalf e h
+
+// ed_mul's table: entry j stands for [j] a.
+tabOK : [16]Ext -> Aff -> Bit
+tabOK tab a = and [ cachedOK (tab @ j) (toInteger j) a | j <- [0 .. 15 : [4]] ]
+
+pjsOK : Ext -> Aff -> Bit
+pjsOK p a = and [ accOK (mulPjs p @ j) (toInteger j + 1) a | j <- [0 .. 14 : [4]] ]
+
+// The scan of the table picks the window's entry.
+mulSelOK : [16]Ext -> [32] -> Bit
+mulSelOK tab win = win < 16 ==> mulSel tab win == tab @ win
+
+// ed_mul's windows: the multiples so far.
+nsWin : [32][8] -> [65]Integer
+nsWin k = ns
+  where ns = [0] # [ 16 * n + toInteger (mulWin k w) | n <- ns | w <- reverse [0 .. 63 : [64]] ]
+
+winStep : [32][8] -> Ext -> Aff -> [64] -> Bit
+winStep k p a t = (onCurve a /\ tabOK (mulTab p) a /\ t < 64 /\ 0 <= ns @ t /\ ns @ t < 2 ^^ (4 * toInteger t) /\ accOK (accs @ t) (ns @ t) a) ==>
+                  (accOK (accs @ (t + 1)) (ns @ (t + 1)) a /\ 0 <= ns @ (t + 1) /\ ns @ (t + 1) < 2 ^^ (4 * toInteger t + 4))
+  where
+    accs = mulAccs k p
+    ns = nsWin k
+
 /* -- the theorems -------------------------------------------------------------------------- */
 
 // ed_mul_base: [k] B, for any table that holds the multiples.
@@ -146,3 +205,41 @@ mulBaseOK tab k = (tableOK tab /\ k @ 31 < 128) ==> accOK (edMulBaseL tab k) (le
 // ed_mul: [k] p for p reduced, standing for a point a on the curve.
 mulOK : [32][8] -> Ext -> Aff -> Bit
 mulOK k p a = (onCurve a /\ redExt p /\ rep (fzExt p) a) ==> accOK (edMulL k p) (leInt k) a
+
+// ed_mul_base's chain for any digits in -8 .. 8: [sum e_j 16^j] B.
+chainOK : [3840][64] -> [64][64] -> Bit
+chainOK tab e = (tableOK tab /\ dRange e) ==>
+    accOK (mulBaseHalf tab e 0 (dbl4L (mulBaseHalf tab e 1 edIdentityL @ 32)) @ 32) (sum [ sToI d * 16 ^^ j | d <- e | j <- [0 .. 63 : Integer] ]) bAff
+
+// The neutral element stands for [0] a.
+initOK : Aff -> Bit
+initOK a = accOK edIdentityL 0 a
+
+// A byte's two windows.
+winByte : [8] -> Bit
+winByte b = toInteger b == toInteger (zext ((b >> 0) && 15) : [32]) + 16 * toInteger (zext ((b >> 4) && 15) : [32])
+
+winBound : [32][8] -> [64] -> Bit
+winBound k w = mulWin k w < 16 /\ toInteger (mulWin k w) < 16
+
+// The table's entry for a window.
+tabSel : [16]Ext -> Aff -> [32] -> Bit
+tabSel tab a win = (tabOK tab a /\ win < 16) ==> cachedOK (tab @ win) (toInteger win) a
+
+// The identity's cached form stands for [0] a.
+idCachedOK : Aff -> Bit
+idCachedOK a = cachedOK edCachedId 0 a
+
+// ed_mul's loop for a p that stands for a: [nsWin k @ 64] a.
+mulChainOK : [32][8] -> Ext -> Aff -> Bit
+mulChainOK k p a = (onCurve a /\ redExt p /\ rep (fzExt p) a) ==> accOK (mulAccs k p @ 64) (nsWin k @ 64) a
+
+// One of ed_mul's windows after the first: [16 n + win] a.
+winGen : [32][8] -> Ext -> Aff -> [64] -> Ext -> Integer -> Bit
+winGen k p a w acc n = (onCurve a /\ tabOK (mulTab p) a /\ 0 <= n /\ n < 2 ^^ 252 /\ accOK acc n a) ==>
+    accOK (edToP3 (edAddP1P1 (dbl4L acc) (mulSel (mulTab p) (mulWin k w)))) (16 * n + toInteger (mulWin k w)) a
+
+// The first: the identity doubled is dbl4Id, [win] a.
+winFirst : [32][8] -> Ext -> Aff -> Bit
+winFirst k p a = (onCurve a /\ tabOK (mulTab p) a) ==>
+    accOK (edToP3 (edAddP1P1 dbl4Id (mulSel (mulTab p) (mulWin k 63)))) (toInteger (mulWin k 63)) a
