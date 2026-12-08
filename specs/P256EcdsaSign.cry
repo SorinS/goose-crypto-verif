@@ -1,0 +1,90 @@
+/*
+ * P-256 ECDSA signing as FIPS 186-5 §6.4.1 defines it, with the per-message
+ * secret k from RFC 6979 §3.2's HMAC-DRBG (HMAC-SHA-256: cryptol-specs'
+ * HMAC_SHA256), on a 32-byte digest h (SHA-256's) and a private key d, 1 <=
+ * d <= n - 1.
+ *
+ * RFC 6979 at qlen = hlen = 256: one HMAC block per candidate, bits2int
+ * the block's integer. The DRBG's state (K, V) is seeded from d and h
+ * (§3.2 steps b-g); each try (step h) makes V = HMAC_K(V), takes k =
+ * bits2int(V), and signs with it unless k is not in [1, n - 1] (RFC 6979)
+ * or r = 0 or s = 0 (FIPS 186-5); a refused try reseeds (K = HMAC_K(V ||
+ * 0x00), V = HMAC_K(V)) and the next try follows. The signature is the
+ * first try's that is not refused (signSpec, by recursion over the tries:
+ * it need not terminate, and is used here only by evaluation and through
+ * its tries, tryAt).
+ *
+ * k^-1 mod n is k^(n - 2) mod n (MontExpProof.cry's powMod), as in
+ * P256Ecdsa.cry's verifySpec: for n prime (proofs/p256_prime.saw) it is the
+ * inverse (Fermat).
+ */
+module P256EcdsaSign where
+
+import P256Ec
+import P256Ecdh (os2i, limbs32)
+import P256Ecdsa (nm2C)
+import MontExpProof (powMod)
+import Primitive::Symmetric::MAC::HMAC::Instantiations::HMAC_SHA256 as HMAC
+
+type St = ([32][8], [32][8])
+
+// int2octets (RFC 6979 §2.3.3) at rlen = 256; bits2octets (§2.3.4).
+int2octets : Integer -> [32][8]
+int2octets x = split (fromInteger x)
+
+bits2octets : [32][8] -> [32][8]
+bits2octets h = int2octets (os2i h % `N)
+
+// §3.2 b-g: V = 0x01..., K = 0x00..., two rounds of K = HMAC_K(V || round
+// || int2octets(d) || bits2octets(h)), V = HMAC_K(V).
+seedRound : [32][8] -> [32][8] -> St -> [8] -> St
+seedRound x h1 (k, v) b = (k', HMAC::hmac k' v)
+  where k' = HMAC::hmac k (v # [b] # x # h1)
+
+seed : Integer -> [32][8] -> St
+seed d h = seedRound x h1 (seedRound x h1 (zero, repeat 0x01) 0x00) 0x01
+  where
+    x = int2octets d
+    h1 = bits2octets h
+
+// §3.2 h: a candidate, V = HMAC_K(V), k = bits2int(V); a refused one's
+// reseed, K = HMAC_K(V || 0x00), V = HMAC_K(V).
+candV : St -> [32][8]
+candV (k, v) = HMAC::hmac k v
+
+reseed : St -> St
+reseed (k, v) = (k', HMAC::hmac k' v')
+  where
+    v' = HMAC::hmac k v
+    k' = HMAC::hmac k (v' # [0x00])
+
+// The DRBG's state before try i.
+tryState : Integer -> [32][8] -> Integer -> St
+tryState d h i = if i <= 0 then seed d h else reseed (tryState d h (i - 1))
+
+// A try with candidate k: FIPS 186-5 §6.4.1 steps 3-11 on e = bits2int(h)
+// (P-256's n has 256 bits: the digest's integer). Refused unless 1 <= k
+// <= n - 1, r != 0 and s != 0.
+signWith : Integer -> [32][8] -> Integer -> (Bit, Integer, Integer)
+signWith d h k = (ok, r, s)
+  where
+    e = os2i h
+    rr = mulA k gA
+    r = fromZ rr.1 % `N
+    s = (powMod k nm2C `N * (e + r * d)) % `N
+    ok = 1 <= k /\ k < `N /\ r != 0 /\ s != 0
+
+tryAt : Integer -> [32][8] -> Integer -> (Bit, Integer, Integer)
+tryAt d h i = signWith d h (os2i (candV (tryState d h i)))
+
+// The signature r || s (32 bytes each), from the first try not refused.
+signFrom : Integer -> [32][8] -> Integer -> [64][8]
+signFrom d h i = if t.0 then int2octets t.1 # int2octets t.2 else signFrom d h (i + 1)
+  where t = tryAt d h i
+
+signSpec : Integer -> [32][8] -> [64][8]
+signSpec d h = signFrom d h 0
+
+// RFC 6979's k for (d, h): the first try's candidate not refused.
+nonceFrom : Integer -> [32][8] -> Integer -> Integer
+nonceFrom d h i = if (tryAt d h i).0 then os2i (candV (tryState d h i)) else nonceFrom d h (i + 1)

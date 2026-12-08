@@ -2,3 +2,4 @@
 :set prover-stats=off
 :prove combOK
 :prove vectorsOK
+:prove signOK

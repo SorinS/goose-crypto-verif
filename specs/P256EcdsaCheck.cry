@@ -8,11 +8,15 @@
  *   - verifyC (the C's computation, P256Ecdsa.cry) and verifySpec (FIPS
  *     186-5 §6.4.2) agree on RFC 6979 A.2.5's P-256 / SHA-256 signatures
  *     and on signatures to refuse, and with cryptol-specs' ECDSA (its
- *     verify on the message; ours on the message's SHA-256 digest).
+ *     verify on the message; ours on the message's SHA-256 digest);
+ *   - signSpec (FIPS 186-5 §6.4.1 with RFC 6979's k, P256EcdsaSign.cry)
+ *     makes RFC 6979 A.2.5's P-256 / SHA-256 signatures, with its k, and
+ *     they verify.
  */
 module P256EcdsaCheck where
 
 import P256Ecdsa
+import P256EcdsaSign (signSpec, nonceFrom)
 import P256Ecdh (decodePoint, os2i)
 import P256Ec
 import Primitive::Asymmetric::Signature::ECDSA::Instantiations::ECDSA_P256_SHA256 as CS
@@ -85,3 +89,16 @@ vectorsOK = verifyC pk dgSample sigSample /\ verifyC pk dgTest sigTest
     /\ ~ verifyC ([3] # drop`{1} pk) dgSample sigSample
     /\ agree pk dgSample sigSample /\ agree pk dgTest sigTest /\ agree pk dgSample (flipLast sigSample)
     /\ agree pk dgSample (zeroR sigSample) /\ agree pk dgSample (bigS sigSample) /\ agree pk dgTest sigSample
+
+/* -- signing: RFC 6979 A.2.5 ------------------------------------------------------------- */
+
+kSample : Integer
+kSample = toInteger 0xA6E3C57DD01ABE90086538398355DD4C3B17AA873382B0F24D6129493D8AAD60
+
+kTest : Integer
+kTest = toInteger 0xD16B6AE827F17175E040871A1C7EC3500192C4C92677336EC2537ACAEE0008E0
+
+signOK : Bit
+signOK = nonceFrom d dgSample 0 == kSample /\ signSpec d dgSample == sigSample
+    /\ nonceFrom d dgTest 0 == kTest /\ signSpec d dgTest == sigTest
+    /\ verifySpec pk dgSample (signSpec d dgSample) /\ verifySpec pk dgTest (signSpec d dgTest)
