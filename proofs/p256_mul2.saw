@@ -237,18 +237,20 @@ let mul2_cut = "__cutpoint__mul2#bignum_fx_mul2_jac_vartime_g6_318";
 
 // Entry k + 1 of the accumulators is mul2Step of entry k: for every k
 // (mul2Rec at the head's p), with mul2Step opaque; then at each k, in the
-// form the pass's goal has it (Cryptol's numbers normalized).
+// form the pass's goal has it: the next count a literal as the cut's spec
+// writes it (k1, not k + 1), Cryptol's numbers normalized.
 rec_p <- step "the accumulators' recurrence" (do { unfolding ["mul2RecP2", "accsP", "mul2AccsG", "stepP"]; w4_unint_z3 ["mul2Step", "jinfL"]; })
     {{ \one tab u1 odd naf p p1 -> mul2RecP2 one tab u1 odd naf p p1 }};
 let rule_at k = do {
+    let k1 = eval_int {{ `k + 1 : [64] }};
     let p = rewrite (cryptol_ss ()) {{ 257 - (`k : [64]) }};
-    let p1 = rewrite (cryptol_ss ()) {{ 257 - (`k + 1 : [64]) }};
+    let p1 = rewrite (cryptol_ss ()) {{ 257 - (`k1 : [64]) }};
     prove_print (do {
         one <- goal_intro "one"; tab <- goal_intro "tab"; u1 <- goal_intro "u1"; odd <- goal_intro "odd"; naf <- goal_intro "naf";
         goal_insert_and_specialize rec_p [one, tab, u1, odd, naf, p, p1];
         unfolding ["mul2RecP2"];
         w4_unint_z3 ["accsP", "stepP"];
-    }) (rewrite (cryptol_ss ()) {{ \one tab u1 odd naf -> accsP one tab u1 odd naf (257 - (`k + 1 : [64])) == stepP one tab u1 odd naf (accsP one tab u1 odd naf (257 - (`k : [64]))) (257 - (`k : [64])) }});
+    }) (rewrite (cryptol_ss ()) {{ \one tab u1 odd naf -> accsP one tab u1 odd naf (257 - (`k1 : [64])) == stepP one tab u1 odd naf (accsP one tab u1 odd naf (257 - (`k : [64]))) (257 - (`k : [64])) }});
 };
 
 let mul2_ovs = [jdbl, fromjac, fneg, jaddv, jmaddv, fiszero, comb];
