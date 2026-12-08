@@ -1,0 +1,80 @@
+// ed_double_mul_tab_vartime (C), the skip of the leading zero digits and
+// the whole function: the skip's cut proved at each i = -1 .. 255, each
+// using the one at i - 1 and the main loop's cut at i, which
+// proofs/ed25519_straus.saw proves at each position (cited, ASSUMED here
+// as specifications); then the whole function from i = 255, over
+// ed_naf_vartime's NAFs (cited). See proofs/ed25519_straus.saw.
+//
+// Build: GOOSE_FLAGS="--no-inline-fns -O0" scripts/bitcode.sh ed25519d
+// (with harness/ed25519d.cuts)
+
+include "ed25519_straus_common.saw";
+
+loop_cuts <- for (eval_list {{ [0 .. 255] : [256][16] }}) (\pp -> do {
+    let p = eval_int pp;
+    llvm_unsafe_assume_spec md dm_loop (dm_cut_spec false (pos p));
+});
+print "-- ASSUMED, as proved in proofs/ed25519_straus.saw: the main loop's cut at each position";
+
+/* -- the skip of the leading zero digits, a position at a time --------------------------- */
+
+// skipFrom at p is skipFrom at p - 1 when both digits at p are zero, the
+// main loop from p otherwise (at each p, the literals as the goals have
+// them).
+let skip_rule p = do {
+    let p1 = eval_int {{ `p - 1 : [16] }};
+    prove_print (do { unfolding ["skipFrom", "topNZ"]; w4_unint_z3 ["strausFrom"]; })
+        (norm {{ \t bn kn sn -> skipFrom t bn kn sn (`p : [64]) == (if kn @ (`p : [64]) == 0 /\ sn @ (`p : [64]) == 0 then skipFrom t bn kn sn ((`p : [64]) - 1) else strausFrom t bn kn sn `p p2Id) }});
+};
+// i = -1: the neutral element.
+skip_none <- cstep "ed_double_mul_tab_vartime's skip, i = -1" (llvm_verify md dm_skip [] true (dm_cut_spec true {{ (0 - 1) : [64] }})
+    (do { unfolding ["skipFrom", "topNZ"]; w4_unint_z3 (concat ["strausFrom"] pt_ops); }));
+rec skip_chain ps prev = if null ps then return prev else do {
+    let p = eval_int (head ps);
+    rule <- skip_rule p;
+    th <- cstep (str_concat "ed_double_mul_tab_vartime's skip, i = " (show p))
+        (llvm_verify md dm_skip (concat [prev, nth loop_cuts p] loop_ovs) true (dm_cut_spec true (pos p))
+            (do { simplify (cryptol_ss ()); simplify (addsimps [rule] empty_ss); unfolding ["p2Id"]; w4_unint_z3 (concat ["strausFrom", "skipFrom"] pt_ops); }));
+    skip_chain (tail ps) th;
+};
+skip_top <- skip_chain (eval_list {{ [0 .. 255] : [256][16] }}) skip_none;
+
+/* -- the whole function ------------------------------------------------------------------- */
+
+// ed_naf_vartime at w = 5 and 8: proofs/ed25519_naf.saw (cited).
+let naf_spec w = do {
+    k <- llvm_fresh_var "k" (llvm_array 32 byte);
+    kp <- llvm_alloc_readonly_aligned 1 (llvm_array 32 byte);
+    llvm_points_to kp (llvm_term k);
+    llvm_precond {{ k @ 31 < 128 }};
+    out <- s1 (llvm_alias "struct.a256_i8");
+    llvm_execute_func [out, kp, llvm_term {{ 32 : [64] }}, llvm_term {{ `w : [64] }}];
+    llvm_points_to out (llvm_struct_value [llvm_term {{ nafL k `w }}]);
+};
+naf5 <- llvm_unsafe_assume_spec md "bignum_ed_naf_vartime_g6_141" (naf_spec 5);
+naf8 <- llvm_unsafe_assume_spec md "bignum_ed_naf_vartime_g6_141" (naf_spec 8);
+digits_ok <- cite "proofs/ed25519_naf_value.saw: the NAFs' digits index the tables in range" (norm {{ \k s -> digitsOK (nafL k 5) (nafL s 8) == True }});
+
+// ed_double_mul_tab_vartime(k, tab, s): k and s of 32 bytes below 2^255
+// (ed_naf_vartime's asserts), tab any eight EdCached points: from i =
+// 255, skipFrom over the two NAFs.
+let dm_spec = do {
+    (soft, tab, bn, bn128) <- frame_pre;
+    k <- llvm_fresh_var "k" (llvm_array 32 byte);
+    kp <- llvm_alloc_readonly_aligned 1 (llvm_array 32 byte);
+    llvm_points_to kp (llvm_term k);
+    s <- llvm_fresh_var "s" (llvm_array 32 byte);
+    sp <- llvm_alloc_readonly_aligned 1 (llvm_array 32 byte);
+    llvm_points_to sp (llvm_term s);
+    llvm_precond {{ k @ 31 < 128 /\ s @ 31 < 128 }};
+    (t, tp) <- tab_in;
+    gsp <- llvm_fresh_var "gs_sp" i64;
+    out <- s1 (ext_t pt);
+    llvm_execute_func [out, kp, llvm_term {{ 32 : [64] }}, tp, sp, llvm_term {{ 32 : [64] }}, llvm_term gsp];
+    frame_post soft tab bn bn128;
+    llvm_points_to out (ext_val {{ skipFrom t bn (nafL k 5) (nafL s 8) 255 }});
+};
+sdm <- cstep "ed_double_mul_tab_vartime" (llvm_verify md "bignum_ed_double_mul_tab_vartime_g6" [naf5, naf8, skip_top] true dm_spec
+    (do { simplify (cryptol_ss ()); simplify (addsimps [digits_ok] empty_ss); w4_unint_z3 ["skipFrom", "nafL"]; }));
+
+print "Proved: the C of ed_double_mul_tab_vartime computes Ed25519Straus.cry's skipFrom over the NAFs of k (width 5) and s (width 8), each of its loops a pass at a time; given mulInt";
