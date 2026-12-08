@@ -28,8 +28,9 @@ else in the IR differs from clang's.
 | SHA-256, HMAC-SHA-256 (C), with RFC 6979's HMAC-DRBG lengths | `sha256_hash` | their Cryptol forms | | 2026-12-08, macOS arm64, 34 s |
 | SHA-256, HMAC-SHA-256 (Cryptol level) | `sha256_hash_fips` | cryptol-specs | | 2026-12-08, macOS arm64, 1 min 37 s |
 | SHA-512 compression (SHA-384's, SHA-512/224's and SHA-512/256's too) | `sha512` | FIPS 180-4 | rotation counts as goose-crypto passes them | 2026-12-06, macOS arm64, 29 s |
-| SHA-512, SHA-384, SHA-512/224, SHA-512/256, HMAC-SHA-512, HMAC-SHA-384 (C) | `sha512_hash` | their Cryptol forms | CPU without SHA-512 instructions or AVX2 (as SHA-256's) | 2026-12-06, macOS arm64, 1 min 54 s |
-| SHA-512 family, HMAC-SHA-512/384 (Cryptol level) | `sha512_hash_fips` | cryptol-specs | | 2026-12-06, macOS arm64, 4 min 2 s |
+| SHA-512, SHA-384, SHA-512/224, SHA-512/256, HMAC-SHA-512, HMAC-SHA-384 (C) | `sha512_hash` | their Cryptol forms | CPU without SHA-512 instructions or AVX2 (as SHA-256's) | 2026-12-08, macOS arm64, 2 min 33 s |
+| HMAC-SHA-384 and HMAC-SHA-512 through the allocation-free `hmac_sha512_3` (key, then a ‖ b ‖ c) and its callers `hmac_sha384_48`, `hmac_sha512_64` (C), at TLS 1.3's HKDF lengths | `hmac_sha512_3` | their Cryptol forms (`hmac384_3I`, `hmac512_3I`, `hmac384I`, `hmac512I`) | as `sha512_hash`; keys of at most 128 bytes; **assumes** `ct_zeroize` zeroes its buffer (a memset and an empty asm, as in `mlkem_kem`) | 2026-12-08, macOS arm64, 1 min 0 s |
+| SHA-512 family, HMAC-SHA-512/384, `hmac_sha512_3`'s forms (Cryptol level) | `sha512_hash_fips` | cryptol-specs | | 2026-12-08, macOS arm64, 6 min 41 s |
 | SHA-512 at every length 0 to 511 bytes (Cryptol level; for Ed25519 to cite) | `sha512_hash_lengths` | cryptol-specs | | 2026-12-06, Linux x86-64, 29 min |
 | SHA-1 compression | `sha1` | FIPS 180-4 | CPU without SHA-1 instructions or AVX2; proved on goose's -O0 bitcode (`sha1h.bc`), trusting goose's inliner | 2026-12-06, macOS arm64, 4 s |
 | SHA-1, HMAC-SHA-1 (C) | `sha1_hash` | their Cryptol forms | as above | 2026-12-06, macOS arm64, 11 s |
@@ -171,9 +172,10 @@ definition of `fix`), not an admit.
   kernels): not proved; the scalar paths they replace are.
 - **The SHA-2 hashes, SHA-1 and their HMACs** are proved at the lengths
   listed in the README (the C at 6 to 20 lengths each, every SHA-512
-  length up to 511 bytes at the Cryptol level), not at all lengths; and
-  `hmac_sha512_3` (`hmac_sha384_48`, `hmac_sha512_64`, HKDF's `_into`
-  paths) and SHA-224 not at all.
+  length up to 511 bytes at the Cryptol level), not at all lengths;
+  `hmac_sha512_3`, `hmac_sha384_48` and `hmac_sha512_64` at TLS 1.3's HKDF
+  lengths with keys of at most 128 bytes (a longer key, hashed first by
+  `sha384_48` or `sha512_64`, is not proved); SHA-224 not at all.
 - **The Montgomery kernels' CPU steps**: `cpu::mul_wide`, `cpu::add_carry`
   and `cpu::sub_borrow` are C (goose-crypto's `bignum/src/cpu.h`, compiled
   into each program). The Montgomery proofs cover them as clang compiles

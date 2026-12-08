@@ -96,10 +96,10 @@ let all_at what h0 d impl spec iname sname isspec isname ls = for ls (\n ->
     else hash_at what h0 d (impl n) (spec n) iname sname (isspec n) isname n);
 
 // The lengths: proofs/sha512_hash.saw's, and the HMACs' inner and outer
-// messages and long keys below. SHA-512's include Ed25519's: a 32-byte
+// messages and long keys below (proofs/hmac_sha512_3.saw's too). SHA-512's include Ed25519's: a 32-byte
 // seed, prefix || M and R || A || M (32 and 64 bytes before M).
-let l512c = {{ [0, 1, 32, 33, 34, 64, 65, 66, 96, 111, 112, 127, 128, 129, 160, 178, 192, 200, 213, 228, 239, 240, 256, 383] : [24][16] }};
-let l384c = {{ [0, 1, 111, 112, 128, 129, 160, 176, 178, 200, 228, 240, 255, 256] : [14][16] }};
+let l512c = {{ [0, 1, 32, 33, 34, 64, 65, 66, 96, 111, 112, 127, 128, 129, 160, 178, 192, 200, 213, 228, 239, 240, 256, 383, 142, 201, 215] : [27][16] }};
+let l384c = {{ [0, 1, 111, 112, 128, 129, 160, 176, 178, 200, 228, 240, 255, 256, 141, 142, 147, 150, 185, 192, 194, 195, 197, 199] : [24][16] }};
 let lshortc = {{ [0, 1, 111, 112, 128, 240] : [6][16] }};
 let ints t = for (eval_list t) (\x -> return (eval_int x));
 l512 <- ints l512c;
@@ -196,4 +196,59 @@ for [(64, 0), (64, 50), (128, 100), (20, 128)] (\(k, n) -> hmac512_at k n);
 hmac512_long_at 200 32;
 for [(48, 0), (48, 50), (128, 100), (20, 128)] (\(k, n) -> hmac384_at k n);
 hmac384_long_at 200 32;
-print "Proved: hash512I, hash384I, hash512_256I, hash512_224I, hmac512I and hmac384I are cryptol-specs' at the lengths proved in C";
+
+/* -- hmac_sha512_3 and its callers (proofs/hmac_sha512_3.saw) --------------------- */
+
+// HMAC at proofs/hmac_sha512_3.saw's key and message lengths: hmac_sha384_48
+// and hmac_sha512_64's, and hmac_sha512_3's with the message a || b || c.
+h384s <- for [(48, 13), (48, 14), (48, 19), (48, 22), (48, 32), (48, 48), (48, 57), (48, 64), (48, 66), (48, 67), (48, 69), (48, 71), (128, 48)]
+             (\(k, n) -> hmac384_at k n);
+h512s <- for [(64, 14), (64, 32), (64, 64), (64, 73), (64, 87), (128, 64)] (\(k, n) -> hmac512_at k n);
+// hmac_sha512_3's forms: hmac512_3I is hmac512I of a || b || c, and the
+// first 48 bytes of hmac384_3I hmac384I's (the inner hash cut to 48 bytes
+// in both); so they are cryptol-specs', by the HMAC theorem above at
+// (k, na + nb + nc) (hmac theorems listed as above, by message length).
+let hmac3_at bits k na nb nc rule = do {
+    let name = str_concat (str_concat "hmac_sha512_3, " (show bits)) (str_concat ", key, a, b, c bytes: "
+                 (show (eval_int {{ ((`k * 1000 + `na) * 1000 + `nb) * 1000 + `nc : [64] }})));
+    if eval_bool {{ `bits == (384 : [16]) }} then do {
+        cut <- step (str_concat name ": the first 48 bytes are hmac384I's") (do {
+            unfolding ["hmac3Is384", "hmac384_3I", "hmac384I", "hash384I"];
+            simplify (cryptol_ss ());
+            w4_unint_z3 ["hashFullI"];
+          }) {{ \(key : [k][8]) (a : [na][8]) (b : [nb][8]) (c : [nc][8]) -> hmac3Is384 key a b c }};
+        step (str_concat name ": cryptol-specs' HMAC-SHA-384") (do {
+            key <- goal_intro "key"; a <- goal_intro "a"; b <- goal_intro "b"; c <- goal_intro "c";
+            goal_insert_and_specialize cut [key, a, b, c];
+            goal_insert_and_specialize rule [key, {{ a # b # c }}];
+            unfolding ["hmac384_3IsSpec", "hmac3Is384", "hmac384IsSpec"];
+            simplify (cryptol_ss ());
+            beta_reduce_goal;
+            w4_unint_z3 ["hmac384_3I", "hmac384I", "specHmac384"];
+          }) {{ \(key : [k][8]) (a : [na][8]) (b : [nb][8]) (c : [nc][8]) -> hmac384_3IsSpec key a b c }};
+        return ();
+    } else do {
+        step (str_concat name ": cryptol-specs' HMAC-SHA-512") (do {
+            key <- goal_intro "key"; a <- goal_intro "a"; b <- goal_intro "b"; c <- goal_intro "c";
+            goal_insert_and_specialize rule [key, {{ a # b # c }}];
+            unfolding ["hmac512_3IsSpec", "hmac512_3I", "hmac512IsSpec"];
+            simplify (cryptol_ss ());
+            beta_reduce_goal;
+            w4_unint_z3 ["hmac512I", "specHmac512"];
+          }) {{ \(key : [k][8]) (a : [na][8]) (b : [nb][8]) (c : [nc][8]) -> hmac512_3IsSpec key a b c }};
+        return ();
+    };
+};
+hmac3_at 384 48 0 12 1 (nth h384s 0);
+hmac3_at 384 48 0 13 1 (nth h384s 1);
+hmac3_at 384 48 0 18 1 (nth h384s 2);
+hmac3_at 384 48 0 21 1 (nth h384s 3);
+hmac3_at 384 48 0 65 1 (nth h384s 8);
+hmac3_at 384 48 0 66 1 (nth h384s 9);
+hmac3_at 384 48 0 68 1 (nth h384s 10);
+hmac3_at 384 48 0 70 1 (nth h384s 11);
+hmac3_at 384 48 48 8 1 (nth h384s 6);
+hmac3_at 512 64 0 13 1 (nth h512s 0);
+hmac3_at 512 64 0 86 1 (nth h512s 4);
+hmac3_at 512 64 64 8 1 (nth h512s 3);
+print "Proved: hash512I, hash384I, hash512_256I, hash512_224I, hmac512I, hmac384I, hmac512_3I and hmac384_3I (its first 48 bytes) are cryptol-specs' at the lengths proved in C";

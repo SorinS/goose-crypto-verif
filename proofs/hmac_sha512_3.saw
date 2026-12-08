@@ -1,0 +1,98 @@
+// HMAC-SHA-512 and HMAC-SHA-384 through goose-crypto's allocation-free
+// helpers, in C: hmac_sha512_3(bits, key, a, b, c) (bits 384 or 512: the
+// key, then a || b || c as the message; HKDF-Expand's path in
+// hkdf_expand_into, with the previous block, the info and the counter) and
+// its callers hmac_sha384_48 and hmac_sha512_64 (HKDF-Extract's, in
+// hkdf_extract_into), at the lengths below, compute specs/SHA512Hash.cry's
+// hmac384_3I and hmac512_3I (hmac512I of a || b || c) and hmac384I and
+// hmac512I, which proofs/sha512_hash_fips.saw proves to be cryptol-specs'
+// HMAC_SHA384 and HMAC_SHA512 at the same lengths (hmac384_3IsSpec,
+// hmac512_3IsSpec, hmac384IsSpec, hmac512IsSpec).
+//
+// The lengths are TLS 1.3's key schedule's with SHA-384 (RFC 8446 §7.1;
+// goose-crypto's tls::schedule, through hkdf_*_into), and the same shapes
+// with SHA-512: Extract with a 48-byte salt (the zeros of an empty one, or
+// Derive-Secret's output) over a 32-, 48- or 64-byte secret (an X25519 or
+// P-256 shared secret; the zeros, a PSK or a P-384 one; X25519MLKEM768's),
+// and Expand's first block, a the empty previous block, c the counter, b
+// HkdfLabel (2 + 1 + "tls13 " and the label + 1 + the context: 12 for
+// "iv", 13 "key", 18 "finished", 21 "traffic upd", with the 48-byte
+// transcript hash 65 "derived", 66 "exporter", 68 "exp master", "res
+// master" and the binders, 70 the traffic secrets), and a second block
+// (a the first, 48 bytes). A key of at most 128 bytes: the path that
+// hashes a longer one first (sha384_48, sha512_64) is not proved.
+// harness_lengths384 and harness_lengths512 below list them; the specs
+// take any lengths, for proofs at others.
+//
+// Under them, the dispatcher sha512_blocks as in proofs/sha512_hash.saw
+// (proofs/sha512_c_common.saw, included: the CPU queries ASSUMED as on a
+// CPU with neither SHA-512 instructions nor AVX2); every call of it here
+// has one or two blocks. ct_zeroize, which wipes the pads and the inner
+// hash before the return (a memset and an empty asm, which SAW does not
+// execute), is ASSUMED to zero its buffer, as in proofs/mlkem_kem.saw.
+//
+// Build: GOOSE_FLAGS="--no-inline-fns -O0" scripts/bitcode.sh hmac3h
+
+enable_experimental;
+import "../specs/SHA512Compress.cry";
+import "../specs/SHA512Impl.cry";
+import "../specs/SHA512Hash.cry";
+
+m <- llvm_load_module "../build/hmac3h.bc";
+include "sha512_c_common.saw";
+
+// ASSUMED: ct_zeroize(b) sets b's n bytes to zero.
+let zeroize_spec n = do {
+    p <- llvm_alloc_aligned 1 (llvm_array n i8);
+    junk <- llvm_fresh_var "junk" (llvm_array n i8);
+    llvm_points_to p (llvm_term junk);
+    llvm_execute_func [p, llvm_term {{ `n : [64] }}];
+    llvm_points_to p (llvm_term {{ zero : [n][8] }});
+};
+
+// hmac_sha512_3(bits, key, a, b, c) into out, through the export.
+let hmac3_spec bits k na nb nc = do {
+    soft <- globals_pre;
+    (key, pk) <- array_in "key" k i8;
+    (a, pa) <- array_in "a" na i8;
+    (b, pb) <- array_in "b" nb i8;
+    (c, pc) <- array_in "c" nc i8;
+    out <- llvm_alloc_aligned 1 (llvm_array 64 i8);
+    llvm_execute_func [llvm_term {{ `bits : [64] }}, pk, llvm_term {{ `k : [64] }}, pa, llvm_term {{ `na : [64] }},
+                       pb, llvm_term {{ `nb : [64] }}, pc, llvm_term {{ `nc : [64] }}, out];
+    llvm_points_to out (llvm_term (if eval_bool {{ `bits == (384 : [16]) }} then {{ hmac384_3I key a b c }} else {{ hmac512_3I key a b c }}));
+    globals_post soft;
+};
+// hmac_sha384_48(key, msg) or hmac_sha512_64(key, msg) into out.
+let hmac_spec outlen k n result = do {
+    soft <- globals_pre;
+    (key, pk) <- array_in "key" k i8;
+    (msg, pm) <- array_in "msg" n i8;
+    out <- llvm_alloc_aligned 1 (llvm_array outlen i8);
+    llvm_execute_func [pk, llvm_term {{ `k : [64] }}, pm, llvm_term {{ `n : [64] }}, out];
+    llvm_points_to out (llvm_term (result key msg));
+    globals_post soft;
+};
+
+blocks_ovs <- sha512_blocks_ovs "bignum_sha512_blocks1_g6_17" "cpu_sha512_blocks_avx2_g3_13" "bignum_sha512_blocks_g6_6" [1, 2];
+zeroize_ovs <- for [64, 128] (\n -> llvm_unsafe_assume_spec m "bignum_ct_zeroize_g6" (zeroize_spec n));
+let ovs = concat blocks_ovs zeroize_ovs;
+let un = ["compressImpl"];
+
+// The lengths (key, a, b, c), as above.
+let harness_lengths384 = [(48, 0, 12, 1), (48, 0, 13, 1), (48, 0, 18, 1), (48, 0, 21, 1), (48, 0, 65, 1), (48, 0, 66, 1),
+                          (48, 0, 68, 1), (48, 0, 70, 1), (48, 48, 8, 1)];
+let harness_lengths512 = [(64, 0, 13, 1), (64, 0, 86, 1), (64, 64, 8, 1)];
+for harness_lengths384 (\(k, na, nb, nc) ->
+    step (str_concat "hmac_sha512_3, 384, key, a, b, c bytes: " (show (eval_int {{ ((`k * 1000 + `na) * 1000 + `nb) * 1000 + `nc : [64] }})))
+        (llvm_verify m "hmac_sha512_3_g" ovs true (hmac3_spec 384 k na nb nc) (w4_unint_z3 un)));
+for harness_lengths512 (\(k, na, nb, nc) ->
+    step (str_concat "hmac_sha512_3, 512, key, a, b, c bytes: " (show (eval_int {{ ((`k * 1000 + `na) * 1000 + `nb) * 1000 + `nc : [64] }})))
+        (llvm_verify m "hmac_sha512_3_g" ovs true (hmac3_spec 512 k na nb nc) (w4_unint_z3 un)));
+for [(48, 32), (48, 48), (48, 64), (128, 48)] (\(k, n) ->
+    step (str_concat "hmac_sha384_48, key and message bytes: " (show (eval_int {{ `k * 1000 + `n : [32] }})))
+        (llvm_verify m "hmac_sha384_48_g" ovs true (hmac_spec 48 k n (\key msg -> {{ hmac384I key msg }})) (w4_unint_z3 un)));
+for [(64, 32), (64, 64), (128, 64)] (\(k, n) ->
+    step (str_concat "hmac_sha512_64, key and message bytes: " (show (eval_int {{ `k * 1000 + `n : [32] }})))
+        (llvm_verify m "hmac_sha512_64_g" ovs true (hmac_spec 64 k n (\key msg -> {{ hmac512I key msg }})) (w4_unint_z3 un)));
+print "Proved: hmac_sha512_3, hmac_sha384_48 and hmac_sha512_64 compute hmac384_3I, hmac512_3I, hmac384I and hmac512I at the lengths above";
