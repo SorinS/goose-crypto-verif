@@ -49,6 +49,14 @@ let verify_spec = do {
     globals_post soft;
 };
 
+// rsa_bits(key) for a public key with a 2048-bit n: 2048 (an override, so
+// that emBits, emLen and the loops over them are concrete).
+let pub_bits_spec = do {
+    (n, r2, kp) <- pub_key true;
+    llvm_execute_func [kp];
+    llvm_return (llvm_term {{ 2048 : [64] }});
+};
+pbits <- cstep "rsa_bits, a 2048-bit public key" (llvm_verify m "bignum_rsa_bits_g6_117" [] true pub_bits_spec (w4_unint_z3 []));
 h2m <- hash2_c 32 4 2 3;
 mgf_v <- cstep "mgf1, SHA-256, 223 bytes from a 32-byte seed, at gs_sp 2"
     (llvm_verify m "bignum_mgf1_g6_521" [h2m] true (mgf1_spec 223 32 2) (w4_unint_z3 ["hashI"]));
@@ -56,7 +64,7 @@ hb72 <- hash_bits_c 72 2 4;
 psh <- cstep "pss_hash, SHA-256, a 32-byte salt, at gs_sp 3"
     (llvm_verify m "bignum_pss_hash_g6_328" [hb72] true (pss_hash_spec 2 3) (w4_unint_z3 ["hashI"]));
 ver <- cstep "rsa_verify_pss_digest, RSA-2048, e = 65537, SHA-256, salt 32"
-    (llvm_verify m "bignum_rsa_verify_pss_digest_g6" (concat pubw [mgf_v, psh, barrier]) false verify_spec
+    (llvm_verify m "bignum_rsa_verify_pss_digest_g6" (concat pubw [mgf_v, psh, barrier, pbits]) false verify_spec
         (w4_unint_z3 ["rsaPublicC", "hashI", "mgf1C"]));
 
 /* -- part 2: RSASSA-PSS-VERIFY -------------------------------------------------------- */

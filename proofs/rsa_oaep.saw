@@ -56,6 +56,14 @@ dp64 <- cstep "mont_modexp_public, limbs: 64, e = 65537, at gs_sp 6"
     (llvm_verify m "bignum_mont_modexp_public_g6_94" [kp32] true (modexp_public_spec 32 1 e65537 6) (w4_unint_z3 ["modExpPub64"]));
 pub_ok <- cstep "rsa_public_op_ct, r2 cached, x below n, result on stack 2, at gs_sp 3"
     (llvm_verify m "bignum_rsa_public_op_ct_g6_115" [dp64, barrier] true (public_op_spec_at true 2 3 true true) (w4_unint_z3 ["modExpPub64"]));
+// rsa_size(key) for a public key with a 2048-bit n: 256 (an override, so
+// that EM's length and the loops over it are concrete).
+let pub_size_spec = do {
+    (n, r2, kp) <- pub_key true;
+    llvm_execute_func [kp];
+    llvm_return (llvm_term {{ 256 : [64] }});
+};
+psz <- cstep "rsa_size, a 2048-bit public key" (llvm_verify m "bignum_rsa_size_g6_116" [] true pub_size_spec (w4_unint_z3 []));
 hb0 <- hash_bits_c 0 1 2;
 h2a <- hash2_c 32 4 2 3;
 h2b <- hash2_c 223 4 2 3;
@@ -64,7 +72,7 @@ mgf_db <- cstep "mgf1, SHA-256, 223 bytes from a 32-byte seed, at gs_sp 2"
 mgf_sd <- cstep "mgf1, SHA-256, 32 bytes from a 223-byte seed, at gs_sp 2"
     (llvm_verify m "bignum_mgf1_g6_521" [h2b] true (mgf1_spec 32 223 2) (w4_unint_z3 ["hashI"]));
 enc <- for mlens (\l -> cstep (str_concat "rsa_encrypt_oaep_with_seed, RSA-2048, e = 65537, SHA-256, message bytes: " (show l))
-    (llvm_verify m "bignum_rsa_encrypt_oaep_with_seed_g6" [pub_ok, hb0, mgf_db, mgf_sd] false (oaep_spec l)
+    (llvm_verify m "bignum_rsa_encrypt_oaep_with_seed_g6" [pub_ok, hb0, mgf_db, mgf_sd, psz] false (oaep_spec l)
         (w4_unint_z3 ["rsaPublicC", "mgf1C"])));    // lHash a constant: hashI evaluated
 
 
