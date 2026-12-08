@@ -1,0 +1,144 @@
+// Ed25519's point encoding and decoding (goose-crypto's ed_encode and
+// ed_decode, bignum/ed25519.goose), in C: on harness/ed25519d.goose's
+// bitcode, the C computes specs/Ed25519Codec.cry's limb forms, with the
+// field operations as overrides, proved here again on this bitcode with
+// proofs/x25519_field.saw's specs (included, with its theorems), and
+// fe_pow22523 (z^(2^252 - 3)), fe_invert, fe_neg, fe_eq and fe_is_odd
+// proved here. proofs/ed25519_codec_rfc.saw takes the limb forms to RFC
+// 8032 §5.1.2 and §5.1.3.
+//
+// ASSUMED: libc's memcmp, which SAW does not execute, returns 0 exactly
+// when its two 32-byte arguments are equal (fe_eq, and ed_decode's
+// comparisons of 32-byte encodings, call it). ED_D and ED_SQRTM1 are
+// assumed in the table of constants the program's start-up fills (as
+// ED_D2 is in proofs/ed25519_point.saw); Ed25519Codec.cry's edD and
+// edSqrtM1 are the source's limbs, which ed25519_codec_rfc.saw proves are
+// d and 2^((p - 1)/4).
+//
+// Build: GOOSE_FLAGS="--no-inline-fns -O0" scripts/bitcode.sh ed25519d
+
+include "x25519_field.saw";
+import "../specs/Ed25519Point.cry" (Ext);
+import "../specs/Ed25519Mul.cry" (feNeg, feOneL, feZeroL, edIdentityL);
+import "../specs/Ed25519Codec.cry";
+
+md <- llvm_load_module "../build/ed25519d.bc";
+// (i8 is a theorem's name in x25519_field.saw.)
+let byte = llvm_int 8;
+
+/* -- the field operations, on this bitcode ---------------------------------------------- */
+
+let ec_tac = w4_unint_z3 ["mulWide", "addCarry", "feMac", "reduceWide", "carryLimbs", "mul128"];
+dmw <- cstep "cpu::mul_wide" (llvm_verify md "cpu_mul_wide_g3" [] true mul_wide_spec (w4_unint_z3 []));
+dac <- cstep "cpu::add_carry" (llvm_verify md "cpu_add_carry_g3" [] true add_carry_spec (w4_unint_z3 []));
+dmac <- cstep "fe_mac" (llvm_verify md "bignum_fe_mac_g6" [dmw, dac] true mac_spec (w4_unint_z3 ["mulWide", "addCarry"]));
+dred <- cstep "fe_reduce_wide" (llvm_verify md "bignum_fe_reduce_wide_g6" [dac] true reduce_spec (w4_unint_z3 ["addCarry"]));
+dfmul <- cstep "fe_mul" (llvm_verify md "bignum_fe_mul_g6" [dmw, dmac, dred] true (fe2_spec {{ feMul }}) ec_tac);
+dfsq <- cstep "fe_sq" (llvm_verify md "bignum_fe_sq_g6" [dmw, dmac, dred] true (fe1_spec {{ feSq }}) ec_tac);
+dfadd <- cstep "fe_add" (llvm_verify md "bignum_fe_add_g6" [] true (fe2_spec {{ feAdd }}) ec_tac);
+dcl <- cstep "fe_carry_limbs" (llvm_verify md "bignum_fe_carry_limbs_g6" [] true carry_limbs_spec (w4_unint_z3 []));
+dfsub <- cstep "fe_sub" (llvm_verify md "bignum_fe_sub_g6" [dcl] true (fe2_spec {{ feSub }}) ec_tac);
+dfcarry <- cstep "fe_carry" (llvm_verify md "bignum_fe_carry_g6" [dcl] true carry_spec ec_tac);
+dffrom <- cstep "fe_from_bytes" (llvm_verify md "bignum_fe_from_bytes_g6" [] true from_bytes_spec ec_tac);
+dfto <- cstep "fe_to_bytes" (llvm_verify md "bignum_fe_to_bytes_g6" [dfcarry] true to_bytes_spec ec_tac);
+dfsqns <- for [2, 5, 10, 20, 50, 100] (\n ->
+    cstep (str_concat "fe_sqn, n = " (show n)) (llvm_verify md "bignum_fe_sqn_g6" [dfsq] true (sqn_spec n) (w4_unint_z3 ["feSq"])));
+let chain_ovs = concat [dfsq, dfmul] dfsqns;
+dfinv <- cstep "fe_invert" (llvm_verify md "bignum_fe_invert_g6" chain_ovs true (fe1_spec {{ feInvert }}) (w4_unint_z3 ["feSq", "feMul", "feSqn"]));
+// fe_pow22523: the inversion chain's values to z^(2^250 - 1), then two
+// squarings and a product.
+dfpow <- cstep "fe_pow22523" (llvm_verify md "bignum_fe_pow22523_g6" chain_ovs true (fe1_spec {{ fePow22523 }}) (w4_unint_z3 ["feSq", "feMul", "feSqn"]));
+dfneg <- cstep "fe_neg" (llvm_verify md "bignum_fe_neg_g6" [dfsub] true (fe1_spec {{ feNeg }}) (w4_unint_z3 ["feSub"]));
+
+/* -- assumed: memcmp ------------------------------------------------------------------- */
+
+// memcmp(a, b, 32): 0 exactly when the 32 bytes are equal.
+let memcmp_spec = do {
+    xa <- llvm_fresh_var "a" (llvm_array 32 byte);
+    pa <- llvm_alloc_readonly_aligned 1 (llvm_array 32 byte);
+    llvm_points_to pa (llvm_term xa);
+    xb <- llvm_fresh_var "b" (llvm_array 32 byte);
+    pb <- llvm_alloc_readonly_aligned 1 (llvm_array 32 byte);
+    llvm_points_to pb (llvm_term xb);
+    llvm_execute_func [pa, pb, llvm_term {{ 32 : [64] }}];
+    r <- llvm_fresh_var "r" (llvm_int 32);
+    llvm_postcond {{ (r == 0) == (xa == xb) }};
+    llvm_return (llvm_term r);
+};
+dmemcmp <- llvm_unsafe_assume_spec md "memcmp" memcmp_spec;
+
+/* -- fe_eq, fe_is_odd ------------------------------------------------------------------- */
+
+let eq_spec = do {
+    (f, fp) <- fe_in "f";
+    (g, gp) <- fe_in "g";
+    llvm_execute_func [fp, gp];
+    llvm_return (llvm_term {{ if feEq f g then 1 else 0 : [8] }});
+};
+let odd_spec = do {
+    (f, fp) <- fe_in "f";
+    llvm_execute_func [fp];
+    llvm_return (llvm_term {{ feIsOdd f }});
+};
+dfeq <- cstep "fe_eq" (llvm_verify md "bignum_fe_eq_g6" [dfto, dmemcmp] true eq_spec (w4_unint_z3 ["feToBytes"]));
+dfodd <- cstep "fe_is_odd" (llvm_verify md "bignum_fe_is_odd_g6" [dfto] true odd_spec (w4_unint_z3 ["feToBytes"]));
+
+/* -- ed_encode, ed_decode ------------------------------------------------------------- */
+
+let pt_t = llvm_alias "struct.bignum_EdPoint_g6";
+let ext_val t = llvm_struct_value [fe_val {{ t.0 }}, fe_val {{ t.1 }}, fe_val {{ t.2 }}, fe_val {{ t.3 }}];
+let ext_in name = do {
+    a <- llvm_fresh_var (str_concat name "0") (llvm_array 5 i64);
+    b <- llvm_fresh_var (str_concat name "1") (llvm_array 5 i64);
+    c <- llvm_fresh_var (str_concat name "2") (llvm_array 5 i64);
+    d <- llvm_fresh_var (str_concat name "3") (llvm_array 5 i64);
+    p <- llvm_alloc_readonly_aligned 1 pt_t;
+    llvm_points_to p (llvm_struct_value [fe_val a, fe_val b, fe_val c, fe_val d]);
+    return ({{ (a, b, c, d) }}, p);
+};
+let encode_spec = do {
+    (p, pp) <- ext_in "p";
+    out <- llvm_alloc_aligned 1 (llvm_alias "struct.a32_u8");
+    llvm_execute_func [out, pp];
+    llvm_points_to (llvm_field out "e") (llvm_term {{ edEncodeL p }});
+};
+let enc_un = ["feInvert", "feMul", "feToBytes", "feIsOdd"];
+denc <- cstep "ed_encode" (llvm_verify md "bignum_ed_encode_g6_1" [dfinv, dfmul, dfto, dfodd] true encode_spec (w4_unint_z3 enc_un));
+
+// ED_D and ED_SQRTM1, in goose's struct of globals: assumed to hold the
+// source's limbs, and restated after the call.
+let glob f = llvm_field (llvm_global "gs_globals_main") f;
+let consts = do {
+    llvm_points_to (glob "bignum_ED_D_g6") (fe_val {{ edD }});
+    llvm_points_to (glob "bignum_ED_SQRTM1_g6") (fe_val {{ edSqrtM1 }});
+};
+let decode_spec = do {
+    llvm_alloc_global "gs_globals_main";
+    consts;
+    s <- llvm_fresh_var "s" (llvm_array 32 byte);
+    sp <- llvm_alloc_readonly_aligned 1 (llvm_array 32 byte);
+    llvm_points_to sp (llvm_term s);
+    out <- llvm_alloc_aligned 1 pt_t;
+    okp <- llvm_alloc_aligned 1 byte;
+    llvm_execute_func [out, sp, llvm_term {{ 32 : [64] }}, okp];
+    consts;
+    llvm_points_to out (ext_val {{ (edDecodeL s).1 }});
+    llvm_points_to okp (llvm_term {{ if (edDecodeL s).0 then 1 else 0 : [8] }});
+};
+let dec_un = ["feFromBytes", "feToBytes", "feSq", "feSub", "feMul", "feAdd", "fePow22523", "feEq", "feNeg", "feIsOdd"];
+ddec <- cstep "ed_decode" (llvm_verify md "bignum_ed_decode_g6" [dffrom, dfto, dfsq, dfsub, dfmul, dfadd, dfpow, dfeq, dfneg, dfodd, dmemcmp] true decode_spec (w4_unint_z3 dec_un));
+
+/* -- fe_pow22523 in Z p ----------------------------------------------------------------- */
+
+// As fe_invert's in proofs/x25519_field.saw: the chain's value 10 (its
+// theorem i10 there), two squarings, the product with z.
+pow_zp <- step "fe_pow22523 in Z p: the chain's value 10, squared twice, times z" (do {
+    z <- goal_intro "z";
+    goal_insert_and_specialize i10 [z];
+    sqn sqn2 (tr z 10);
+    mul {{ feSqn`{2} (invTrace z @ 10) }} z;
+    unfolding ["pow22523Zp", "fePow22523"];
+    inv_tac;
+  }) {{ \z -> pow22523Zp z }};
+
+print "Proved: the C of ed_encode and ed_decode (with fe_pow22523, fe_invert, fe_neg, fe_eq, fe_is_odd and the field operations) computes Ed25519Codec.cry's edEncodeL and edDecodeL, given mulInt and memcmp (ASSUMED); fe_pow22523 in Z p is the chain to z^(2^250 - 1), squared twice, times z";
