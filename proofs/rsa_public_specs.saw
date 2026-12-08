@@ -35,21 +35,23 @@ let modexp_public_spec n l e sp = do {
 // The key: RsaPublicKey { n, e, r2 }, each a u32[..256] (a 16-bit length,
 // then 256 limbs, packed; written a field at a time: SAW's packed struct
 // values do not read back): n 64 limbs, e = [65537], r2 64 limbs (cached)
-// or none. The limbs past each length are any values.
+// or none. The limbs past each length are any values (each field one
+// fresh array, so that the spec can serve as an override).
 let l256_at p i l arr = do {
     llvm_points_to (llvm_elem (llvm_elem p i) 0) (llvm_term {{ `l : [16] }});
     llvm_points_to (llvm_elem (llvm_elem p i) 1) (llvm_term arr);
 };
 let pub_key cached = do {
-    n <- llvm_fresh_var "n" (llvm_array 64 i32);
-    nr <- llvm_fresh_var "n_rest" (llvm_array 192 i32);
-    er <- llvm_fresh_var "e_rest" (llvm_array 255 i32);
-    r2 <- llvm_fresh_var "r2" (llvm_array 64 i32);
-    r2r <- llvm_fresh_var "r2_rest" (llvm_array 192 i32);
+    nf <- llvm_fresh_var "n" (llvm_array 256 i32);
+    ef <- llvm_fresh_var "e" (llvm_array 256 i32);
+    r2f <- llvm_fresh_var "r2" (llvm_array 256 i32);
     kp <- llvm_alloc_readonly_aligned 1 (llvm_alias "struct.bignum_RsaPublicKey_g6");
-    l256_at kp 0 64 {{ n # nr }};
-    l256_at kp 1 1 {{ [65537] # er }};
-    l256_at kp 2 (if cached then 64 else 0) {{ r2 # r2r }};
+    l256_at kp 0 64 nf;
+    l256_at kp 1 1 ef;
+    l256_at kp 2 (if cached then 64 else 0) r2f;
+    let n = {{ take`{64} nf }};
+    let r2 = {{ take`{64} r2f }};
+    llvm_precond {{ ef @ 0 == 65537 }};
     llvm_precond {{ n ! 0 @ 0 }};              // a 2048-bit n: k = 256
     return (n, r2, kp);
 };

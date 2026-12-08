@@ -93,7 +93,7 @@ let crt_c kernel = do {
     cs <- cstep "ct_cond_sub, limbs: 32" (llvm_verify m "bignum_ct_cond_sub_g6_3" [barrier] true (ct_cond_sub_spec 32) (w4_unint_z3 []));
     madd <- cstep "ct_mod_add, limbs: 32" (llvm_verify m "bignum_ct_mod_add_g6_111" [cs] true (ct_mod_op_spec 32 {{ ctModAdd }}) (w4_unint_z3 ["ctCondSub"]));
     msub <- cstep "ct_mod_sub, limbs: 32" (llvm_verify m "bignum_ct_mod_sub_g6" [barrier] true (ct_mod_op_spec 32 {{ ctModSub }}) (w4_unint_z3 []));
-    cmul <- cstep "ct_mul, limbs: 32 by 32" (llvm_verify m "bignum_ct_mul_g6" [] true (ct_mul_spec 32 32) (w4_unint_bitwuzla []));
+    cmul <- cstep "ct_mul, limbs: 32 by 32" (llvm_verify m "bignum_ct_mul_g6" [] true (ct_mul_spec 32 32) (w4_unint_yices []));
     mm32 <- cite_spec "bignum_mont_mul_g6_47" (mont_mul32_spec 32);    // proofs/mont32.saw
     rds <- for [(64, 5), (64, 7), (32, 8)] (\(k, sp) -> cstep (str_concat (str_concat "mont_reduce, limbs: 32, x limbs: " (show k)) (str_concat ", gs_sp " (show sp)))
         (llvm_verify m "bignum_mont_reduce_g6_108" [mm32, madd] true (mont_reduce_spec 32 k sp) (w4_unint_z3 ["montMul32", "ctModAdd"])));
