@@ -1,0 +1,103 @@
+// goose-crypto's finite-field Diffie-Hellman exponentiation (bignum/ffdh.goose's
+// ffdh_modexp, under ffdh_keygen, base 2, and ffdh_shared, base the peer's
+// value) for a 2048-bit prime (group 14's length: 256 bytes, 64 limbs) and
+// a 256-bit secret exponent (32 bytes, the length goose-crypto's
+// ffdh_keygen takes at least 28 of), for a base of 1 byte (2) and of 256
+// bytes (a peer's value):
+//
+//   1. the C computes specs/FFDH.cry's ffdhC: the bytes as limbs, mont_r2
+//      (cited from proofs/mont_r2.saw), the dispatcher mont_modexp and the
+//      kernel mont_modexp64 at 32 64-bit limbs with an 8-limb exponent
+//      (their C proved here for this bitcode's instances, over mont_mul64
+//      and mont_sqr64, whose C is proved here too), the result as 256
+//      bytes on the caller's data stack;
+//   2. ffdhC is base^x mod p (FFDH.cry's ffdhI: MontExpProof.cry's powMod,
+//      x's bits from the top), for an odd p with a nonzero top limb and a
+//      base below p, from mont_exp_rsa.saw's modExpI and mont_r2.saw's
+//      montR2I (cited).
+//
+// The peer value's range check (ffdh_value_ok, RFC 7919 §5.1 / SP 800-56A's
+// 2 <= y <= p - 2) goes through BigInt, which no proof here covers.
+//
+// Build: GOOSE_FLAGS="--no-inline-fns -O0" scripts/bitcode.sh rsa
+
+include "rsa_common.saw";
+include "rsa_math.saw";
+include "ct_math.saw";
+import "../specs/RSAOps.cry";
+import "../specs/FFDH.cry";
+
+/* -- part 1: the C ------------------------------------------------------------------- */
+
+(cs32, mm32) <- mont64_c 32 "bignum_mont_mul64_g6_33" "bignum_cond_sub64_g6_34";
+sq32 <- mont_sqr64_c 32 "bignum_mont_sqr64_g6_75" cs32;
+kx32_8 <- cstep "mont_modexp64, limbs: 32, exponent limbs: 8"
+    (llvm_verify m "bignum_mont_modexp64_g6_72" [barrier, mm32, sq32] true (modexp64_spec 32 8) (w4_unint_z3 ["montMul64", "montSqr64"]));
+d64_8 <- cstep "mont_modexp, limbs: 64, exponent limbs: 8, at gs_sp 5"
+    (llvm_verify m "bignum_mont_modexp_g6_50" [kx32_8] true (modexp_spec 32 8 5) (w4_unint_z3 ["modExp64"]));
+r2_64 <- cite_spec "bignum_mont_r2_g6_1" (r2_spec 32 4);   // proofs/mont_r2.saw
+
+// ffdh_modexp(base, x, p) for p of 256 bytes, base of k bytes, x of 32,
+// at gs_sp 0: stacks 0 .. 5 (m, b, e, r2, mont_r2's scratch then r, the
+// dispatcher's); the result on gs_dst.
+let ffdh_spec k = do {
+    st <- stacks_at 0 6 528;
+    (b, bp) <- slice_in k i8 "base";
+    (x, xp) <- slice_in 32 i8 "x";
+    (p, pp) <- slice_in 256 i8 "p";
+    dst <- llvm_alloc (llvm_alias "struct.gs_stack");
+    buf <- llvm_alloc (llvm_array 256 i8);
+    llvm_points_to (llvm_elem dst 0) (llvm_elem buf 0);
+    rl <- llvm_alloc_aligned 1 i64;
+    llvm_precond {{ take`{4} p != zero }};
+    llvm_execute_func [bp, len k, xp, len 32, pp, len 256, dst, rl, llvm_term {{ 0 : [64] }}];
+    llvm_points_to buf (llvm_term {{ ffdhC`{k, 8} p b x }});
+    llvm_points_to (llvm_elem dst 0) (llvm_elem buf 256);
+    llvm_points_to rl (llvm_term {{ 256 : [64] }});
+    stacks_at_post 0 6 st;
+};
+let ffdh_c k = cstep (str_concat "ffdh_modexp, base bytes: " (show k))
+    (llvm_verify m "bignum_ffdh_modexp_g6" [d64_8, r2_64] true (ffdh_spec k) (w4_unint_z3 ["modExp64", "montR2"]));
+f1 <- ffdh_c 1;
+f256 <- ffdh_c 256;
+
+/* -- part 2: what ffdhC computes -------------------------------------------------------- */
+
+me32_8 <- cite "proofs/mont_exp_rsa.saw: modExpI at 32 limbs, exponent limbs 8"
+    {{ \(x : [64][32]) (e : [8][32]) m r2 -> modExpI`{32, 8} x e m r2 }};
+r2v <- cite "proofs/mont_r2.saw: montR2I at 64 limbs" {{ \(m : [64][32]) -> montR2I`{32} m }};
+vw64 <- val_wide 64;
+lt2048 <- lt_i 2048;
+sb64 <- start_bv 64;
+st64 <- start_i 64 sb64 vw64;
+lb <- step "the bytes as limbs, one number" (w4_unint_z3 []) {{ \(x : [256][8]) -> limbsBV`{64} x }};
+bb <- step "the limbs as bytes, one number" (w4_unint_z3 []) {{ \(r : [64][32]) -> bytesBV r }};
+cz <- step "a 2048-bit number's value, zero-extended" (do { unfolding ["zextB"]; sbv; }) {{ \(x : [2048]) -> zextB`{2048, 2048} x }};
+let ffdh_i k = do {
+    lk <- step (str_concat "the base's bytes as limbs, bytes: " (show k)) (w4_unint_z3 []) {{ \(x : [k][8]) -> limbsKBV`{64} x }};
+    zk <- step (str_concat "a zero extension's value, bits: " (show (eval_int {{ 8 * `k : [64] }}))) (do { unfolding ["zextB"]; sbv; })
+        {{ \(x : [8 * k]) -> zextB`{8 * k, 2048} x }};
+    step (str_concat "ffdh_modexp's value: base^x mod p, base bytes: " (show k)) (do {
+        p <- goal_intro "p"; b <- goal_intro "base"; x <- goal_intro "x";
+        let mm = {{ limbsFromBe`{64} p }};
+        let c = {{ limbsFromBeK`{64} b }};
+        let e = {{ limbsFromBe`{8} x }};
+        let y = {{ modExp64`{32, 8} (limbsFromBeK`{64} b) (limbsFromBe`{8} x) (limbsFromBe`{64} p) (montR2`{32} (limbsFromBe`{64} p)) }};
+        goal_insert_and_specialize me32_8 [c, e, mm, {{ montR2`{32} (limbsFromBe`{64} p) }}];
+        goal_insert_and_specialize r2v [mm];
+        goal_insert_and_specialize lb [p];
+        goal_insert_and_specialize lk [b];
+        goal_insert_and_specialize zk [{{ join b }}];
+        goal_insert_and_specialize bb [y];
+        for [c, mm, y] (\v -> goal_insert_and_specialize vw64 [v]);
+        goal_insert_and_specialize lt2048 [{{ zext (join b) : [2048] }}, {{ join p }}];
+        goal_insert_and_specialize st64 [mm];
+        unfolding ["ffdhI", "ffdhC", "modExpI", "montR2I", "limbsBV", "limbsKBV", "bytesBV", "valWide", "ltI", "startI", "zextB"];
+        beta_reduce_goal;
+        w4_unint_z3 ["ti", "val32", "wide", "modI", "powMod", "modExp64", "montR2"];
+      }) {{ \p (b : [k][8]) x -> ffdhI`{k, 8} p b x }};
+};
+fi1 <- ffdh_i 1;
+fi256 <- ffdh_i 256;
+
+print "Proved: the C of ffdh_modexp for a 2048-bit prime (odd, nonzero top limb), a 32-byte exponent and a base of 1 or 256 bytes below p computes base^x mod p as 256 bytes (FFDH.cry's ffdhI against MontExpProof.cry's powMod), given mont_exp_rsa.saw's and mont_r2.saw's cited theorems (so mulInt) and ct_barrier_u32";

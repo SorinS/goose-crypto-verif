@@ -1,0 +1,142 @@
+/*
+ * Montgomery multiplication on 32-bit limbs as goose-crypto computes it
+ * (bignum/mont.goose's mont_mul, the fallback for widths without a 64-bit
+ * kernel, and what mont_reduce, RSA's CRT and its blinding use), CIOS on
+ * a scratch of n + 2 limbs: each pass a row t + a b_i (each step in 64-bit
+ * arithmetic: t_j + a_j b_i + c, the low half kept, the high half
+ * carried), then mi = t_0 m0i mod 2^32 and the row (t + mi m) / 2^32, then
+ * ct_cond_sub. The functions are the C's steps; the statements below say
+ * what they compute (a b / R mod m, R = 2^(32 n)), as MontProof.cry says
+ * it of the 64-bit limbs.
+ */
+module Mont32 where
+
+import Poly1305Proof (ti)
+import MontProof (modI, pr)
+import MontExpProof (val32)
+import CtLimbs (ctCondSub)
+
+type W32 = 2 ^^ 32
+
+/* -- the C's steps ---------------------------------------------------------------------- */
+
+// t + a b + c in 64 bits: the low limb and the high half (the carry).
+mac32 : [32] -> [32] -> [32] -> [64] -> ([32], [64])
+mac32 t a b c = (drop s, s >> 32)
+  where s = (zext t : [64]) + (zext a : [64]) * zext b + c
+
+// The row t + a b_i: limbs and carry out.
+mulCarries32 : {n} (fin n) => [n][32] -> [32] -> [n][32] -> [n + 1][64]
+mulCarries32 a bi t = cs
+  where cs = [0] # [ (mac32 tj aj bi c).1 | tj <- t | aj <- a | c <- cs ]
+
+mulRow32 : {n} (fin n) => [n][32] -> [32] -> [n][32] -> ([n][32], [64])
+mulRow32 a bi t = ([ (mac32 tj aj bi c).0 | tj <- t | aj <- a | c <- cs ], cs ! 0)
+  where cs = mulCarries32 a bi t
+
+// The reduction row for limbs 1 .. n - 1, from the carry c0 of limb 0.
+redCarries32 : {k} (fin k) => [32] -> [k][32] -> [k][32] -> [64] -> [k + 1][64]
+redCarries32 mi m t c0 = cs
+  where cs = [c0] # [ (mac32 tj mi mj c).1 | tj <- t | mj <- m | c <- cs ]
+
+redRow32 : {k} (fin k) => [32] -> [k][32] -> [k][32] -> [64] -> ([k][32], [64])
+redRow32 mi m t c0 = ([ (mac32 tj mi mj c).0 | tj <- t | mj <- m | c <- cs ], cs ! 0)
+  where cs = redCarries32 mi m t c0
+
+// The reduction's first step: (t_0 + mi m_0) >> 32.
+red0C : [32] -> [32] -> [32] -> [64]
+red0C t0 mi m0 = ((zext t0 : [64]) + (zext mi : [64]) * zext m0) >> 32
+
+// A pass on the state (t, hi), hi = t[n] (t[n + 1] is the pass's own).
+pass32 : {n} (fin n, n >= 1) => [n][32] -> [n][32] -> [32] -> ([n][32], [32]) -> [32] -> ([n][32], [32])
+pass32 a m m0i (t, hi) bi = (t2 # [drop s3], tn1 + drop (s3 >> 32))
+  where
+    (t1, c) = mulRow32 a bi t
+    s = (zext hi : [64]) + c
+    tn = drop`{32} s
+    tn1 = drop`{32} (s >> 32)
+    mi = (t1 @ 0) * m0i
+    c0 = red0C (t1 @ 0) mi (m @ 0)
+    (t2, c2) = redRow32`{n - 1} mi (drop`{1} m) (drop`{1} t1) c0
+    s3 = (zext tn : [64]) + c2
+
+montLoop32 : {n} (fin n, n >= 1) => [n][32] -> [n][32] -> [n][32] -> [32] -> ([n][32], [32])
+montLoop32 a b m m0i = foldl (pass32 a m m0i) (zero, 0) b
+
+// mont_mul(r, a, b, m, m0i, t): the loop, then ct_cond_sub(t[..n], t[n], m).
+montMul32 : {n} (fin n, n >= 1) => [n][32] -> [n][32] -> [n][32] -> [32] -> [n][32]
+montMul32 a b m m0i = ctCondSub st.0 st.1 m
+  where st = montLoop32 a b m m0i
+
+/* -- what they compute -------------------------------------------------------------------- */
+
+stateVal32 : {n} (fin n) => ([n][32], [32]) -> Integer
+stateVal32 (t, hi) = val32 t + 2 ^^ (32 * `n) * ti hi
+
+// A step: exact in integers, the carry below 2^32.
+mac32I : [32] -> [32] -> [32] -> [64] -> Bit
+mac32I t a b c = ti c < `W32 ==> (ti s + `W32 * ti k == ti t + pr (ti a) (ti b) + ti c /\ 0 <= ti k /\ ti k < `W32)
+  where (s, k) = mac32 t a b c
+
+mulRow32I : {n} (fin n) => [n][32] -> [32] -> [n][32] -> Bit
+mulRow32I a bi t = val32 ts + 2 ^^ (32 * `n) * ti c == val32 t + pr (val32 a) (ti bi) /\ 0 <= ti c /\ ti c < `W32
+  where (ts, c) = mulRow32 a bi t
+
+redRow32I : {k} (fin k) => [32] -> [k][32] -> [k][32] -> [64] -> Bit
+redRow32I mi m t c0 = ti c0 < `W32 ==>
+    (val32 ts + 2 ^^ (32 * `k) * ti c == val32 t + pr (ti mi) (val32 m) + ti c0 /\ 0 <= ti c /\ ti c < `W32)
+  where (ts, c) = redRow32 mi m t c0
+
+// The reduction's first limb is cleared: t_0 + mi m_0 = c0 2^32.
+red0I32 : [32] -> [32] -> [32] -> Bit
+red0I32 t0 m0 m0i = m0i * m0 == 0 - 1 ==>
+    (`W32 * ti c0 == ti t0 + pr (ti mi) (ti m0) /\ 0 <= ti c0 /\ ti c0 < `W32)
+  where
+    mi = t0 * m0i
+    c0 = red0C t0 mi m0
+
+// A pass: 2^32 times the new state is the old one plus a b_i plus mi m,
+// for a state whose word above is at most 1.
+passMi : {n} (fin n, n >= 1) => [n][32] -> [32] -> ([n][32], [32]) -> [32] -> [32]
+passMi a m0i (t, hi) bi = ((mulRow32 a bi t).0 @ 0) * m0i
+
+pass32I : {n} (fin n, n >= 1) => [n][32] -> [n][32] -> [32] -> ([n][32], [32]) -> [32] -> Bit
+pass32I a m m0i st bi = (m0i * (m @ 0) == 0 - 1 /\ ti st.1 <= 1) ==>
+    (`W32 * stateVal32 st' == stateVal32 st + pr (val32 a) (ti bi) + pr (ti (passMi a m0i st bi)) (val32 m) /\ ti st'.1 <= 2)
+  where st' = pass32 a m m0i st bi
+
+// A product with a number split at a limb.
+prSplit32 : Integer -> Integer -> Integer -> Bit
+prSplit32 x a b = pr x (a + `W32 * b) == pr x a + `W32 * pr x b
+
+// The states before each pass and after the last; the multiple of m the
+// passes add.
+montStates32 : {n} (fin n, n >= 1) => [n][32] -> [n][32] -> [n][32] -> [32] -> [n + 1]([n][32], [32])
+montStates32 a b m m0i = scanl (pass32 a m m0i) (zero, 0) b
+
+montQ32 : {n} (fin n, n >= 1) => [n][32] -> [n][32] -> [n][32] -> [32] -> Integer
+montQ32 a b m m0i = foldr (\(st, bi) acc -> ti (passMi a m0i st bi) + `W32 * acc) 0 (zip (take`{n} sts) b)
+  where sts = montStates32 a b m m0i
+
+// R times the state after the loop is a b + Q m, given that every state's
+// word above is at most 1 (montBound32: true when a or b is below m).
+loopSum32 : {n} (fin n, n >= 1) => [n][32] -> [n][32] -> [n][32] -> [32] -> Integer
+loopSum32 a b m m0i = foldr (\(st, bi) acc -> pr (val32 a) (ti bi) + pr (ti (passMi a m0i st bi)) (val32 m) + `W32 * acc) 0
+                            (zip (take`{n} sts) b)
+  where sts = montStates32 a b m m0i
+
+sumW32 : {n} (fin n) => [n]Integer -> Integer
+sumW32 xs = foldr (\x acc -> x + `W32 * acc) 0 xs
+
+distribL32 : {n} (fin n) => Integer -> [n]Integer -> Bit
+distribL32 a xs = pr a (sumW32 xs) == foldr (\x acc -> pr a x + `W32 * acc) 0 xs
+
+distribR32 : {n} (fin n) => [n]Integer -> Integer -> Bit
+distribR32 xs a = pr (sumW32 xs) a == foldr (\x acc -> pr x a + `W32 * acc) 0 xs
+
+// The whole: r < m and r R = a b mod m, for m0i = -1/m mod 2^32 and a or
+// b below m.
+montMul32Mod : {n} (fin n, n >= 1) => [n][32] -> [n][32] -> [n][32] -> [32] -> Bit
+montMul32Mod a b m m0i = (m0i * (m @ 0) == 0 - 1 /\ (val32 a < val32 m \/ val32 b < val32 m)) ==>
+    (val32 r < val32 m /\ modI (val32 r * 2 ^^ (32 * `n)) (val32 m) == modI (val32 a * val32 b) (val32 m))
+  where r = montMul32 a b m m0i

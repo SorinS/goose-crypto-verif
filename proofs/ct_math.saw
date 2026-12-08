@@ -1,0 +1,218 @@
+// What goose-crypto's arithmetic on 32-bit limbs computes (specs/CtProof.cry),
+// included after proofs/rsa_common.saw and proofs/rsa_math.saw: each C form
+// of specs/CtLimbs.cry on the limbs taken as one bit-vector (bitwuzla),
+// then its integer value through shapes SBV's z3 relates at any width (a
+// concatenation, a zero-extended sum, a zero extension) and What4's z3 (a
+// comparison), the limbs' value val32 being the bit-vector's (valWide).
+
+import "../specs/CtProof.cry";
+
+let bwz = w4_unint_bitwuzla [];
+
+// The shapes, at the widths a proof asks for.
+let val_wide n = step (str_concat "the limbs' value is the number's, limbs: " (show n))
+    (do { unfolding ["valWide", "val32", "wide"]; sbv; }) {{ \(xs : [n][32]) -> valWide xs }};
+let lt_i w = step (str_concat "a comparison's meaning, bits: " (show w))
+    (do { unfolding ["ltI"]; w4_unint_z3 []; }) {{ \(x : [w]) y -> ltI x y }};
+let add_z w = step (str_concat "zero-extended sum, bits: " (show w))
+    (do { unfolding ["addZ"]; sbv; }) {{ \(x : [w]) y -> addZ x y }};
+let cat_b a b = step (str_concat (str_concat "concatenation, bits: " (show a)) (str_concat " " (show b)))
+    (do { unfolding ["catB"]; sbv; }) {{ \(x : [a]) (y : [b]) -> catB x y }};
+let zext_b w = step (str_concat "zero extension by a bit, bits: " (show w))
+    (do { unfolding ["zextB"]; sbv; }) {{ \(x : [w]) -> zextB`{w, w + 1} x }};
+let nonneg w = step (str_concat "a number is in [0, 2^w), bits: " (show w))
+    (do { unfolding ["ti"]; w4_unint_z3 []; }) {{ \(x : [w]) -> 0 <= ti x /\ ti x < 2 ^^ `w }};
+bit_i <- step "a bit's value" (do { unfolding ["bitI"]; sbv; }) {{ \h -> bitI h }};
+mod_2 <- step "below 2m, mod m by a subtraction" (do { unfolding ["mod2", "modI"]; w4_unint_z3 []; }) {{ \x mm -> mod2 x mm }};
+
+// The shapes at n limbs: (valWide, the comparison at 32 n + 1 bits, the
+// sum at 32 n, the concatenation of a bit and 32 n, zero extension, 32 n
+// bits not negative).
+let shapes n = do {
+    let w = eval_int {{ 32 * `n : [64] }};
+    vw <- val_wide n;
+    lt <- lt_i (eval_int {{ 32 * `n + 1 : [64] }});
+    az <- add_z w;
+    cb <- cat_b 1 w;
+    zb <- zext_b w;
+    nn <- nonneg w;
+    return (vw, lt, az, cb, zb, nn);
+};
+
+/* -- ct_cond_sub, ct_mod_double ------------------------------------------------------------ */
+
+let cond_sub_bv n = step (str_concat "ct_cond_sub as one number, limbs: " (show n)) bwz
+    {{ \(r : [n][32]) hi mm -> ctCondSubBV r hi mm }};
+let cond_sub_i n bv (vw, lt, az, cb, zb, nn) = step (str_concat "ct_cond_sub's value, limbs: " (show n)) (do {
+    r <- goal_intro "r"; hi <- goal_intro "hi"; mm <- goal_intro "m";
+    let res = {{ ctCondSub r hi mm }};
+    goal_insert_and_specialize bv [r, hi, mm];
+    for [res, r, mm] (\x -> goal_insert_and_specialize vw [x]);
+    goal_insert_and_specialize bit_i [hi];
+    goal_insert_and_specialize cb [{{ drop`{31} hi }}, {{ wide r }}];
+    goal_insert_and_specialize az [{{ wide (ctCondSub r hi mm) }}, {{ wide mm }}];
+    goal_insert_and_specialize lt [{{ drop`{31} hi # wide r }}, {{ zext (wide mm) : [32 * n + 1] }}];
+    goal_insert_and_specialize lt [{{ drop`{31} hi # wide r }}, {{ (zext (wide mm) : [32 * n + 1]) + zext (wide mm) }}];
+    goal_insert_and_specialize az [{{ wide mm }}, {{ wide mm }}];
+    goal_insert_and_specialize zb [{{ wide mm }}];
+    unfolding ["ctCondSubI", "ctCondSubBV", "valWide", "ltI", "bitI", "catB", "addZ", "zextB"];
+    beta_reduce_goal;
+    w4_unint_z3 ["ti", "ctCondSub", "wide", "val32"];
+  }) {{ \(r : [n][32]) hi mm -> ctCondSubI r hi mm }};
+
+let dbl_bv n = step (str_concat "the doubled limbs as one number, limbs: " (show n)) bwz {{ \(r : [n][32]) -> ctDblBV r }};
+let mod_double_i n csi dbv (vw, lt, az, cb, zb, nn) = step (str_concat "ct_mod_double's value, limbs: " (show n)) (do {
+    r <- goal_intro "r"; mm <- goal_intro "m";
+    let d = {{ dblLimbs r }};
+    let h = {{ dblTop r }};
+    goal_insert_and_specialize csi [d, h, mm];
+    goal_insert_and_specialize dbv [r];
+    for [d, r, mm] (\x -> goal_insert_and_specialize vw [x]);
+    goal_insert_and_specialize bit_i [h];
+    goal_insert_and_specialize cb [{{ drop`{31} (dblTop r) }}, {{ wide (dblLimbs r) }}];
+    goal_insert_and_specialize az [{{ wide r }}, {{ wide r }}];
+    goal_insert_and_specialize nn [{{ wide r }}];
+    goal_insert_and_specialize nn [{{ wide mm }}];
+    goal_insert_and_specialize nn [{{ wide (dblLimbs r) }}];
+    goal_insert_and_specialize mod_2 [{{ 2 * val32 r }}, {{ val32 mm }}];
+    unfolding ["modDoubleI", "ctModDouble", "ctCondSubI", "ctDblBV", "valWide", "bitI", "catB", "addZ", "mod2"];
+    beta_reduce_goal;
+    w4_unint_z3 ["ti", "ctCondSub", "wide", "val32", "dblLimbs", "dblTop", "modI"];
+  }) {{ \(r : [n][32]) mm -> modDoubleI r mm }};
+
+// ct_cond_sub's and ct_mod_double's values at n limbs.
+let ct_dbl_proofs n = do {
+    sh <- shapes n;
+    bv <- cond_sub_bv n;
+    csi <- cond_sub_i n bv sh;
+    dbv <- dbl_bv n;
+    mdi <- mod_double_i n csi dbv sh;
+    return (sh, csi, mdi);
+};
+
+/* -- mont_r2 ------------------------------------------------------------------------- */
+
+let start_bv n = step (str_concat "2^(32 (n - 1)) is below m, limbs: " (show n)) bwz {{ \(mm : [n][32]) -> startBV mm }};
+let start_i n sb vw = do {
+    ltw <- lt_i (eval_int {{ 32 * `n : [64] }});
+    step (str_concat "the doublings' start, limbs: " (show n)) (do {
+        mm <- goal_intro "m";
+        goal_insert_and_specialize sb [mm];
+        goal_insert_and_specialize vw [mm];
+        goal_insert_and_specialize vw [{{ r2Start`{n} }}];
+        goal_insert_and_specialize ltw [{{ wide (r2Start`{n}) }}, {{ wide mm }}];
+        unfolding ["startI", "startBV", "valWide", "ltI"];
+        beta_reduce_goal;
+        w4_unint_z3 ["val32"];
+      }) {{ \(mm : [n][32]) -> startI mm }};
+};
+
+// k doublings, one at a time: 2^(32 (n - 1) + k) mod m.
+let doubles_step n k = step (str_concat "  doubling " (show k)) (do {
+    unfolding ["doublesStep", "doubles"]; w4_unint_z3 ["ctModDouble"];
+  }) {{ \(mm : [n][32]) -> doublesStep mm `k }};
+let doubles_0 n st = step (str_concat "no doubling, limbs: " (show n)) (do {
+    mm <- goal_intro "m";
+    goal_insert_and_specialize st [mm];
+    goal_insert_and_specialize mod_reduced [{{ 2 ^^ (32 * (`n - 1)) : Integer }}, {{ val32 mm }}];
+    unfolding ["doublesI", "startI", "modReduced", "doubles"];
+    beta_reduce_goal;
+    w4_unint_z3 ["val32", "modI"];
+  }) {{ \(mm : [n][32]) -> doublesI mm 0 }};
+let doubles_next n k prev mdi st = do {
+    ds <- doubles_step n k;
+    step (str_concat "doublings: " (show (eval_int {{ `k + 1 : [64] }}))) (do {
+        mm <- goal_intro "m";
+        let x = {{ 2 ^^ (32 * (`n - 1) + `k) : Integer }};
+        let M = {{ val32 mm }};
+        goal_insert_and_specialize prev [mm];
+        goal_insert_and_specialize st [mm];
+        goal_insert_and_specialize ds [mm];
+        goal_insert_and_specialize mdi [{{ doubles mm `k }}, mm];
+        goal_insert_and_specialize div_mod [x, M];
+        goal_insert_and_specialize mod_idem [x, M];
+        goal_insert_and_specialize mod_cong [{{ modI (2 ^^ (32 * (`n - 1) + `k)) (val32 mm) }}, x, {{ 2 : Integer }}, M];
+        unfolding ["doublesI", "startI", "doublesStep", "modDoubleI", "divMod", "modIdem", "modCong"];
+        beta_reduce_goal;
+        w4_unint_z3 ["val32", "modI", "doubles", "ctModDouble"];
+      }) {{ \(mm : [n][32]) -> doublesI mm (`k + 1) }};
+};
+rec doubles_to n k i prev mdi st = if eval_bool {{ `i == (`k : [64]) }} then return prev
+    else do { nx <- doubles_next n i prev mdi st; doubles_to n k (eval_int {{ `i + 1 : [64] }}) nx mdi st; };
+
+// A Montgomery squaring of a representative, below m (mont_rsa.saw's
+// montMulMod, cited, and stepA).
+let sq_step n mu = step (str_concat "a Montgomery square represents the square, limbs: " (show n)) (do {
+    x <- goal_intro "x"; mm <- goal_intro "m"; m0i <- goal_intro "m0i"; s <- goal_intro "s"; ri <- goal_intro "ri";
+    let M = {{ valN mm }};
+    let R = {{ 2 ^^ (64 * `n) : Integer }};
+    goal_insert_and_specialize mu [x, x, mm, m0i];
+    goal_insert_and_specialize step_a [{{ valN (montMul64 x x mm m0i) }}, {{ valN x }}, {{ valN x }}, s, s, M, R, ri];
+    unfolding ["sqStep", "montMulMod", "montPre", "stepA"];
+    beta_reduce_goal;
+    w4_unint_z3 ["valN", "modI", "montMul64", "rep"];
+  }) {{ \(x : [n][64]) mm m0i s ri -> sqStep x mm m0i s ri }};
+
+// mont_r2 at n = 2N limbs: the doublings, R 2^a mod m loaded as 64-bit
+// limbs, which represents 2^a; s squarings; stored back. ri is the
+// Montgomery product of 1 and 1, so R ri = 1 mod m (montMulMod).
+let mont_r2_i n st0 dk mu sq = do {
+    let n2 = eval_int {{ 2 * `n : [64] }};
+    ld <- load64_i n;
+    st <- store64_i n;
+    vo <- val_one n;
+    vnn <- step (str_concat "a value is not negative, limbs: " (show n)) (do { unfolding ["valN", "ti"]; w4_unint_z3 []; })
+        {{ \(x : [n][64]) -> 0 <= valN x }};
+    let a = eval_int {{ (r2Exps`{2 * n}).0 }};
+    let s = eval_int {{ (r2Exps`{2 * n}).1 }};
+    let k = eval_int {{ 32 + (r2Exps`{2 * n}).0 }};
+    step (str_concat "mont_r2 is R^2 mod m, limbs: " (show n2)) (do {
+        m32 <- goal_intro "m";
+        let mm = {{ load64`{n} m32 }};
+        let m0i = {{ m0i64 (m32 @ 0) (m32 @ 1) }};
+        let M = {{ valN (load64`{n} m32) }};
+        let R = {{ 2 ^^ (64 * `n) : Integer }};
+        let ri = {{ valN (montMul64 ([1] # zero : [n][64]) ([1] # zero) (load64`{n} m32) (m0i64 (m32 @ 0) (m32 @ 1))) }};
+        let x0 = {{ load64`{n} (doubles m32 `k) }};
+        let xs = eval_list {{ take`{s + 1} (iterate (\x -> montMul64 x x (load64`{n} m32) (m0i64 (m32 @ 0) (m32 @ 1))) (load64`{n} (doubles m32 `k))) }};
+        let ss = eval_list {{ take`{s + 1} (iterate (\v -> v * v) (2 ^^ `a : Integer)) }};
+        goal_insert_and_specialize dk [m32];
+        goal_insert_and_specialize st0 [m32];
+        goal_insert_and_specialize ld [m32];
+        goal_insert_and_specialize ld [{{ doubles m32 `k }}];
+        goal_insert_and_specialize m0i_ok [{{ m32 @ 0 }}, {{ m32 @ 1 }}];
+        goal_insert_and_specialize mulq_def [m0i, {{ (load64`{n} m32) @ 0 }}];
+        goal_insert vo;
+        goal_insert_and_specialize mu [{{ [1] # zero : [n][64] }}, {{ [1] # zero : [n][64] }}, mm, m0i];
+        goal_insert_and_specialize div_mod [{{ 2 ^^ (64 * `n) * 2 ^^ `a : Integer }}, M];
+        goal_insert_and_specialize mod_idem [{{ 2 ^^ (64 * `n) * 2 ^^ `a : Integer }}, M];
+        for (eval_list {{ [0 .. s - 1] : [s][64] }}) (\j -> do {
+            let jj = eval_int j;
+            goal_insert_and_specialize sq [nth xs jj, mm, m0i, nth ss jj, ri];
+        });
+        let xl = nth xs s;
+        goal_insert_and_specialize st [xl];
+        goal_insert_and_specialize vnn [xl];
+        goal_insert_and_specialize mod_reduced [{{ valN xl }}, M];
+        unfolding ["montR2I", "montR2", "montSquare64", "doublesI", "startI", "load64I", "store64I", "m0iOK", "montMulMod", "montPre",
+                   "sqStep", "rep", "divMod", "modIdem", "modReduced"];
+        beta_reduce_goal;
+        w4_unint_z3 ["valN", "val32", "ti", "modI", "montMul64", "doubles", "store64", "m0i64", "mulq"];
+      }) {{ \(m32 : [2 * n][32]) -> montR2I`{n} m32 }};
+};
+
+// Everything at n = 2N limbs (N 64-bit limbs): mont_r2's value.
+let r2_math n = do {
+    let n2 = eval_int {{ 2 * `n : [64] }};
+    (sh, csi, mdi) <- ct_dbl_proofs n2;
+    let vw = (\(a, b, c, d, e, f) -> a) sh;
+    sb <- start_bv n2;
+    st <- start_i n2 sb vw;
+    d0 <- doubles_0 n2 st;
+    let k = eval_int {{ 32 + (r2Exps`{2 * n}).0 }};
+    dk <- doubles_to n2 k 0 d0 mdi st;
+    (sqm, mu) <- cite_mod n;
+    sq <- sq_step n mu;
+    r2 <- mont_r2_i n st dk mu sq;
+    return (sh, csi, mdi, r2);
+};

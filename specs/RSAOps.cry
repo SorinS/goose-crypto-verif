@@ -1,0 +1,65 @@
+/*
+ * goose-crypto's RSA operations (bignum/rsa.goose) above the exponentiation,
+ * as the C computes them, and what they compute (RFC 8017).
+ *
+ * The raw public operation (rsa_public_op_ct, under encryption and
+ * signature verification) on a k-byte string x, k the modulus' size: x's
+ * big-endian bytes as limbs (OS2IP), refused unless below n (RSAEP's and
+ * RSAVP1's range check), x^e mod n by mont_modexp_public, back to k
+ * big-endian bytes (I2OSP). r2 = R^2 mod n is the key's cached copy, or
+ * mont_r2's when the key has none.
+ */
+module RSAOps where
+
+import Poly1305Proof (ti)
+import MontProof (modI)
+import MontExp (modExpPub64, modExp64)
+import MontExpProof (val32, powMod)
+import CtLimbs (ctLt, montR2)
+import CtProof (wide)
+import RSAPrim (rsaep)
+
+/* -- bytes and limbs ------------------------------------------------------------------ */
+
+// limbs_from_be(dst, b) for b of 4 n bytes: OS2IP's number, little-endian
+// limbs.
+limbsFromBe : {n} (fin n) => [4 * n][8] -> [n][32]
+limbsFromBe x = reverse (split (join x))
+
+// be_from_limbs(out, src) for out of 4 n bytes: I2OSP's bytes.
+beFromLimbs : {n} (fin n) => [n][32] -> [4 * n][8]
+beFromLimbs r = split (join (reverse r))
+
+// As one number: the bytes' and the limbs' are the same bits.
+limbsBV : {n} (fin n) => [4 * n][8] -> Bit
+limbsBV x = wide (limbsFromBe`{n} x) == join x
+
+bytesBV : {n} (fin n) => [n][32] -> Bit
+bytesBV r = join (beFromLimbs r) == wide r
+
+// ct_lt(a, b): 1 when a < b as numbers.
+ctLtBV : {n} (fin n) => [n][32] -> [n][32] -> Bit
+ctLtBV a b = ctLt a b == (if wide a < wide b then 1 else 0)
+
+/* -- the public operation --------------------------------------------------------------- */
+
+// rsa_public_op_ct(key, x) for a key with n of 2N limbs, its top bit set
+// (so k = 8 N bytes), exponent e, and r2 its R^2 (cached, or mont_r2's):
+// the result for x below n.
+rsaPublicC : {N, L} (fin N, N >= 1, fin L, L >= 1) => [2 * N][32] -> [L][32] -> [2 * N][32] -> [8 * N][8] -> [8 * N][8]
+rsaPublicC n e r2 x = beFromLimbs (modExpPub64`{N, L} (limbsFromBe x) e n r2)
+
+// The same with r2 computed (a key with no cached r2).
+rsaPublicR2C : {N, L} (fin N, N >= 1, 64 >= width (64 * N), fin L, L >= 1) => [2 * N][32] -> [L][32] -> [8 * N][8] -> [8 * N][8]
+rsaPublicR2C n e x = rsaPublicC`{N, L} n e (montR2`{N} n) x
+
+// What it computes: I2OSP (RSAEP ((n, e), OS2IP x), k) for x below n, n
+// odd with a nonzero top limb, and r2 = R^2 mod n (the key's invariant).
+rsaPublicI : {N, L} (fin N, N >= 1, 64 >= width N, fin L, L >= 1) => [2 * N][32] -> [L][32] -> [2 * N][32] -> [8 * N][8] -> Bit
+rsaPublicI n e r2 x = (n @ 0 @ 31 /\ n ! 0 != 0 /\ join x < wide n
+                       /\ val32 r2 == modI (2 ^^ (64 * `N) * 2 ^^ (64 * `N)) (val32 n))
+    ==> ti (join (rsaPublicC`{N, L} n e r2 x)) == rsaep (val32 n) e (ti (join x))
+
+rsaPublicR2I : {N, L} (fin N, N >= 1, 64 >= width (64 * N), fin L, L >= 1) => [2 * N][32] -> [L][32] -> [8 * N][8] -> Bit
+rsaPublicR2I n e x = (n @ 0 @ 31 /\ n ! 0 != 0 /\ join x < wide n)
+    ==> ti (join (rsaPublicR2C`{N, L} n e x)) == rsaep (val32 n) e (ti (join x))

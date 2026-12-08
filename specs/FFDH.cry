@@ -1,0 +1,37 @@
+/*
+ * goose-crypto's finite-field Diffie-Hellman exponentiation
+ * (bignum/ffdh.goose's ffdh_modexp, under ffdh_keygen and ffdh_shared) as
+ * the C computes it, and what it computes: base^x mod p on big-endian
+ * byte strings, the result as long as p (I2OSP of OS2IP(base)^OS2IP(x)
+ * mod p). p is a group's prime (RFC 3526's MODP groups 14, 15, 16, as
+ * bignum/ffdh.goose has them), here of 2048 bits, but any odd p of that
+ * length with a nonzero top limb; mont_r2 makes its R^2, and the
+ * exponentiation runs every window of x.
+ */
+module FFDH where
+
+import Poly1305Proof (ti)
+import MontExp (modExp64)
+import MontExpProof (val32, powMod)
+import CtLimbs (montR2)
+import CtProof (wide)
+import RSAOps (limbsFromBe, beFromLimbs)
+
+// limbs_from_be(dst, b) for b of k <= 4 n bytes.
+limbsFromBeK : {n, k} (fin n, fin k, 32 * n >= 8 * k) => [k][8] -> [n][32]
+limbsFromBeK x = reverse (split (zext (join x) : [32 * n]))
+
+limbsKBV : {n, k} (fin n, fin k, 32 * n >= 8 * k) => [k][8] -> Bit
+limbsKBV x = wide (limbsFromBeK`{n} x) == zext (join x)
+
+// ffdh_modexp(base, x, p) for a 2048-bit p (256 bytes, 64 limbs), base of
+// k bytes, x of 4 L bytes.
+ffdhC : {k, L} (fin k, 2048 >= 8 * k, fin L, L >= 1) => [256][8] -> [k][8] -> [4 * L][8] -> [256][8]
+ffdhC p base x = beFromLimbs (modExp64`{32, L} (limbsFromBeK`{64} base) (limbsFromBe`{L} x) m (montR2`{32} m))
+  where m = limbsFromBe`{64} p
+
+// base^x mod p, x's bits from the top (MontExpProof.cry's powMod), for an
+// odd p with a nonzero top limb and base below p.
+ffdhI : {k, L} (fin k, 2048 >= 8 * k, fin L, L >= 1) => [256][8] -> [k][8] -> [4 * L][8] -> Bit
+ffdhI p base x = (p @ 255 @ 7 /\ (take`{4} p) != zero /\ zext (join base) < join p)
+    ==> ti (join (ffdhC`{k, L} p base x)) == powMod (ti (join base)) (limbsFromBe`{L} x) (ti (join p))
