@@ -1,0 +1,90 @@
+// The RSA public operation's specifications on build/rsa.bc, included by
+// proofs/rsa_public.saw and proofs/rsa_pkcs1.saw after rsa_common.saw.
+
+// mont_modexp_public64(r, x, e, m, r2, z) at N limbs for the exponent e (a
+// term), z zero (proofs/mont_exp_common.saw's spec).
+let modexp_pub64_spec n l e = do {
+    let n2 = eval_int {{ 2 * `n : [64] }};
+    rp <- slice_out n2 i32;
+    (x, xp) <- slice_in n2 i32 "x";
+    ep <- llvm_alloc_readonly_aligned 1 (llvm_array l i32);
+    llvm_points_to ep (llvm_term e);
+    (mm, mp) <- slice_in n2 i32 "m";
+    (r2, r2p) <- slice_in n2 i32 "r2";
+    zp <- zero_limbs_by_value n;
+    llvm_execute_func [rp, len n2, xp, len n2, ep, len l, mp, len n2, r2p, len n2, zp];
+    llvm_points_to rp (llvm_term {{ modExpPub64`{n, l} x e mm r2 }});
+};
+// mont_modexp_public(r, x, e, m, m0i, r2) at n = 2N limbs with gs_sp = sp
+// (proofs/mont_modexp.saw's spec, on this bitcode's stacks).
+let modexp_public_spec n l e sp = do {
+    let n2 = eval_int {{ 2 * `n : [64] }};
+    st <- stacks_at sp 1 8;
+    rp <- slice_out n2 i32;
+    (x, xp) <- slice_in n2 i32 "x";
+    ep <- llvm_alloc_readonly_aligned 1 (llvm_array l i32);
+    llvm_points_to ep (llvm_term e);
+    (mm, mp) <- slice_in n2 i32 "m";
+    m0i <- llvm_fresh_var "m0i" i32;
+    (r2, r2p) <- slice_in n2 i32 "r2";
+    llvm_execute_func [rp, len n2, xp, len n2, ep, len l, mp, len n2, llvm_term m0i, r2p, len n2, llvm_term {{ `sp : [64] }}];
+    llvm_points_to rp (llvm_term {{ modExpPub64`{n, l} x e mm r2 }});
+    stacks_at_post sp 1 st;
+};
+
+// The key: RsaPublicKey { n, e, r2 }, each a u32[..256] (a 16-bit length,
+// then 256 limbs, packed; written a field at a time: SAW's packed struct
+// values do not read back): n 64 limbs, e = [65537], r2 64 limbs (cached)
+// or none. The limbs past each length are any values.
+let l256_at p i l arr = do {
+    llvm_points_to (llvm_elem (llvm_elem p i) 0) (llvm_term {{ `l : [16] }});
+    llvm_points_to (llvm_elem (llvm_elem p i) 1) (llvm_term arr);
+};
+let pub_key cached = do {
+    n <- llvm_fresh_var "n" (llvm_array 64 i32);
+    nr <- llvm_fresh_var "n_rest" (llvm_array 192 i32);
+    er <- llvm_fresh_var "e_rest" (llvm_array 255 i32);
+    r2 <- llvm_fresh_var "r2" (llvm_array 64 i32);
+    r2r <- llvm_fresh_var "r2_rest" (llvm_array 192 i32);
+    kp <- llvm_alloc_readonly_aligned 1 (llvm_alias "struct.bignum_RsaPublicKey_g6");
+    l256_at kp 0 64 {{ n # nr }};
+    l256_at kp 1 1 {{ [65537] # er }};
+    l256_at kp 2 (if cached then 64 else 0) {{ r2 # r2r }};
+    llvm_precond {{ n ! 0 @ 0 }};              // a 2048-bit n: k = 256
+    return (n, r2, kp);
+};
+// The result's destination: the caller's stack gs_dst (its top into a
+// region of n bytes) and the length gs_rl.
+let dest n = do {
+    dst <- llvm_alloc (llvm_alias "struct.gs_stack");
+    buf <- llvm_alloc (llvm_array n i8);
+    llvm_points_to (llvm_elem dst 0) (llvm_elem buf 0);
+    rl <- llvm_alloc_aligned 1 i64;
+    return (dst, buf, rl);
+};
+
+// rsa_public_op_ct(key, x) for a 256-byte x at gs_sp = sp: stacks sp ..
+// sp + 3 (c, r2n, m and mont_r2's scratch; the dispatcher's); the result
+// on gs_dst, its own allocation (dsti < 0) or stack dsti of the same array.
+let public_op_spec_at on_stack dsti sp cached below = do {
+    (st, dbuf) <- if on_stack then stacks_at_dst dsti 256 sp 4 528 else do { st0 <- stacks_at sp 4 528; return (st0, llvm_null); };
+    (n, r2, kp) <- pub_key cached;
+    (x, xp) <- slice_in 256 i8 "x";
+    (dst, buf, rl) <- if on_stack then stack_dest st dsti dbuf else dest 256;
+    if below then llvm_precond {{ join x < wide n }} else llvm_precond {{ ~ (join x < wide n) }};
+    llvm_execute_func [kp, xp, len 256, dst, rl, llvm_term {{ `sp : [64] }}];
+    if below then do {
+        let out = if cached then {{ rsaPublicC`{32, 1} n [65537] r2 x }} else {{ rsaPublicR2C`{32, 1} n [65537] x }};
+        llvm_points_to buf (llvm_term out);
+        llvm_points_to (llvm_elem dst 0) (llvm_elem buf 256);
+        llvm_points_to rl (llvm_term {{ 256 : [64] }});
+        llvm_return (llvm_term {{ 1 : [8] }});
+    } else do {
+        llvm_points_to (llvm_elem dst 0) (llvm_elem buf 0);
+        llvm_points_to rl (llvm_term {{ 0 : [64] }});
+        llvm_return (llvm_term {{ 0 : [8] }});
+    };
+    stacks_at_post sp 4 st;
+};
+let public_op_spec cached below = public_op_spec_at false 0 0 cached below;
+

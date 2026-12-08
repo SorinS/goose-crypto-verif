@@ -1,0 +1,84 @@
+// goose-crypto's PKCS #1 v1.5 signature verification (bignum/rsa.goose's
+// rsa_verify_pkcs1_digest, hash 256: the message's SHA-256 digest given)
+// for RSA-2048 keys with e = 65537 and r2 cached (as rsa_public_from and
+// rsa_public make them), and the encoding under it (pkcs1_encode):
+//
+//   1. the C computes specs/PKCS1.cry's forms: pkcs1_encode is §9.2's
+//      EMSA-PKCS1-v1_5 encoding for SHA-256 (emsaPkcs1) at 256 bytes;
+//      rsa_verify_pkcs1_digest is pkcs1VerifyC, over the raw public
+//      operation (rsa_public_op_ct, its C proved again here at the stacks
+//      verify calls it with, over the dispatcher and kernel proved here
+//      too) and ct_eq_bytes;
+//   2. pkcs1VerifyC is RFC 8017 §8.2.2's RSASSA-PKCS1-V1_5-VERIFY with H
+//      given (pkcs1Verify), from rsa_public.saw's rsaPublicI (cited).
+//
+// Build: GOOSE_FLAGS="--no-inline-fns -O0" scripts/bitcode.sh rsa
+
+include "rsa_common.saw";
+include "rsa_math.saw";
+include "ct_math.saw";
+import "../specs/RSAOps.cry";
+import "../specs/RSAPrim.cry" (rsaep);
+import "../specs/PKCS1.cry";
+include "rsa_public_specs.saw";
+
+let e65537 = {{ [65537] : [1][32] }};
+
+/* -- part 1: the C ------------------------------------------------------------------- */
+
+// pkcs1_encode(em, 256, digest) for a 256-byte em, with gs_sp = sp: one
+// stack (DigestInfo's prefix).
+let encode_spec sp = do {
+    st <- stacks_at sp 1 64;
+    emp <- slice_out 256 i8;
+    (h, hp) <- slice_in 32 i8 "digest";
+    llvm_execute_func [emp, len 256, llvm_term {{ 256 : [64] }}, hp, len 32, llvm_term {{ `sp : [64] }}];
+    llvm_points_to emp (llvm_term {{ emsaPkcs1`{256} h }});
+    stacks_at_post sp 1 st;
+};
+// rsa_verify_pkcs1_digest(key, digest, sig, 256) at gs_sp = 0: stacks 0 (the
+// public operation's result), 1 (its scratch, then em), 2 .. 4.
+let verify_spec = do {
+    st <- stacks_at 0 5 528;
+    (n, r2, kp) <- pub_key true;
+    (h, hp) <- slice_in 32 i8 "digest";
+    (s, sp_) <- slice_in 256 i8 "sig";
+    llvm_execute_func [kp, hp, len 32, sp_, len 256, llvm_term {{ 256 : [64] }}, llvm_term {{ 0 : [64] }}];
+    llvm_return (llvm_term {{ if pkcs1VerifyC n [65537] r2 s h then 1 else 0 : [8] }});
+    stacks_at_post 0 5 st;
+};
+
+mm32 <- mont_mul64_c 32 "bignum_mont_mul64_g6_33" "bignum_cond_sub64_g6_34";
+kp32 <- cstep "mont_modexp_public64, limbs: 32, e = 65537"
+    (llvm_verify m "bignum_mont_modexp_public64_g6_101" [mm32] true (modexp_pub64_spec 32 1 e65537) (w4_unint_z3 ["montMul64"]));
+dp64 <- cstep "mont_modexp_public, limbs: 64, e = 65537, at gs_sp 4"
+    (llvm_verify m "bignum_mont_modexp_public_g6_94" [kp32] true (modexp_public_spec 32 1 e65537 4) (w4_unint_z3 ["modExpPub64"]));
+pub_ok <- cstep "rsa_public_op_ct, r2 cached, x below n, result on stack 0, at gs_sp 1"
+    (llvm_verify m "bignum_rsa_public_op_ct_g6" [dp64, barrier] true (public_op_spec_at true 0 1 true true) (w4_unint_z3 ["modExpPub64"]));
+pub_no <- cstep "rsa_public_op_ct, r2 cached, x not below n, result on stack 0, at gs_sp 1"
+    (llvm_verify m "bignum_rsa_public_op_ct_g6" [dp64, barrier] true (public_op_spec_at true 0 1 true false) (w4_unint_z3 ["modExpPub64"]));
+enc <- cstep "pkcs1_encode, SHA-256, 256 bytes, at gs_sp 2"
+    (llvm_verify m "bignum_pkcs1_encode_g6_273" [] true (encode_spec 2) (w4_unint_z3 []));
+ver <- cstep "rsa_verify_pkcs1_digest, RSA-2048, e = 65537, SHA-256"
+    (llvm_verify m "bignum_rsa_verify_pkcs1_digest_g6" [pub_ok, pub_no, enc, barrier] true verify_spec
+        (w4_unint_z3 ["rsaPublicC", "emsaPkcs1"]));
+
+/* -- part 2: RSASSA-PKCS1-V1_5-VERIFY ------------------------------------------------- */
+
+pub_i <- cite "proofs/rsa_public.saw: rsaPublicI at 32 limbs, e = 65537" {{ \n r2 x -> rsaPublicI`{32, 1} n [65537] r2 x }};
+vw64 <- val_wide 64;
+lt2048 <- lt_i 2048;
+inj <- step "a 2048-bit number is its value" (do { unfolding ["ti"]; w4_unint_z3 []; }) {{ \(x : [2048]) y -> (x == y) == (ti x == ti y) }};
+verify_i <- step "rsa_verify_pkcs1_digest is RSASSA-PKCS1-V1_5-VERIFY, RSA-2048, SHA-256" (do {
+    n <- goal_intro "n"; r2 <- goal_intro "r2"; s <- goal_intro "s"; h <- goal_intro "h";
+    goal_insert_and_specialize pub_i [n, r2, s];
+    goal_insert_and_specialize vw64 [n];
+    goal_insert_and_specialize lt2048 [{{ join s }}, {{ wide n }}];
+    goal_insert_and_specialize inj [{{ join (rsaPublicC`{32, 1} n [65537] r2 s) }}, {{ join (emsaPkcs1`{256} h) }}];
+    unfolding ["pkcs1VerifyC", "pkcs1Verify", "rsaPublicI", "valWide", "ltI"];
+    beta_reduce_goal;
+    w4_unint_z3 ["ti", "val32", "wide", "modI", "rsaPublicC", "emsaPkcs1", "rsaep"];
+  }) {{ \n r2 s h -> (n @ 0 @ 31 /\ n ! 0 != 0 /\ n ! 0 @ 0 /\ val32 r2 == modI (2 ^^ 2048 * 2 ^^ 2048) (val32 n))
+                     ==> pkcs1VerifyC n [65537] r2 s h == pkcs1Verify (val32 n) [65537] s h }};
+
+print "Proved: the C of rsa_verify_pkcs1_digest for RSA-2048 keys with e = 65537 and r2 cached, over a SHA-256 digest, is RFC 8017's RSASSA-PKCS1-V1_5-VERIFY with H given (EMSA-PKCS1-v1_5 for SHA-256 written out from §9.2), given rsa_public.saw's cited rsaPublicI (so mulInt) and ct_barrier_u32";

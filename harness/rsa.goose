@@ -68,3 +68,15 @@ export "verif_ffdh_modexp" fn ffdh_modexp(base: const u8[:], x: const u8[:], p: 
     let r = bignum::ffdh_modexp(base, x, p);
     for i in out.len { out[i] = r[i]; }
 }
+
+// RSASSA-PKCS1-v1_5 verification over a SHA-256 digest.
+export "verif_rsa_verify_pkcs1_digest" fn verify_pkcs1_digest(key: const bignum::RsaPublicKey&, digest: const u8[:], sig: const u8[:]) -> bool {
+    return bignum::rsa_verify_pkcs1_digest(key, digest, sig, 256);
+}
+
+// RSASSA-PKCS1-v1_5 signing of a SHA-256 digest.
+export "verif_rsa_sign_pkcs1_digest" fn sign_pkcs1_digest(key: const bignum::RsaPrivateKey&, digest: const u8[:], sig: u8[:]) -> bool {
+    let s, ok = bignum::rsa_sign_pkcs1_digest(key, digest, 256);
+    if ok { for i in sig.len { sig[i] = s[i]; } }
+    return ok;
+}

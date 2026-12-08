@@ -93,7 +93,7 @@ let crt_c kernel = do {
     cs <- cstep "ct_cond_sub, limbs: 32" (llvm_verify m "bignum_ct_cond_sub_g6_3" [barrier] true (ct_cond_sub_spec 32) (w4_unint_z3 []));
     madd <- cstep "ct_mod_add, limbs: 32" (llvm_verify m "bignum_ct_mod_add_g6_111" [cs] true (ct_mod_op_spec 32 {{ ctModAdd }}) (w4_unint_z3 ["ctCondSub"]));
     msub <- cstep "ct_mod_sub, limbs: 32" (llvm_verify m "bignum_ct_mod_sub_g6" [barrier] true (ct_mod_op_spec 32 {{ ctModSub }}) (w4_unint_z3 []));
-    cmul <- cstep "ct_mul, limbs: 32 by 32" (llvm_verify m "bignum_ct_mul_g6" [] true (ct_mul_spec 32 32) (w4_unint_z3 []));
+    cmul <- cstep "ct_mul, limbs: 32 by 32" (llvm_verify m "bignum_ct_mul_g6" [] true (ct_mul_spec 32 32) (w4_unint_bitwuzla []));
     mm32 <- cite_spec "bignum_mont_mul_g6_47" (mont_mul32_spec 32);    // proofs/mont32.saw
     rds <- for [(64, 5), (64, 7), (32, 8)] (\(k, sp) -> cstep (str_concat (str_concat "mont_reduce, limbs: 32, x limbs: " (show k)) (str_concat ", gs_sp " (show sp)))
         (llvm_verify m "bignum_mont_reduce_g6_108" [mm32, madd] true (mont_reduce_spec 32 k sp) (w4_unint_z3 ["montMul32", "ctModAdd"])));
@@ -230,20 +230,31 @@ z32c <- step "a carry's low half is the carry" (do {
     unfolding ["ti"];
     w4_unint_z3 [];
   }) {{ \(c : [64]) -> ti c < 2 ^^ 32 ==> ti (drop`{32} c) == ti c }};
+// A row with the scalar first (mulRowS), as mont32_math.saw's mul_row32.
+let mul_row_s n dl vs = step (str_concat "a row t + a_i b, limbs: " (show n)) (do {
+    ai <- goal_intro "ai"; b <- goal_intro "b"; t <- goal_intro "t";
+    for (idx n) (\j -> goal_insert_and_specialize mac_i [{{ t @ j }}, ai, {{ b @ j }}, {{ mulCarriesS ai b t @ j }}]);
+    goal_insert_and_specialize dl [{{ ti ai }}, {{ map ti b }}];
+    goal_insert_and_specialize vs [b];
+    goal_insert ti0_64;
+    unfolding ["mulRowSI", "mulRowS", "mulCarriesS", "mac32I", "val32", "distribL32", "sumW32"];
+    beta_reduce_goal;
+    w4_unint_z3 ["ti", "mac32", "pr"];
+  }) {{ \ai (b : [n][32]) t -> mulRowSI ai b t }};
 let mul_row_at n k i mr = step (str_concat "  a row of ct_mul: " (show i)) (do {
     b <- goal_intro "b"; r <- goal_intro "r"; ai <- goal_intro "ai";
     let rs = {{ [ r @ ((`i : [64]) + j) | j <- (take`{n} [0 ...] : [n][64]) ] }};
-    goal_insert_and_specialize mr [b, ai, rs];
+    goal_insert_and_specialize mr [ai, b, rs];
     goal_insert ti0_32;
-    goal_insert_and_specialize z32c [{{ (mulRow32 b ai rs).1 }}];
-    unfolding ["ctMulRowI", "ctMulRow", "mulRow32I", "val32"];
+    goal_insert_and_specialize z32c [{{ (mulRowS ai b rs).1 }}];
+    unfolding ["ctMulRowI", "ctMulRow", "mulRowSI", "val32"];
     beta_reduce_goal;
-    w4_unint_z3 ["ti", "mulRow32", "pr"];
+    w4_unint_z3 ["ti", "mulRowS", "pr"];
   }) {{ \(b : [n][32]) (r : [k + n][32]) ai -> ctMulRowI b r ai `i }};
 let mul_zero_at n k i = step (str_concat "  the limb row i carries into is zero: " (show i)) (do {
-    unfolding ["ctMulStates", "ctMulRow"]; w4_unint_z3 ["mulRow32"];
+    unfolding ["ctMulStates", "ctMulRow"]; w4_unint_z3 ["mulRowS"];
   }) {{ \(a : [k][32]) (b : [n][32]) -> (ctMulStates a b @ (`i : [64])) @ ((`i : [64]) + `n) == 0 }};
-let ct_mul_i n k mr dl vs = do {
+let ct_mul_i n k mr dr vs = do {
     rows <- for (eval_list {{ [0 .. k - 1] : [k][64] }}) (\i -> mul_row_at n k (eval_int i) mr);
     zs <- for (eval_list {{ [0 .. k - 1] : [k][64] }}) (\i -> mul_zero_at n k (eval_int i));
     vz <- step "zero's value" (do { unfolding ["val32", "ti"]; w4_unint_z3 []; }) {{ val32 (zero : [k + n][32]) == 0 }};
@@ -258,9 +269,9 @@ let ct_mul_i n k mr dl vs = do {
         });
         goal_insert vz;
         goal_insert_and_specialize lst [a, b];
-        goal_insert_and_specialize dl [{{ val32 b }}, {{ map ti a }}];
+        goal_insert_and_specialize dr [{{ map ti a }}, {{ val32 b }}];
         goal_insert_and_specialize vs [a];
-        unfolding ["ctMulI", "ctMulStates", "ctMulRowI", "distribL32", "sumW32", "pr"];
+        unfolding ["ctMulI", "ctMulStates", "ctMulRowI", "distribR32", "sumW32", "pr"];
         beta_reduce_goal;
         w4_unint_z3 ["ti", "val32", "ctMulRow", "ctMulC"];
       }) {{ \(a : [k][32]) (b : [n][32]) -> ctMulI a b }};
@@ -481,8 +492,8 @@ msub32 <- ct_mod_sub_i 32 sb32 mk32 abv32 sh32;
 dr32 <- dist_r 32;
 vs32 <- val_sum 32;
 dl32 <- dist_l 32;
-mr32 <- mul_row32 32 dr32 vs32;
-cmul32 <- ct_mul_i 32 32 mr32 dl32 vs32;
+mr32 <- mul_row_s 32 dl32 vs32;
+cmul32 <- ct_mul_i 32 32 mr32 dr32 vs32;
 sh64 <- shapes 64;
 abv64 <- ct_add_bv 64;
 sbv32 <- start_bv 32;

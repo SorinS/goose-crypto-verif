@@ -98,6 +98,34 @@ let stacks_at_post sp k (stks, bufs, others, tops) = do {
     return ();
 };
 
+// The same with stack dsti also given a region (of dsize bytes, returned
+// beside): a callee's gs_dst when it is one of the caller's stacks.
+// stack_dest gives the gs_stack pointer, the region and a length cell.
+let stacks_at_dst dsti dsize sp k size = do {
+    llvm_alloc_global "gs_stks";
+    stks <- llvm_alloc (llvm_array NSTK (llvm_alias "struct.gs_stack"));
+    llvm_points_to (llvm_global "gs_stks") stks;
+    dbuf <- llvm_alloc (llvm_array dsize i8);
+    llvm_points_to (llvm_elem (llvm_elem stks dsti) 0) (llvm_elem dbuf 0);
+    bufs <- for (eval_list {{ [0 .. k - 1] : [k][8] }}) (\i -> do {
+        buf <- llvm_alloc (llvm_array size i8);
+        llvm_points_to (llvm_elem (llvm_elem stks (eval_int {{ `sp + zext i : [64] }})) 0) (llvm_elem buf 0);
+        return buf;
+    });
+    let used i = eval_bool {{ ((`i : [64]) >= `sp /\ (`i : [64]) < `sp + `k) \/ (`i : [64]) == `dsti }};
+    let others = filter_ix (\i -> if used i then false else true);
+    tops <- for others (\i -> do {
+        t <- llvm_fresh_pointer i8;
+        llvm_points_to (llvm_elem (llvm_elem stks i) 0) t;
+        return t;
+    });
+    return ((stks, bufs, others, tops), dbuf);
+};
+let stack_dest (stks, bufs, others, tops) dsti dbuf = do {
+    rl <- llvm_alloc_aligned 1 i64;
+    return (llvm_elem stks dsti, dbuf, rl);
+};
+
 /* -- assumed ------------------------------------------------------------------------- */
 
 // ASSUMED: ct_barrier_u32, an empty inline asm, returns its input (as in

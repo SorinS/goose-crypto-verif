@@ -12,7 +12,7 @@ import MontProof (modI, pr)
 import MontExpProof (val32)
 import CtLimbs
 import CtProof (wide)
-import Mont32 (montMul32, mulRow32)
+import Mont32 (montMul32, mac32)
 import MontExp (modExp64)
 import MontExpProof (powMod)
 
@@ -68,12 +68,26 @@ ctModSubI a b m = (val32 a < val32 m /\ val32 b < val32 m) ==>
 
 /* -- ct_mul ------------------------------------------------------------------------------- */
 
+// A row of ct_mul: t + a_i b, each step t_j + a_i b_j + c (the scalar
+// first, as the C multiplies).
+mulRowS : {n} (fin n) => [32] -> [n][32] -> [n][32] -> ([n][32], [64])
+mulRowS ai b t = ([ (mac32 tj ai bj c).0 | tj <- t | bj <- b | c <- cs ], cs ! 0)
+  where cs = [0] # [ (mac32 tj ai bj c).1 | tj <- t | bj <- b | c <- cs ]
+
+mulRowSI : {n} (fin n) => [32] -> [n][32] -> [n][32] -> Bit
+mulRowSI ai b t = val32 ts + 2 ^^ (32 * `n) * ti c == val32 t + pr (ti ai) (val32 b) /\ 0 <= ti c /\ ti c < 2 ^^ 32
+  where (ts, c) = mulRowS ai b t
+
+mulCarriesS : {n} (fin n) => [32] -> [n][32] -> [n][32] -> [n + 1][64]
+mulCarriesS ai b t = cs
+  where cs = [0] # [ (mac32 tj ai bj c).1 | tj <- t | bj <- b | c <- cs ]
+
 // ct_mul(r, a, b) for a of k limbs and b of n: row i adds a_i b at limb i
 // (the row's carry into limb i + n, which is still zero).
 ctMulRow : {n, k} (fin n, fin k, k >= 1, 64 >= width (k + n)) => [n][32] -> [k + n][32] -> [32] -> [64] -> [k + n][32]
 ctMulRow b r ai i = [ if j < i then r @ j
-                      else if j < i + `n then (mulRow32 b ai rs).0 @ (j - i)
-                      else if j == i + `n then drop`{32} (mulRow32 b ai rs).1
+                      else if j < i + `n then (mulRowS ai b rs).0 @ (j - i)
+                      else if j == i + `n then drop`{32} (mulRowS ai b rs).1
                       else r @ j
                     | j <- (take`{k + n} [0 ...] : [k + n][64]) ]
   where rs = [ r @ (i + j) | j <- (take`{n} [0 ...] : [n][64]) ]
@@ -87,7 +101,7 @@ ctMulStates : {n, k} (fin n, fin k, k >= 1, 64 >= width (k + n)) => [k][32] -> [
 ctMulStates a b = scanl (\r (ai, i) -> ctMulRow b r ai i) zero (zip a (take`{k} [0 ...] : [k][64]))
 
 ctMulRowI : {n, k} (fin n, fin k, k >= 1, 64 >= width (k + n)) => [n][32] -> [k + n][32] -> [32] -> [64] -> Bit
-ctMulRowI b r ai i = (r @ (i + `n) == 0) ==> val32 (ctMulRow b r ai i) == val32 r + 2 ^^ (32 * toInteger i) * pr (val32 b) (ti ai)
+ctMulRowI b r ai i = (r @ (i + `n) == 0) ==> val32 (ctMulRow b r ai i) == val32 r + 2 ^^ (32 * toInteger i) * pr (ti ai) (val32 b)
 
 ctMulI : {n, k} (fin n, fin k, k >= 1, 64 >= width (k + n)) => [k][32] -> [n][32] -> Bit
 ctMulI a b = val32 (ctMulC a b) == val32 a * val32 b
