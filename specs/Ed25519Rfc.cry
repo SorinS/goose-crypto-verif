@@ -43,8 +43,12 @@ encodeInt x = reverse (split (fromInteger x : [256]))
 // (x, y): y as 32 octets, whose last octet's most significant bit is
 // always zero, and that bit set to x's least significant bit.
 encodePoint : Aff -> [32][8]
-encodePoint (x, y) = update yb 31 (yb @ 31 || (if fromZ x % 2 == 1 then 0x80 else 0))
+encodePoint (x, y) = update yb 31 (yb @ 31 || (if oddZ x then 0x80 else 0))
   where yb = encodeInt (fromZ y)
+
+// x mod 2 = 1, of x's integer below p.
+oddZ : Z P -> Bit
+oddZ x = fromZ x % 2 == 1
 
 // §6's point_compress: a point in extended coordinates (X : Y : Z : T),
 // divided by Z (modp_inv), encoded.
@@ -82,24 +86,42 @@ recoverX : Z P -> Bit -> (Bit, Z P)
 recoverX y x0 =
     if ~ (vx2 == u \/ vx2 == - u) then (False, 0)
     else if x1 == 0 /\ x0 then (False, 0)
-    else (True, if (fromZ x1 % 2 == 1) != x0 then - x1 else x1)
+    else (True, if oddZ x1 != x0 then - x1 else x1)
   where
     u = decU y
-    x = candidate y
-    vx2 = decV y * (x * x)
-    x1 = if vx2 == u then x else x * sqrtM1Rfc
+    vx2 = decVx2 y (candidate y)
+    x1 = rootX y
+
+// The root: the candidate when v x^2 = u, else the candidate times
+// 2^((p - 1)/4).
+rootX : Z P -> Z P
+rootX y = if decVx2 y x == decU y then x else mulSqrtM1 x
+  where x = candidate y
+
+// v x^2, and x 2^((p - 1)/4).
+decVx2 : Z P -> Z P -> Z P
+decVx2 y x = decV y * (x * x)
+
+mulSqrtM1 : Z P -> Z P
+mulSqrtM1 x = x * sqrtM1Rfc
 
 // Step 1: bit 255 is x_0, the rest y, which must be below p. Whether the
 // 32 octets decode, and the point (x, y) they decode to (the neutral
 // element when they do not).
 decodePoint : [32][8] -> (Bit, Aff)
 decodePoint s =
-    if toInteger (drop`{1} w) >= `P then (False, affO)
+    if yOf s >= `P then (False, affO)
     else if r.0 then (True, (r.1, y)) else (False, affO)
   where
-    w = join (reverse s) : [256]
-    y = fromInteger (toInteger (drop`{1} w)) : Z P
-    r = recoverX y (w @ 0)
+    y = fromInteger (yOf s) : Z P
+    r = recoverX y (x0Of s)
+
+// The octets' integer with bit 255 cleared, and bit 255.
+yOf : [32][8] -> Integer
+yOf s = toInteger (drop`{1} (join (reverse s) : [256]))
+
+x0Of : [32][8] -> Bit
+x0Of s = (join (reverse s) : [256]) @ 0
 
 // §6's point_decompress, through recover_x: x^2 = u / v, x =
 // (x^2)^((p + 3)/8), times sqrt(-1) when that does not square to x^2.
@@ -108,7 +130,7 @@ decodePy s =
     if yI >= `P then (False, affO)
     else if x2 == 0 then (if x0 then (False, affO) else (True, (0, y)))
     else if xb * xb != x2 then (False, affO)
-    else (True, (if (fromZ xb % 2 == 1) != x0 then - xb else xb, y))
+    else (True, (if oddZ xb != x0 then - xb else xb, y))
   where
     w = join (reverse s) : [256]
     x0 = w @ 0

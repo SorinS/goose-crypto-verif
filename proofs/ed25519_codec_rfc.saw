@@ -1,0 +1,432 @@
+// Ed25519's point encoding and decoding against RFC 8032: the limb forms
+// that proofs/ed25519_codec.saw proves goose-crypto's C of ed_encode and
+// ed_decode computes (specs/Ed25519Codec.cry) are §5.1.2's encoding of
+// the point divided by Z (§6's point_compress) and §5.1.3's decoding,
+// refusals included (specs/Ed25519Rfc.cry's compress and decodePoint).
+// Statements in specs/Ed25519CodecProof.cry.
+//
+// CITED: proofs/x25519_field.saw's theorems (the field operations in Z p),
+// proofs/x25519_inv.saw's (the chain's value 10 is a run of 249 one
+// bits), proofs/ed25519_codec.saw's (fe_pow22523 in Z p).
+// Admits only what those do: mulInt.
+
+enable_experimental;
+import "../specs/Poly1305Proof.cry" (ti);
+import "../specs/X25519Limbs.cry";
+import "../specs/X25519Proof.cry";
+import "../specs/X25519Inv.cry" (powLR, runM, chainRun, powLRSplit, oneSq, tailZ, tailChain);
+import "../specs/Ed25519Point.cry" (Ext, ExtZ, fzExt, redExt, dRfc);
+import "../specs/Ed25519Mul.cry" (feNeg, feOneL, feZeroL, edIdentityL);
+import "../specs/Ed25519Group.cry" (Aff, powBits, inv, affOf, affO, onCurve, curveDefect, ext);
+import "../specs/Ed25519Rfc.cry";
+import "../specs/Ed25519Codec.cry";
+import "../specs/Ed25519CodecProof.cry";
+
+let step name tac goal = do { print (str_concat "-- " name); time (prove_print tac goal); };
+let cite file goal = prove_print (admit file) goal;
+
+/* -- the powers ------------------------------------------------------------------------------ */
+
+c10 <- cite "proofs/x25519_inv.saw: the chain's value 10 is a run of 249 ones (chainRun`{249} 10)" {{ \x -> chainRun`{249} 10 x }};
+
+// powLR at p - 2 is fe_invert's chain: proofs/x25519_inv.saw's last
+// steps, again (citing its theorem would bring x ^^ (p - 2) into the
+// goals, which the solvers cannot take).
+lr_split <- step "powLR at p - 2: a first one, a run of 249, the tail" (do { unfolding ["powLRSplit", "powLR"]; w4_unint_z3 ["zmul", "zsq"]; }) {{ \x -> powLRSplit x }};
+one_sq <- step "1^2 x = x" (do { unfolding ["oneSq", "zmul", "zsq"]; w4_unint_z3 []; }) {{ \x -> oneSq x }};
+tail_ok <- step "the tail is the chain's last product" (do { unfolding ["tailChain", "tailZ", "invTraceZ", "sqnZ", "zmul", "zsq"]; w4_unint_z3 []; }) {{ \a x -> tailChain a x }};
+lr_chain <- step "powLR at p - 2 is the chain" (do {
+    z <- goal_intro "z";
+    goal_insert_and_specialize lr_split [z];
+    goal_insert_and_specialize one_sq [z];
+    goal_insert_and_specialize c10 [z];
+    goal_insert_and_specialize tail_ok [{{ runM`{249} z z }}, z];
+    unfolding ["powLRSplit", "oneSq", "chainRun", "tailChain", "invChainZ"];
+    w4_unint_z3 ["zmul", "zsq", "sqnZ", "runM", "invTraceZ", "powLR", "tailZ"];
+  }) {{ \z -> powLR z (`(P - 2) : [255]) == invChainZ z }};
+
+pow_lr <- step "powBits is the left-to-right method" (do { unfolding ["powBitsLR", "powBits", "powLR", "zmul", "zsq"]; w4_unint_z3 []; }) {{ \x e -> powBitsLR x e }};
+zsq_one <- step "1^2 = 1" (do { unfolding ["zsqOne", "zsq", "zmul"]; w4_unint_z3 []; }) {{ zsqOne }};
+lr256 <- step "powLR at p - 2: a leading zero bit squares 1" (do {
+    goal_insert zsq_one;
+    unfolding ["powLR256", "zsqOne", "powLR"];
+    w4_unint_z3 ["zmul", "zsq"];
+  }) {{ \x -> powLR256 x }};
+inv_chain <- step "modp_inv is fe_invert's chain" (do {
+    x <- goal_intro "x";
+    goal_insert_and_specialize pow_lr [x, {{ `(P - 2) : [256] }}];
+    goal_insert_and_specialize lr256 [x];
+    goal_insert_and_specialize lr_chain [x];
+    unfolding ["invIsChain", "inv", "powBitsLR", "powLR256"];
+    w4_unint_z3 ["powBits", "powLR", "invChainZ"];
+  }) {{ \x -> invIsChain x }};
+
+split22 <- step "powLR at (p - 5)/8: four zeros, a one, a run of 249, the tail" (do {
+    unfolding ["powLRSplit22", "e22523", "tail22523", "powLR", "sqnZ"];
+    w4_unint_z3 ["zmul", "zsq"];
+  }) {{ \x -> powLRSplit22 x }};
+sqn4 <- step "1 squared four times" (do { unfolding ["sqn4One", "sqnZ", "zsq", "zmul"]; w4_unint_z3 []; }) {{ sqn4One }};
+sqn2 <- step "two squarings" (do { unfolding ["sqn2Sq", "sqnZ"]; w4_unint_z3 ["zsq"]; }) {{ \a -> sqn2Sq a }};
+pow22 <- step "fe_pow22523's chain is z^((p - 5)/8)" (do {
+    z <- goal_intro "z";
+    goal_insert_and_specialize pow_lr [z, {{ e22523 }}];
+    goal_insert_and_specialize split22 [z];
+    goal_insert sqn4;
+    goal_insert_and_specialize one_sq [z];
+    goal_insert_and_specialize c10 [z];
+    goal_insert_and_specialize sqn2 [{{ invTraceZ z @ 10 }}];
+    unfolding ["pow22523IsPow", "powBitsLR", "powLRSplit22", "sqn4One", "oneSq", "chainRun", "sqn2Sq", "tail22523"];
+    w4_unint_z3 ["zmul", "zsq", "sqnZ", "runM", "invTraceZ", "powLR", "powBits", "e22523"];
+  }) {{ \z -> pow22523IsPow z }};
+
+/* -- field elements and their encodings ----------------------------------------------------- */
+
+let fcite name goal = cite (str_concat "proofs/x25519_field.saw: " name) goal;
+mul_zp <- fcite "fe_mul in Z p (mulZp)" {{ \f g -> mulZp f g }};
+sq_zp <- fcite "fe_sq in Z p (sqZp)" {{ \f -> sqZp f }};
+sub_zp <- fcite "fe_sub in Z p (subZp)" {{ \f g -> subZp f g }};
+add_zp <- fcite "fe_add in Z p (addZp)" {{ \f g -> addZp f g }};
+add_red <- fcite "two reduced values added (addReduced)" {{ \f g -> addReduced f g }};
+to_zp <- fcite "fe_to_bytes in Z p (toBytesZp)" {{ \f -> toBytesZp f }};
+from_int <- fcite "fe_from_bytes (fromBytesInt)" {{ \s -> fromBytesInt s }};
+pow_zp <- cite "proofs/ed25519_codec.saw: fe_pow22523 in Z p (pow22523Zp)" {{ \z -> pow22523Zp z }};
+
+consts <- step "1, 0, d and 2^((p - 1)/4) as limbs" (do {
+    unfolding ["constsZ", "feOneL", "feZeroL", "edD", "edSqrtM1", "sqrtM1Rfc", "fz", "val5", "ti", "reduced"];
+    w4_unint_z3 [];
+  }) {{ constsZ }};
+red_bounds <- step "a reduced value's bounds" (do { unfolding ["redBounds", "reduced", "b54", "b63", "bSub"]; w4_unint_z3 []; }) {{ \f -> redBounds f }};
+
+// Bytes and integers, as proofs/x25519.saw relates them: rewriting, the
+// solvers do not relate a symbolic Integer to 256 bits.
+rt256 <- step "a 256-bit number from its integer value" (w4_unint_z3 []) {{ \(w : [256]) -> fromInteger (toInteger w) == w }};
+split_join <- step "bytes from their join" (w4_unint_z3 []) {{ \(s : [32][8]) -> reverse (split (join (reverse s))) == s }};
+le_inj <- step "32 bytes are their little-endian value" (do { unfolding ["le32", "ti"]; w4_unint_z3 []; }) {{ \(a : [32][8]) b -> (le32 a == le32 b) == (a == b) }};
+to_rev <- step "fe_to_bytes's value, the other way round" (do {
+    f <- goal_intro "f";
+    goal_insert_and_specialize to_zp [f];
+    unfolding ["toBytesZp"];
+    w4_unint_z3 ["feToBytes", "fz", "le32"];
+  }) {{ \f -> fromZ (fz f) == le32 (feToBytes f) }};
+to_enc <- step "fe_to_bytes is the value's encoding" (do {
+    unfolding ["toBytesEnc", "encodeInt"];
+    simplify (addsimps [to_rev] empty_ss);
+    unfolding ["le32", "ti"];
+    simplify (addsimps [rt256] empty_ss);
+    simplify (addsimps [split_join] empty_ss);
+    w4_unint_z3 ["feToBytes", "fz"];
+  }) {{ \f -> toBytesEnc f }};
+fe_eq_z <- step "fe_eq compares values" (do {
+    f <- goal_intro "f"; g <- goal_intro "g";
+    goal_insert_and_specialize to_zp [f];
+    goal_insert_and_specialize to_zp [g];
+    goal_insert_and_specialize le_inj [{{ feToBytes f }}, {{ feToBytes g }}];
+    unfolding ["feEqZ", "feEq", "toBytesZp"];
+    w4_unint_z3 ["feToBytes", "fz", "le32"];
+  }) {{ \f g -> feEqZ f g }};
+fe_zero_z <- step "an encoding is zero exactly when the value is" (do {
+    f <- goal_intro "f";
+    goal_insert_and_specialize to_zp [f];
+    goal_insert_and_specialize le_inj [{{ feToBytes f }}, {{ zero : [32][8] }}];
+    unfolding ["feZeroZ", "toBytesZp"];
+    w4_unint_z3 ["feToBytes", "fz"];
+  }) {{ \f -> feZeroZ f }};
+// The lowest bit: z3, cvc5 and yices do not prove it outright, nor
+// bitwuzla (no integers), but z3 does from the number's halving.
+half_bit <- step "a 256-bit number is twice its top 255 bits plus its lowest" (do { unfolding ["ti"]; w4_unint_z3 []; })
+    {{ \(w : [256]) -> ti w == 2 * ti (w >> 1) + (if w @ 255 then 1 else 0) }};
+low_bit <- step "a 256-bit number's lowest bit" (do {
+    w <- goal_intro "w";
+    goal_insert_and_specialize half_bit [w];
+    w4_unint_z3 ["ti"];
+  }) {{ \(w : [256]) -> w @ 255 == (ti w % 2 == 1) }};
+odd_le <- step "32 bytes' lowest bit" (do {
+    b <- goal_intro "b";
+    goal_insert_and_specialize low_bit [{{ join (reverse b) : [256] }}];
+    unfolding ["le32"];
+    w4_unint_z3 ["ti"];
+  }) {{ \(b : [32][8]) -> (b @ 0) @ 7 == (le32 b % 2 == 1) }};
+fe_odd_z <- step "fe_is_odd is the value's lowest bit" (do {
+    f <- goal_intro "f";
+    goal_insert_and_specialize odd_le [{{ feToBytes f }}];
+    unfolding ["feOddZ", "feIsOdd", "oddZ"];
+    simplify (addsimps [to_rev] empty_ss);
+    w4_unint_z3 ["feToBytes", "fz", "le32"];
+  }) {{ \f -> feOddZ f }};
+neg_z <- step "fe_neg in Z p" (do {
+    f <- goal_intro "f";
+    goal_insert_and_specialize sub_zp [{{ feZeroL }}, f];
+    goal_insert_and_specialize red_bounds [f];
+    goal_insert_and_specialize red_bounds [{{ feZeroL }}];
+    goal_insert consts;
+    unfolding ["negZ", "feNeg", "subZp", "redBounds", "constsZ"];
+    w4_unint_z3 ["fz", "feSub", "reduced", "b54", "b63", "bSub"];
+  }) {{ \f -> negZ f }};
+
+/* -- decoding ------------------------------------------------------------------------------- */
+
+// The values a step at a time, as proofs/x25519_field.saw's chain: each
+// product through fe_mul's and fe_sq's theorems with zmul (Z p's
+// product, kept opaque), so that the solvers only match terms (with the
+// products open they do not finish v = d y^2 + 1); RFC 8032's
+// expressions are the same products (identities, zmul unfolded).
+mul_zm <- fcite "fe_mul with zmul (mulZm)" {{ \f g -> mulZm f g }};
+sq_zm <- fcite "fe_sq with zmul (sqZm)" {{ \f -> sqZm f }};
+let ops = ["dRfc", "edD", "edSqrtM1", "feOneL", "feZeroL", "fz", "zmul", "zsq", "decU", "decV", "decV3", "decV7",
+           "feMul", "feSq", "feSub", "feAdd", "feNeg", "fePow22523", "feToBytes", "reduced", "b54", "b63", "bSub"];
+let rb f = goal_insert_and_specialize red_bounds [f];
+ident <- step "§5.1.3's products as zmul" (do { unfolding ["zmul", "zsq", "decU", "decV", "decV3", "decV7"]; w4_unint_z3 ["dRfc"]; })
+    {{ \y v -> decU y == zsq y - 1 /\ decV y == zmul dRfc (zsq y) + 1 /\ decV3 v == zmul (zsq v) v /\ decV7 v == zmul (zsq (decV3 v)) v }};
+let id_at y v = goal_insert_and_specialize ident [y, v];
+u_ok <- step "u = y^2 - 1" (do {
+    y <- goal_intro "y";
+    rb y; rb {{ feOneL }};
+    goal_insert consts;
+    goal_insert_and_specialize sq_zm [y];
+    rb {{ feSq y }};
+    goal_insert_and_specialize sub_zp [{{ feSq y }}, {{ feOneL }}];
+    id_at {{ fz y }} {{ fz y }};
+    unfolding ["uOK", "decUL", "sqZm", "subZp", "redBounds", "constsZ"];
+    w4_unint_z3 ops;
+  }) {{ \y -> uOK y }};
+v_ok <- step "v = d y^2 + 1" (do {
+    y <- goal_intro "y";
+    rb y; rb {{ feOneL }}; rb {{ edD }};
+    goal_insert consts;
+    goal_insert_and_specialize sq_zm [y];
+    rb {{ feSq y }};
+    goal_insert_and_specialize mul_zm [{{ edD }}, {{ feSq y }}];
+    rb {{ feMul edD (feSq y) }};
+    goal_insert_and_specialize add_red [{{ feMul edD (feSq y) }}, {{ feOneL }}];
+    goal_insert_and_specialize add_zp [{{ feMul edD (feSq y) }}, {{ feOneL }}];
+    id_at {{ fz y }} {{ fz y }};
+    unfolding ["vOK", "decVL", "sqZm", "mulZm", "addZp", "addReduced", "redBounds", "constsZ"];
+    w4_unint_z3 ops;
+  }) {{ \y -> vOK y }};
+v3_ok <- step "v^3 = v^2 v" (do {
+    v <- goal_intro "v";
+    goal_insert_and_specialize sq_zm [v];
+    rb {{ feSq v }};
+    goal_insert_and_specialize mul_zm [{{ feSq v }}, v];
+    id_at {{ fz v }} {{ fz v }};
+    unfolding ["v3OK", "decV3L", "sqZm", "mulZm", "redBounds"];
+    w4_unint_z3 ops;
+  }) {{ \v -> v3OK v }};
+v7_ok <- step "v^7 = (v^3)^2 v" (do {
+    v <- goal_intro "v";
+    goal_insert_and_specialize v3_ok [v];
+    rb {{ decV3L v }};
+    goal_insert_and_specialize sq_zm [{{ decV3L v }}];
+    rb {{ feSq (decV3L v) }};
+    goal_insert_and_specialize mul_zm [{{ feSq (decV3L v) }}, v];
+    id_at {{ fz v }} {{ fz v }};
+    unfolding ["v7OK", "decV7L", "v3OK", "sqZm", "mulZm", "redBounds"];
+    w4_unint_z3 (concat ["decV3L"] ops);
+  }) {{ \v -> v7OK v }};
+pow_ok <- step "fe_pow22523 is the power (p - 5)/8" (do {
+    f <- goal_intro "f";
+    goal_insert_and_specialize pow_zp [f];
+    goal_insert_and_specialize pow22 [{{ fz f }}];
+    unfolding ["powOK", "pow22523Zp", "pow22523IsPow"];
+    w4_unint_z3 (concat ["sqnZ", "invTraceZ", "powBits", "e22523"] ops);
+  }) {{ \f -> powOK f }};
+let dec_un = concat ["decUL", "decVL", "decV3L", "decV7L", "powBits", "candidateL", "candidate"] ops;
+cand_id <- step "the candidate as zmul" (do { unfolding ["candidate", "zmul", "e22523"]; w4_unint_z3 ["decU", "decV", "decV3", "decV7", "powBits"]; })
+    {{ \y -> candidate y == zmul (zmul (decU y) (decV3 (decV y))) (powBits (zmul (decU y) (decV7 (decV y))) e22523) }};
+cand_ok <- step "the candidate root u v^3 (u v^7)^((p - 5)/8)" (do {
+    y <- goal_intro "y";
+    let u = {{ decUL y }};
+    let v = {{ decVL y }};
+    let v3 = {{ decV3L (decVL y) }};
+    let v7 = {{ decV7L (decVL y) }};
+    goal_insert_and_specialize u_ok [y];
+    goal_insert_and_specialize v_ok [y];
+    goal_insert_and_specialize v3_ok [v];
+    goal_insert_and_specialize v7_ok [v];
+    rb u; rb v3; rb v7;
+    goal_insert_and_specialize mul_zm [u, v3];
+    goal_insert_and_specialize mul_zm [u, v7];
+    rb {{ feMul (decUL y) (decV3L (decVL y)) }};
+    rb {{ feMul (decUL y) (decV7L (decVL y)) }};
+    goal_insert_and_specialize pow_ok [{{ feMul (decUL y) (decV7L (decVL y)) }}];
+    rb {{ fePow22523 (feMul (decUL y) (decV7L (decVL y))) }};
+    goal_insert_and_specialize mul_zm [{{ feMul (decUL y) (decV3L (decVL y)) }}, {{ fePow22523 (feMul (decUL y) (decV7L (decVL y))) }}];
+    goal_insert_and_specialize cand_id [{{ fz y }}];
+    unfolding ["candOK", "candidateL", "uOK", "vOK", "v3OK", "v7OK", "powOK", "mulZm", "redBounds"];
+    w4_unint_z3 dec_un;
+  }) {{ \y -> candOK y }};
+sq_m1 <- step "times 2^((p - 1)/4), squared" (do { unfolding ["sqrtM1Rfc"]; w4_unint_z3 []; }) {{ \(a : Z P) -> (a * sqrtM1Rfc) * (a * sqrtM1Rfc) == - (a * a) }};
+rec_id <- step "the root's products as zmul" (do { unfolding ["decVx2", "mulSqrtM1", "zmul", "zsq"]; w4_unint_z3 ["decV", "sqrtM1Rfc"]; })
+    {{ \y x -> decVx2 y x == zmul (decV y) (zsq x) /\ mulSqrtM1 x == zmul x sqrtM1Rfc }};
+root_test <- step "v x^2 = u and v x^2 = -u, in Z p" (do {
+    y <- goal_intro "y";
+    let u = {{ decUL y }};
+    let x = {{ candidateL y }};
+    let vx2 = {{ feMul (decVL y) (feSq (candidateL y)) }};
+    goal_insert_and_specialize u_ok [y];
+    goal_insert_and_specialize v_ok [y];
+    goal_insert_and_specialize cand_ok [y];
+    rb u; rb x;
+    goal_insert_and_specialize sq_zm [x];
+    rb {{ feSq (candidateL y) }};
+    goal_insert_and_specialize mul_zm [{{ decVL y }}, {{ feSq (candidateL y) }}];
+    goal_insert_and_specialize neg_z [u];
+    goal_insert_and_specialize fe_eq_z [vx2, u];
+    goal_insert_and_specialize fe_eq_z [vx2, {{ feNeg (decUL y) }}];
+    goal_insert_and_specialize rec_id [{{ fz y }}, {{ candidate (fz y) }}];
+    unfolding ["rootTest", "uOK", "vOK", "candOK", "sqZm", "mulZm", "negZ", "feEqZ", "redBounds"];
+    w4_unint_z3 (concat ["feEq", "sqrtM1Rfc", "decVx2", "mulSqrtM1"] dec_un);
+  }) {{ \y -> rootTest y }};
+root_ok <- step "the root's value" (do {
+    y <- goal_intro "y";
+    let x = {{ candidateL y }};
+    goal_insert consts;
+    goal_insert_and_specialize root_test [y];
+    goal_insert_and_specialize cand_ok [y];
+    rb x; rb {{ edSqrtM1 }};
+    goal_insert_and_specialize mul_zm [x, {{ edSqrtM1 }}];
+    goal_insert_and_specialize rec_id [{{ fz y }}, {{ candidate (fz y) }}];
+    unfolding ["rootOK", "rootXL", "rootX", "rootTest", "candOK", "mulZm", "redBounds", "constsZ"];
+    w4_unint_z3 (concat ["feEq", "sqrtM1Rfc", "decVx2", "mulSqrtM1"] dec_un);
+  }) {{ \y -> rootOK y }};
+// The root a part at a time, by the solver that takes each: whether
+// there is one (What4's cvc5; z3 does not finish), its value (SBV's
+// yices; What4's z3, cvc5 and yices do not finish), its bounds (z3).
+let rec_part nm tac goal = step (str_concat "ed_decode's root is §5.1.3's: " nm) (do {
+    y <- goal_intro "y"; xs <- goal_intro "xsign";
+    let x1 = {{ rootXL y }};
+    goal_insert_and_specialize root_test [y];
+    goal_insert_and_specialize root_ok [y];
+    goal_insert_and_specialize fe_zero_z [x1];
+    goal_insert_and_specialize fe_odd_z [x1];
+    goal_insert_and_specialize neg_z [x1];
+    unfolding ["recoverXL", "recoverX"];
+    tac (concat ["feEq", "feIsOdd", "rootXL", "rootX", "decVx2", "candidate", "candidateL", "oddZ"] dec_un);
+  }) goal;
+rec_a <- rec_part "whether there is one" w4_unint_cvc5
+    {{ \y xsign -> (reduced y /\ xsign <= 1) ==> (recoverXL y xsign).0 == (recoverX (fz y) (xsign == 1)).0 }};
+rec_b <- rec_part "its value" unint_yices
+    {{ \y xsign -> (reduced y /\ xsign <= 1) ==> (recoverX (fz y) (xsign == 1)).0 ==> fz (recoverXL y xsign).1 == (recoverX (fz y) (xsign == 1)).1 }};
+rec_c <- rec_part "its bounds" w4_unint_z3
+    {{ \y xsign -> (reduced y /\ xsign <= 1) ==> (recoverX (fz y) (xsign == 1)).0 ==> reduced (recoverXL y xsign).1 }};
+recover_ok <- step "ed_decode's root is §5.1.3's" (do {
+    y <- goal_intro "y"; xs <- goal_intro "xsign";
+    goal_insert_and_specialize rec_a [y, xs];
+    goal_insert_and_specialize rec_b [y, xs];
+    goal_insert_and_specialize rec_c [y, xs];
+    unfolding ["recoverOK"];
+    w4_unint_z3 ["recoverXL", "recoverX", "fz", "reduced"];
+  }) {{ \y xsign -> recoverOK y xsign }};
+y_int <- step "y's limbs' bytes: bit 255 cleared" (do { unfolding ["yBytes", "yOf", "le32", "ti"]; w4_unint_z3 []; })
+    {{ \s -> le32 (yBytes s) == yOf s /\ yOf s < 2 ^^ 255 /\ yOf s >= 0 }};
+from_ok <- step "fe_from_bytes of y's bytes" (do {
+    s <- goal_intro "s";
+    goal_insert_and_specialize from_int [{{ yBytes s }}];
+    goal_insert_and_specialize y_int [s];
+    unfolding ["fromOK", "fromBytesInt", "fz", "reduced", "b51"];
+    w4_unint_z3 ["feFromBytes", "val5", "le32", "yBytes", "yOf"];
+  }) {{ \s -> fromOK s }};
+z_from <- step "an integer's residue" (w4_unint_z3 []) {{ \(a : Integer) -> fromZ (fromInteger a : Z P) == a % `P }};
+canon_ok <- step "y's bytes are canonical exactly when y < p" (do {
+    s <- goal_intro "s";
+    let y = {{ feFromBytes (yBytes s) }};
+    goal_insert_and_specialize from_ok [s];
+    goal_insert_and_specialize y_int [s];
+    goal_insert_and_specialize to_zp [y];
+    goal_insert_and_specialize le_inj [{{ feToBytes (feFromBytes (yBytes s)) }}, {{ yBytes s }}];
+    goal_insert_and_specialize z_from [{{ yOf s }}];
+    unfolding ["canonOK", "fromOK", "toBytesZp"];
+    w4_unint_z3 ["feFromBytes", "feToBytes", "fz", "le32", "yBytes", "yOf", "reduced"];
+  }) {{ \s -> canonOK s }};
+sign_bit <- step "ed_decode's sign bit" (do { unfolding ["signBit", "x0Of"]; w4_unint_z3 []; }) {{ \s -> signBit s }};
+// (y's integer, x_0 and Z p's product kept opaque: with them open, z3
+// does not finish.)
+zmul_id <- step "a product is zmul" (do { unfolding ["zmul"]; w4_unint_z3 []; }) {{ \(x : Z P) y -> x * y == zmul x y }};
+decode_ok <- step "ed_decode is §5.1.3's decoding" (do {
+    s <- goal_intro "s";
+    let y = {{ feFromBytes (yBytes s) }};
+    let xs = {{ zext (s @ 31 >> 7) : [64] }};
+    goal_insert consts;
+    goal_insert_and_specialize from_ok [s];
+    goal_insert_and_specialize canon_ok [s];
+    goal_insert_and_specialize sign_bit [s];
+    goal_insert_and_specialize recover_ok [y, xs];
+    rb y;
+    rb {{ (recoverXL (feFromBytes (yBytes s)) (zext (s @ 31 >> 7))).1 }};
+    goal_insert_and_specialize mul_zm [{{ (recoverXL (feFromBytes (yBytes s)) (zext (s @ 31 >> 7))).1 }}, y];
+    goal_insert_and_specialize zmul_id [{{ (recoverX (fromInteger (yOf s)) (x0Of s)).1 }}, {{ fromInteger (yOf s) : Z P }}];
+    unfolding ["decodeOK", "edDecodeL", "decodePoint", "ext", "fzExt", "redExt"];
+    w4_unint_z3 ["recoverXL", "recoverX", "feFromBytes", "feToBytes", "feMul", "fz", "zmul", "reduced", "b54", "b63", "bSub", "yOf", "x0Of", "feOneL"];
+  }) {{ \s -> decodeOK s }};
+// On the curve: -x^2 + y^2 - 1 - d x^2 y^2 = u - v x^2, which v x^2 = u
+// (or, for x 2^((p - 1)/4), -u) makes 0; with Z p's product opaque, as
+// the root's values (with it open, z3 does not finish).
+defect_z <- step "the curve's defect is u - v x^2" (do { unfolding ["curveDefect", "decU", "decV", "zmul", "zsq"]; w4_unint_z3 ["dRfc"]; })
+    {{ \x y -> curveDefect (x, y) == decU y - zmul (decV y) (zsq x) }};
+sq_neg <- step "(-a)^2 = a^2" (do { unfolding ["zsq", "zmul"]; w4_unint_z3 []; }) {{ \(a : Z P) -> zsq (- a) == zsq a }};
+sq_i <- step "(a 2^((p - 1)/4))^2 = -a^2" (do { unfolding ["zsq", "zmul", "sqrtM1Rfc"]; w4_unint_z3 []; }) {{ \(a : Z P) -> zsq (zmul a sqrtM1Rfc) == - zsq a }};
+mul_neg <- step "v (-a) = -(v a)" (do { unfolding ["zmul"]; w4_unint_z3 []; }) {{ \(v : Z P) a -> zmul v (- a) == - zmul v a }};
+let oc_un = ["oddZ", "candidate", "sqrtM1Rfc", "decU", "decV", "zmul", "zsq", "decVx2", "mulSqrtM1", "curveDefect", "dRfc", "yOf", "x0Of", "rootX", "recoverX"];
+// By rewriting: an equation in Z p is one mod p to the solvers, which
+// then do not substitute it under an opaque function (zmul, zsq).
+r_msq <- step "x 2^((p - 1)/4) as zmul" (do { unfolding ["mulSqrtM1", "zmul"]; w4_unint_z3 ["sqrtM1Rfc"]; }) {{ \x -> mulSqrtM1 x == zmul x sqrtM1Rfc }};
+r_vx2 <- step "v x^2 as zmul" (do { unfolding ["decVx2", "zmul", "zsq"]; w4_unint_z3 ["decV"]; }) {{ \y x -> decVx2 y x == zmul (decV y) (zsq x) }};
+let oc_rw = do { simplify (addsimps [r_msq, r_vx2, defect_z, sq_i, sq_neg, mul_neg] empty_ss); w4_unint_z3 oc_un; };
+root1 <- step "v x^2 = u: x is on the curve" oc_rw {{ \y -> decVx2 y (candidate y) == decU y ==> curveDefect (candidate y, y) == 0 }};
+root2 <- step "v x^2 = -u: x 2^((p - 1)/4) is on the curve" oc_rw {{ \y -> decVx2 y (candidate y) == - decU y ==> curveDefect (mulSqrtM1 (candidate y), y) == 0 }};
+root_on <- step "the root is on the curve" (do {
+    y <- goal_intro "y";
+    goal_insert_and_specialize root1 [y];
+    goal_insert_and_specialize root2 [y];
+    unfolding ["rootX"];
+    w4_unint_z3 oc_un;
+  }) {{ \y -> (decVx2 y (candidate y) == decU y \/ decVx2 y (candidate y) == - decU y) ==> curveDefect (rootX y, y) == 0 }};
+neg_on <- step "so is its negation" oc_rw {{ \x y -> curveDefect (x, y) == 0 ==> curveDefect (- x, y) == 0 }};
+recover_on <- step "the decoded x is on the curve" (do {
+    y <- goal_intro "y"; x0 <- goal_intro "x0";
+    goal_insert_and_specialize root_on [y];
+    goal_insert_and_specialize neg_on [{{ rootX y }}, y];
+    unfolding ["recoverX", "onCurve"];
+    w4_unint_z3 oc_un;
+  }) {{ \y x0 -> (recoverX y x0).0 ==> onCurve ((recoverX y x0).1, y) }};
+on_curve <- step "a point that decodes is on the curve" (do {
+    s <- goal_intro "s";
+    goal_insert_and_specialize recover_on [{{ fromInteger (yOf s) : Z P }}, {{ x0Of s }}];
+    unfolding ["decodeOnCurve", "decodePoint"];
+    w4_unint_z3 (concat ["onCurve"] oc_un);
+  }) {{ \s -> decodeOnCurve s }};
+
+/* -- encoding ------------------------------------------------------------------------------- */
+
+invert_zp <- fcite "fe_invert in Z p (invertZp)" {{ \z -> invertZp z }};
+enc_x <- step "ed_encode's x / z" (do {
+    p <- goal_intro "p";
+    let zi = {{ feInvert p.2 }};
+    goal_insert_and_specialize invert_zp [{{ p.2 }}];
+    goal_insert_and_specialize inv_chain [{{ fz p.2 }}];
+    rb zi;
+    goal_insert_and_specialize mul_zm [{{ p.0 }}, zi];
+    unfolding ["affOf", "fzExt", "invertZp", "invIsChain", "mulZm", "redBounds"];
+    w4_unint_z3 ["fz", "feMul", "feInvert", "zmul", "inv", "invChainZ", "reduced", "b54", "b63", "bSub"];
+  }) {{ \(p : Ext) -> (b54 p.0 /\ b54 p.1 /\ b54 p.2) ==> fz (feMul p.0 (feInvert p.2)) == (affOf (fzExt p)).0 }};
+enc_y <- step "ed_encode's y / z" (do {
+    p <- goal_intro "p";
+    let zi = {{ feInvert p.2 }};
+    goal_insert_and_specialize invert_zp [{{ p.2 }}];
+    goal_insert_and_specialize inv_chain [{{ fz p.2 }}];
+    rb zi;
+    goal_insert_and_specialize mul_zm [{{ p.1 }}, zi];
+    unfolding ["affOf", "fzExt", "invertZp", "invIsChain", "mulZm", "redBounds"];
+    w4_unint_z3 ["fz", "feMul", "feInvert", "zmul", "inv", "invChainZ", "reduced", "b54", "b63", "bSub"];
+  }) {{ \(p : Ext) -> (b54 p.0 /\ b54 p.1 /\ b54 p.2) ==> fz (feMul p.1 (feInvert p.2)) == (affOf (fzExt p)).1 }};
+encode_ok <- step "ed_encode is point_compress" (do {
+    p <- goal_intro "p";
+    goal_insert_and_specialize enc_x [p];
+    goal_insert_and_specialize enc_y [p];
+    goal_insert_and_specialize to_enc [{{ feMul p.1 (feInvert p.2) }}];
+    goal_insert_and_specialize fe_odd_z [{{ feMul p.0 (feInvert p.2) }}];
+    unfolding ["encodeOK", "edEncodeL", "compress", "encodePoint", "toBytesEnc", "feOddZ"];
+    w4_unint_z3 ["fz", "feMul", "feInvert", "feToBytes", "feIsOdd", "affOf", "fzExt", "encodeInt", "b54", "oddZ"];
+  }) {{ \p -> encodeOK p }};
+
+print "Proved: Ed25519Codec.cry's edEncodeL is RFC 8032's point_compress (§5.1.2's encoding of X/Z, Y/Z) for limbs below 2^54, and edDecodeL is §5.1.3's decoding for every 32 octets, its refusals (y not below p, no square root, x = 0 with the sign bit set) exactly §5.1.3's, the point it returns reduced and on the curve; fe_invert's chain is modp_inv and fe_pow22523's the power (p - 5)/8; given mulInt (through the cited field theorems)";

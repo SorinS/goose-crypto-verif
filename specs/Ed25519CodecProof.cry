@@ -1,0 +1,162 @@
+/*
+ * The statements proofs/ed25519_codec_rfc.saw proves to take
+ * Ed25519Codec.cry's limb forms (what the C of ed_encode and ed_decode
+ * computes) to RFC 8032 §5.1.2 and §5.1.3 (Ed25519Rfc.cry).
+ *
+ * The powers. RFC 8032 writes x^(p - 2) (modp_inv) and (u v^7)^((p -
+ * 5)/8); Ed25519Group.cry's powBits computes them over the exponent's 256
+ * bits. They are goose-crypto's addition chains (fe_invert's, which
+ * proofs/x25519_inv.saw proves is z^(p - 2) as cryptol-specs writes it,
+ * and fe_pow22523's, its first values) by the same method: powBits is the
+ * left-to-right method X25519Inv.cry's powLR writes out; p - 5 over 8 =
+ * 2^252 - 3 is four zero bits, a one, a run of 249 ones, then 0 1; and
+ * the run of 249 ones from x is the chain's value 10
+ * (proofs/x25519_inv.saw's chainRun, cited).
+ */
+module Ed25519CodecProof where
+
+import X25519Limbs
+import X25519Proof (P, fz, reduced, b54, b51, b63, bSub, le32, val5, zmul, zsq, sqnZ, invTraceZ, invChainZ)
+import X25519Inv (powLR, runM)
+import Ed25519Point (Ext, ExtZ, fzExt, redExt, dRfc)
+import Ed25519Mul (feNeg, feOneL, feZeroL, edIdentityL)
+import Ed25519Group (Aff, powBits, inv, affOf, affO, onCurve, ext)
+import Ed25519Rfc
+import Ed25519Codec
+
+/* -- the powers ------------------------------------------------------------------------------ */
+
+// powBits is the left-to-right method, at any 256-bit exponent.
+powBitsLR : Z P -> [256] -> Bit
+powBitsLR x e = powBits x e == powLR x e
+
+// At p - 2, its leading zero bit squares 1.
+powLR256 : Z P -> Bit
+powLR256 x = powLR x (`(P - 2) : [256]) == powLR x (`(P - 2) : [255])
+
+zsqOne : Bit
+zsqOne = zsq 1 == 1
+
+// modp_inv is fe_invert's chain.
+invIsChain : Z P -> Bit
+invIsChain x = inv x == invChainZ x
+
+// 2^252 - 3 as 256 bits: 0 0 0 0, 1, 249 ones, 0, 1.
+e22523 : [256]
+e22523 = fromInteger ((`P - 5) / 8)
+
+tail22523 : Z P -> Z P -> Z P
+tail22523 a x = zmul (zsq (zsq a)) x
+
+powLRSplit22 : Z P -> Bit
+powLRSplit22 x = powLR x e22523 == tail22523 (runM`{249} x (zmul (zsq (sqnZ`{4} 1)) x)) x
+
+sqn4One : Bit
+sqn4One = sqnZ`{4} 1 == 1
+
+sqn2Sq : Z P -> Bit
+sqn2Sq a = sqnZ`{2} a == zsq (zsq a)
+
+// fe_pow22523's chain is z^((p - 5)/8).
+pow22523IsPow : Z P -> Bit
+pow22523IsPow z = zmul (sqnZ`{2} (invTraceZ z @ 10)) z == powBits z e22523
+
+/* -- field elements and their encodings ------------------------------------------------------- */
+
+// The constants: 1, 0, d and 2^((p - 1)/4), reduced.
+constsZ : Bit
+constsZ = fz feOneL == 1 /\ fz feZeroL == 0 /\ reduced feOneL /\ reduced feZeroL /\
+          fz edD == dRfc /\ reduced edD /\ fz edSqrtM1 == sqrtM1Rfc /\ reduced edSqrtM1
+
+// A reduced value may go into any of the operations.
+redBounds : Fe -> Bit
+redBounds f = reduced f ==> (b54 f /\ b63 f /\ bSub f)
+
+// fe_to_bytes is the value's encoding (§5.1.2's 32 octets of an integer
+// below p), for any limbs; so fe_eq, fe_is_odd and a comparison with
+// zero are the values' (canonical encodings are equal exactly when the
+// values are).
+toBytesEnc : Fe -> Bit
+toBytesEnc f = feToBytes f == encodeInt (fromZ (fz f))
+
+feEqZ : Fe -> Fe -> Bit
+feEqZ f g = feEq f g == (fz f == fz g)
+
+feOddZ : Fe -> Bit
+feOddZ f = feIsOdd f == (if oddZ (fz f) then 1 else 0)
+
+feZeroZ : Fe -> Bit
+feZeroZ f = (feToBytes f == zero) == (fz f == 0)
+
+negZ : Fe -> Bit
+negZ f = reduced f ==> (fz (feNeg f) == - fz f /\ reduced (feNeg f))
+
+/* -- decoding ---------------------------------------------------------------------------------- */
+
+// The steps from y, value by value.
+uOK : Fe -> Bit
+uOK y = reduced y ==> (fz (decUL y) == decU (fz y) /\ reduced (decUL y))
+
+vOK : Fe -> Bit
+vOK y = reduced y ==> (fz (decVL y) == decV (fz y) /\ b54 (decVL y))
+
+v3OK : Fe -> Bit
+v3OK v = b54 v ==> (fz (decV3L v) == decV3 (fz v) /\ reduced (decV3L v))
+
+v7OK : Fe -> Bit
+v7OK v = b54 v ==> (fz (decV7L v) == decV7 (fz v) /\ reduced (decV7L v))
+
+powOK : Fe -> Bit
+powOK f = b54 f ==> (fz (fePow22523 f) == powBits (fz f) e22523 /\ reduced (fePow22523 f))
+
+candOK : Fe -> Bit
+candOK y = reduced y ==> (fz (candidateL y) == candidate (fz y) /\ reduced (candidateL y))
+
+// The tests v x^2 = u and v x^2 = -u, and the root's value.
+rootTest : Fe -> Bit
+rootTest y = reduced y ==>
+    (feEq vx2 (decUL y) == (decVx2 (fz y) (candidate (fz y)) == decU (fz y)) /\
+     feEq vx2 (feNeg (decUL y)) == (decVx2 (fz y) (candidate (fz y)) == - decU (fz y)))
+  where vx2 = feMul (decVL y) (feSq (candidateL y))
+
+rootOK : Fe -> Bit
+rootOK y = reduced y ==> (fz (rootXL y) == rootX (fz y) /\ reduced (rootXL y))
+
+// The root: refused exactly when §5.1.3 refuses, and its value.
+recoverOK : Fe -> [64] -> Bit
+recoverOK y xsign = (reduced y /\ xsign <= 1) ==>
+    ((recoverXL y xsign).0 == r.0 /\ (r.0 ==> (fz (recoverXL y xsign).1 == r.1 /\ reduced (recoverXL y xsign).1)))
+  where r = recoverX (fz y) (xsign == 1)
+
+// The 32 octets: y's limbs (bit 255 cleared) are the 255 bits' value, and
+// they encode to the octets exactly when that value is below p.
+yBytes : [32][8] -> [32][8]
+yBytes s = update s 31 (s @ 31 && 127)
+
+fromOK : [32][8] -> Bit
+fromOK s = fz (feFromBytes (yBytes s)) == fromInteger (yOf s) /\ reduced (feFromBytes (yBytes s))
+
+canonOK : [32][8] -> Bit
+canonOK s = (feToBytes (feFromBytes (yBytes s)) == yBytes s) == (yOf s < `P)
+
+// ed_decode is §5.1.3's decoding: it refuses exactly the octets that
+// decoding refuses, and otherwise returns the point in extended
+// coordinates (x, y, 1, x y), reduced.
+decodeOK : [32][8] -> Bit
+decodeOK s = (edDecodeL s).0 == (decodePoint s).0 /\
+             ((edDecodeL s).0 ==> (redExt (edDecodeL s).1 /\ fzExt (edDecodeL s).1 == ext (decodePoint s).1))
+
+// ed_decode's sign bit is x_0.
+signBit : [32][8] -> Bit
+signBit s = ((zext (s @ 31 >> 7) : [64]) == 1) == x0Of s /\ (zext (s @ 31 >> 7) : [64]) <= 1
+
+// A point that decodes is on the curve.
+decodeOnCurve : [32][8] -> Bit
+decodeOnCurve s = (decodePoint s).0 ==> onCurve (decodePoint s).1
+
+/* -- encoding ---------------------------------------------------------------------------------- */
+
+// ed_encode is §6's point_compress (§5.1.2's encoding of X/Z, Y/Z), for
+// limbs below 2^54.
+encodeOK : Ext -> Bit
+encodeOK p = (b54 p.0 /\ b54 p.1 /\ b54 p.2) ==> edEncodeL p == compress (fzExt p)
