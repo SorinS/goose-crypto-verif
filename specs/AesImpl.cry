@@ -362,6 +362,14 @@ st64 x = reverse (split x)
 blockPlanes : [16][8] -> Planes
 blockPlanes blk = [ld64 (take blk), 0, 0, 0, ld64 (drop blk), 0, 0, 0]
 
+// Four blocks as the C loads them into planes (lane b's bytes 0-7 in word
+// b, 8-15 in word 4 + b), and back.
+loadPlanes : [4][16][8] -> Planes
+loadPlanes bs = [ ld64 (take b) | b <- bs ] # [ ld64 (drop b) | b <- bs ]
+
+planesBlocks : Planes -> [4][16][8]
+planesBlocks q = [ st64 (q @ b) # st64 (q @ (4 + b)) | b <- [0 .. 3 : [3]] ]
+
 // The block in lane 0 of unbitsliced planes.
 planesBlock : Planes -> [16][8]
 planesBlock q = st64 (q @ 0) # st64 (q @ 4)
