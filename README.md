@@ -14,8 +14,8 @@ algorithms, given its matrix sampling and three runtime primitives SAW
 cannot execute), and SHA-256, SHA-512, SHA-384, SHA-512/224, SHA-512/256,
 SHA-1 and their HMACs, HKDF with SHA-256, SHA-384 and SHA-512 and TLS
 1.3's HKDF-Expand-Label and Derive-Secret (RFC 5869, RFC 8446, at TLS
-1.3's lengths), PBKDF2 with HMAC-SHA-256 (RFC 8018, for every iteration
-count at the lengths proved, if it returns), ChaCha20 encryption, Poly1305 and ChaCha20-Poly1305
+1.3's lengths), PBKDF2 with HMAC-SHA-256 and HMAC-SHA-1 (RFC 8018, for
+every iteration count at the lengths proved, if it returns), ChaCha20 encryption, Poly1305 and ChaCha20-Poly1305
 encryption at the lengths proved, X25519 whole (RFC 7748's, for every
 scalar and u-coordinate), Ed25519's point formulas and scalar
 multiplications (in the group, given three admitted facts about it), its
@@ -98,6 +98,9 @@ exponents: [Status](#status) lists what is proved and what is assumed.
     `pbkdf2_iter_sha256` computes them. `PBKDF2Check.cry` evaluates
     `PBKDF2_SHA256.cry` on RFC 7914 §11's first vector (the second, 80000
     iterations, is written out; the interpreter takes long).
+    `PBKDF2_SHA1.cry`, `PBKDF2Impl160.cry`, `PBKDF2Check1.cry`: the same
+    with HMAC-SHA-1 (its iterations `loop20`), checked on RFC 6070's
+    vectors (all but the 16777216-iteration one).
   - `KeccakF.cry`: FIPS 202's Keccak-f[1600] and sponge (cryptol-specs'
     step mappings and Keccak, copied for b = 1600), and goose-crypto's
     round on 25 lanes and sponge on lanes.
@@ -334,6 +337,8 @@ an override:
 | HKDF-SHA384/512, HKDF-Expand-Label, Derive-Secret (Cryptol level) | those forms at those shapes | `HKDF_SHA384.cry`, `HKDF_SHA512.cry` (over cryptol-specs'), as for SHA-256, citing `sha512_hash_fips`'s compression theorems (`proofs/hkdf384_fips.saw`) | 2 min 0 s (macOS arm64) |
 | PBKDF2-HMAC-SHA256 (C) | `pbkdf2(256, ...)` (`pbkdf2_with`, `kdf_update`, `kdf_final`, `pbkdf2_rest`, `pbkdf2_iter_sha256`) for every iteration count iter >= 1, passwords of 6, 8, 24, 32 and 80 bytes (hashed first), salts of 4 to 36 bytes, 25 to 64 bytes out (one and two blocks): `pbkdf2_iter_sha256`'s loop cut at its head (`harness/kdf.cuts`) and proved by induction, the cut's specification assumed for the recursive call, loopU's unfolding (from SAWCore's `fix_unfold`) a precondition discharged where the cut is applied | `PBKDF2Impl256.cry`'s `pbkdf2I`: U_1 by HMAC, the iterations from HMAC's keyed states. Partial correctness (the loop's end not proved). ASSUMES the CPU queries (as `sha256_hash`) (`proofs/pbkdf2.saw`) | 53 s (macOS arm64) |
 | PBKDF2-HMAC-SHA256 (Cryptol level) | `pbkdf2I` at those lengths, for every iteration count | `PBKDF2_SHA256.cry`: RFC 8018 §5.2 over cryptol-specs' HMAC-SHA-256 (its iterations over HMAC with the password's K_0, `prfIsHmac` proved at each password length; checked on RFC 7914 §11's first vector, `PBKDF2Check.cry`): the C's PRF from the keyed states is HMAC with K_0, rewritten under the iterations' function argument (no induction: both sides iterate `PBKDF2Loop.cry`'s loop32), F and PBKDF2 from it with premises; cites `sha256_hash_fips`'s compression theorems (`proofs/pbkdf2_fips.saw`) | 1 min 6 s (macOS arm64) |
+| PBKDF2-HMAC-SHA1 (C) | `pbkdf2(160, ...)` with `pbkdf2_iter_sha1` (a harness of its own, `harness/kdf1.goose`, its loop cut by `harness/kdf1.cuts`) for every iteration count iter >= 1, at RFC 6070's password, salt and output lengths (8, 4, 20; 24, 36, 25; 9, 5, 16) and an 80-byte password (hashed first), over `sha1_blocks` (as `sha1_hash`), as for SHA-256 | `PBKDF2Impl160.cry`'s `pbkdf2I`. Partial correctness. ASSUMES the CPU queries (as `sha1_hash`) (`proofs/pbkdf2_sha1.saw`) | 22 s (macOS arm64) |
+| PBKDF2-HMAC-SHA1 (Cryptol level) | `pbkdf2I` at those lengths, every iteration count | `PBKDF2_SHA1.cry`: RFC 8018 §5.2 over cryptol-specs' HMAC-SHA-1 (checked on RFC 6070's vectors, `PBKDF2Check1.cry`), as for SHA-256; cites `sha1_hash_fips`'s compression theorems (`proofs/pbkdf2_sha1_fips.saw`) | 20 s (macOS arm64) |
 | Keccak-f[1600] | `keccak_round`, `keccak_xor_f` with nothing absorbed (which is `keccak_f`), `keccak_f2` | `KeccakF.cry`'s lane form, proved equal to FIPS 202's Keccak-f round by round (`proofs/keccak.saw`) | 1 min |
 | SHA-3, SHAKE256 (Cryptol level) | goose-crypto's sponge on lanes (absorb a block with `keccak_xor_f`, pad, squeeze) at ML-KEM's lengths: SHA3-512 of 33 and 64 bytes, SHA3-256 of 800, 1184 and 1568, SHAKE256 to 32 bytes of 800, 1120 and 1600 | cryptol-specs' `hashBytes` and `xofBytes`, through a copy of its sponge (`proofs/sha3.saw`) | 10 min |
 | SHA-3, SHAKE256 (C) | `sha3` (SHA3-512 of 33 and 64 bytes, SHA3-256 of 800, 1184 and 1568) and `shake` (SHAKE256 to 32 bytes of 800, 1120 and 1600), with `sha3_init`, `sha3_update`, `keccak_pad`, `shake_read`, `sha3_final` executed and `keccak_f`, `keccak_xor_f` as overrides | `KeccakF.cry`'s lane sponges, which the row above takes to cryptol-specs, for any data-stack index they are passed (`proofs/mlkem_hash.saw`) | 14 min |
