@@ -1,0 +1,59 @@
+// The digits of ed_naf_vartime's NAF (specs/Ed25519Naf.cry's nafSt, which
+// proofs/ed25519_naf.saw proves the C computes): each 0, or odd and below
+// 2^(w-1) in magnitude (for w = 5 and 8), so that they index
+// ed_double_mul_tab_vartime's and ed_check_halves_vartime's tables in
+// range; and their value, the scalar. Along the scan, a position at a
+// time: the step keeps the invariant (proved once, for any state and
+// position), and the scan's states are the steps (a rewrite per
+// position). No admits.
+
+enable_experimental;
+import "../specs/Ed25519Naf.cry";
+import "../specs/Ed25519Straus.cry" (digitsOK);
+
+let step name tac goal = do { print (str_concat "-- " name); time (prove_print tac goal); };
+let norm t = rewrite (cryptol_ss ()) t;
+
+/* -- the range -------------------------------------------------------------------------------- */
+
+// A step keeps the range, at any position below 256 (w = 5, 8).
+let range_step w = step (str_concat "a step keeps the digits' range, w = " (show w)) (do {
+        unfolding ["rangeInv", "nafStep", "digitW"];
+        w4_unint_bitwuzla ["nafBuf"];
+    }) {{ \x st (i : [64]) -> (i < 256 /\ rangeInv `w st) ==> rangeInv `w (nafStep x `w st i) }};
+let naf_rule w j = do {
+    let j1 = eval_int {{ `j + 1 : [64] }};
+    prove_print (do { unfolding ["nafSt", "nafSts"]; w4_unint_z3 ["nafStep"]; })
+        (norm {{ \x -> nafSt x `w (`j1 : [64]) == nafStep x `w (nafSt x `w `j) `j }});
+};
+let range_chain w = do {
+    st <- range_step w;
+    r0 <- step "the digits' range: the start" (do { unfolding ["rangeInv", "nafSt", "nafSts", "digitW"]; w4_unint_z3 ["nafStep"]; })
+        (norm {{ \x -> rangeInv `w (nafSt x `w 0) }});
+    rec chain js prev = if null js then return prev else do {
+        let j = eval_int (head js);
+        let j1 = eval_int {{ `j + 1 : [64] }};
+        rule <- naf_rule w j;
+        th <- prove_print (do {
+                x <- goal_intro "x";
+                goal_insert_and_specialize prev [x];
+                goal_insert_and_specialize st [x, norm {{ nafSt x `w `j }}, norm {{ `j : [64] }}];
+                simplify (addsimps [rule] empty_ss);
+                w4_unint_z3 ["nafSt", "nafStep", "rangeInv"];
+            }) (norm {{ \x -> rangeInv `w (nafSt x `w `j1) }});
+        chain (tail js) th;
+    };
+    print (str_concat "-- the digits' range along the scan, w = " (show w));
+    chain (eval_list {{ [0 .. 255] : [256][16] }}) r0;
+};
+range5 <- range_chain 5;
+range8 <- range_chain 8;
+// The double multiplication's precondition, as a rewrite (true for every
+// k and s).
+digits_ok <- step "the NAFs' digits index the tables in range" (do {
+        k <- goal_intro "k"; s <- goal_intro "s";
+        goal_insert_and_specialize range5 [norm {{ nafLimbs k }}];
+        goal_insert_and_specialize range8 [norm {{ nafLimbs s }}];
+        unfolding ["digitsOK", "nafL", "rangeInv", "digitW"];
+        w4_unint_bitwuzla ["nafSt", "nafLimbs"];
+    }) (norm {{ \k s -> digitsOK (nafL k 5) (nafL s 8) == True }});
