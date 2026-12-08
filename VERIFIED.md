@@ -23,7 +23,7 @@ else in the IR differs from clang's.
 |---|---|---|---|---|
 | ChaCha20 block | `chacha20` | RFC 8439 (cryptol-specs) | | 2026-12-05, macOS arm64, 5 s |
 | ChaCha20 encryption, Poly1305, ChaCha20-Poly1305 encryption (C) | `chacha20_aead` | their Cryptol forms | | 2026-12-06, Linux x86-64, 69 min |
-| Poly1305, ChaCha20-Poly1305 encryption (Cryptol level) | `poly1305_fips` | RFC 8439 | **admits** `mulInt`: a 64×64-bit product's integer value | 2026-12-05, macOS arm64, 1 min |
+| Poly1305, ChaCha20-Poly1305 encryption and decryption (Cryptol level), at the C proofs' sizes and TLS's | `poly1305_fips` | RFC 8439 (decryption: §2.8 written out, `ChaCha20Aead.cry`'s `aeadDecrypt`, checked on Appendix A.5 and against cryptol-specs' literate RFC 7539 by evaluation, `ChaCha20AeadCheck.icry`) | **admits** `mulInt`: a 64×64-bit product's integer value | 2026-12-08, macOS arm64, 3 min 29 s |
 | SHA-256 compression | `sha256` | FIPS 180-4 | rotation counts as goose-crypto passes them | 2026-12-05, macOS arm64, 7 s |
 | SHA-256, HMAC-SHA-256 (C), with RFC 6979's HMAC-DRBG lengths | `sha256_hash` | their Cryptol forms | CPU without SHA-256 instructions or AVX2 | 2026-12-08, macOS arm64, 28 s |
 | SHA-256, HMAC-SHA-256 (Cryptol level) | `sha256_hash_fips` | cryptol-specs | | 2026-12-08, macOS arm64, 1 min 37 s |
@@ -163,10 +163,6 @@ definition of `fix`), not an admit.
 - **X25519's wrappers** `x25519_base`, `x25519_keypair` and
   `x25519_shared` are not proved; each calls the proved `x25519`.
 
-- **ChaCha20-Poly1305 decryption**: proved down to `Poly1305Limbs.cry`'s
-  `aeadDecryptImpl`, not compared with an RFC 8439 decryption, which
-  cryptol-specs does not have. Its tag is the proved Poly1305 and its
-  plaintext the proved ChaCha20.
 - **SHA-256 and SHA-512 over four blocks at once** (`sha256_blocks4`,
   `sha512_blocks4`: x86-64's path for an update of four blocks or more),
   **ChaCha20's SIMD kernels** and the other **C-shim kernels** (AES, GCM,

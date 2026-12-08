@@ -73,6 +73,20 @@ aeadEncrypt key nonce aad pt = (ct, poly1305 otk (macData aad ct))
     otk = take`{32} (C::stream`{64} key 0 nonce)
     ct = C::encrypt key 1 nonce pt
 
+// Decryption (§2.8, "Decryption is similar with the following
+// differences"): ChaCha20 from block 1 applied to the ciphertext gives the
+// plaintext; Poly1305 is still run on the AAD and the ciphertext; the
+// computed tag is compared bitwise with the received one, and the message
+// is authenticated if and only if they match. The RFC releases no
+// plaintext for a message that fails; goose-crypto's
+// chacha20_poly1305_decrypt zeroes the data it decrypts in place then, so
+// the plaintext here is zeros on a refusal (the Bit says which).
+aeadDecrypt : {a, m} (fin a, fin m, 64 >= width a, 64 >= width m) => [32][8] -> [12][8] -> [a][8] -> [m][8] -> [16][8] -> ([m][8], Bit)
+aeadDecrypt key nonce aad ct tag = if ok then (C::encrypt key 1 nonce ct, True) else (zero, False)
+  where
+    otk = take`{32} (C::stream`{64} key 0 nonce)
+    ok = poly1305 otk (macData aad ct) == tag
+
 /* -- RFC 8439's test vectors ------------------------------------------------------ */
 
 // §2.5.2: Poly1305 of "Cryptographic Forum Research Group".
@@ -89,6 +103,44 @@ property rfcAead =
     nonce = split 0x070000004041424344454647
     aad = split 0x50515253c0c1c2c3c4c5c6c7
     pt = "Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it."
+
+// Appendix A.5: decrypting a 265-byte message with a 12-byte AAD. The
+// received tag authenticates it (rfcAeadDecrypt); a tag with one bit
+// changed, or the AAD, does not (rfcAeadDecryptRefused).
+a5Key : [32][8]
+a5Key = split 0x1c9240a5eb55d38af333888604f6b5f0473917c1402b80099dca5cbc207075c0
+
+a5Nonce : [12][8]
+a5Nonce = split 0x000000000102030405060708
+
+a5Aad : [12][8]
+a5Aad = split 0xf33388860000000000004e91
+
+a5Ct : [265][8]
+a5Ct = split 0x64a0861575861af460f062c79be643bd5e805cfd345cf389f108670ac76c8cb24c6cfc18755d43eea09ee94e382d26b0bdb7b73c321b0100d4f03b7f355894cf332f830e710b97ce98c8a84abd0b948114ad176e008d33bd60f982b1ff37c8559797a06ef4f0ef61c186324e2b3506383606907b6a7c02b0f9f6157b53c867e4b9166c767b804d46a59b5216cde7a4e99040c5a40433225ee282a1b0a06c523eaf4534d7f83fa1155b0047718cbc546a0d072b04b3564eea1b422273f548271a0bb2316053fa76991955ebd63159434ecebb4e466dae5a1073a6727627097a1049e617d91d361094fa68f0ff77987130305beaba2eda04df997b714d6c6f2c29a6ad5cb4022b02709b
+
+a5Tag : [16][8]
+a5Tag = split 0xeead9d67890cbb22392336fea1851f38
+
+// The plaintext A.5 gives: "Internet-Drafts are draft documents valid for
+// a maximum of six months ... as /\u201cwork in progress./\u201d" (UTF-8).
+a5Pt : [265][8]
+a5Pt = split 0x496e7465726e65742d4472616674732061726520647261667420646f63756d656e74732076616c696420666f722061206d6178696d756d206f6620736978206d6f6e74687320616e64206d617920626520757064617465642c207265706c616365642c206f72206f62736f6c65746564206279206f7468657220646f63756d656e747320617420616e792074696d652e20497420697320696e617070726f70726961746520746f2075736520496e7465726e65742d447261667473206173207265666572656e6365206d6174657269616c206f7220746f2063697465207468656d206f74686572207468616e206173202fe2809c776f726b20696e2070726f67726573732e2fe2809d
+
+// A.5's one-time key and the MAC's input as the RFC prints them.
+a5Otk : [32][8]
+a5Otk = split 0xbdf04aa95ce4de8995b14bb6a18fecaf26478f50c054f563dbc0a21e261572aa
+
+property rfcAeadDecryptSteps =
+    take`{32} (C::stream`{64} a5Key 0 a5Nonce) == a5Otk
+    /\ poly1305 a5Otk (macData a5Aad a5Ct) == a5Tag
+    /\ drop`{288} (macData a5Aad a5Ct) == split 0x0c000000000000000901000000000000
+
+property rfcAeadDecrypt = aeadDecrypt a5Key a5Nonce a5Aad a5Ct a5Tag == (a5Pt, True)
+
+property rfcAeadDecryptRefused =
+    aeadDecrypt a5Key a5Nonce a5Aad a5Ct (a5Tag ^ (zero # [0x01])) == (zero, False)
+    /\ aeadDecrypt a5Key a5Nonce (a5Aad ^ ([0x80] # zero)) a5Ct a5Tag == (zero, False)
 
 /* -- The AEAD as goose-crypto computes it ------------------------------------------ */
 

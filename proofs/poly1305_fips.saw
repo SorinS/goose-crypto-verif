@@ -1,6 +1,9 @@
 // Poly1305 as goose-crypto computes it (specs/Poly1305Limbs.cry's polyImpl,
 // which proofs/chacha20_aead.saw proves the C computes) is RFC 8439's
-// (specs/ChaCha20Aead.cry's poly1305), at the lengths proved in C.
+// (specs/ChaCha20Aead.cry's poly1305), at the lengths proved in C; and so
+// are ChaCha20-Poly1305's encryption and decryption over it
+// (aeadEncryptImpl, aeadDecryptImpl: proofs/chacha20_aead.saw's and
+// proofs/chacha20_aead_tls.saw's sizes), at the end.
 //
 // The limbs' integer values are what is reasoned about, through `ti`
 // (toInteger, kept opaque). Solvers do not relate 64-bit bit-vectors to
@@ -353,21 +356,28 @@ let poly_at L = do {
       }) {{ \key (msg : [L][8]) -> polyImpl key msg == poly1305 key msg }};
 };
 // The lengths proofs/chacha20_aead.saw proves the C at: poly1305's, and the
-// AEAD's MAC inputs (16, 48, 96, 160 bytes).
-polys <- for [0, 1, 15, 16, 17, 34, 48, 64, 96, 100, 160] poly_at;
+// AEAD's MAC inputs (16, 48, 96, 160 bytes); and proofs/chacha20_aead_tls.saw's
+// (32, 48, 64, 96, 288).
+polys <- for [0, 1, 15, 16, 17, 34, 48, 64, 96, 100, 160, 32, 288] poly_at;
 
 /* -- ChaCha20-Poly1305 ------------------------------------------------------------------ */
 
-// goose-crypto's AEAD encryption (aeadEncryptImpl, which
-// proofs/chacha20_aead.saw proves the C computes) is RFC 8439's, at the aad
-// and data lengths proved in C: its ChaCha20 (xorImpl) is cryptol-specs'
-// encrypt, and its Poly1305 of the MAC data (16, 48, 96, 160 bytes) is
-// RFC 8439's, above. First with those two as premises, since evaluating
-// the goal (needed: the goal's polyImpl is at an unnormalized type, which a
-// solver would take for another function) leaves hypotheses as they are.
+// goose-crypto's AEAD encryption and decryption (aeadEncryptImpl,
+// aeadDecryptImpl, which proofs/chacha20_aead.saw and
+// proofs/chacha20_aead_tls.saw prove the C computes) are RFC 8439's
+// (aeadEncrypt, and aeadDecrypt, written from §2.8 and checked on its
+// Appendix A.5 and against cryptol-specs' literate RFC 7539 by
+// specs/ChaCha20AeadCheck.icry), at the aad and data lengths proved in C:
+// their ChaCha20 (xorImpl) is cryptol-specs' encrypt, and their Poly1305 of
+// the MAC data (16 to 288 bytes) is RFC 8439's, above. Decryption hashes
+// the ciphertext it is given, encryption the one it makes. First with those
+// two as premises, since evaluating the goal (needed: the goal's polyImpl
+// is at an unnormalized type, which a solver would take for another
+// function) leaves hypotheses as they are.
 let aead_at a n poly = do {
     let ML = eval_int {{ `(a + (16 - a % 16) % 16 + n + (16 - n % 16) % 16 + 16) : [64] }};
-    let name = str_concat "ChaCha20-Poly1305 encryption, aad and data bytes: " (show (eval_int {{ `a * 1000 + `n : [32] }}));
+    let sizes = str_concat "aad and data bytes: " (show (eval_int {{ `a * 1000 + `n : [32] }}));
+    let name = str_concat "ChaCha20-Poly1305 encryption, " sizes;
     xor <- step (str_concat "  xorImpl is cryptol-specs' encrypt, bytes: " (show n)) (w4_unint_z3 ["cdround"])
         {{ \k c nonce (d : [n][8]) -> xorImpl k c nonce d == C::encrypt k c nonce d }};
     cond <- step (str_concat "  given both, " name) (do {
@@ -389,9 +399,46 @@ let aead_at a n poly = do {
         goal_insert_and_specialize poly [{{ take`{32} (C::stream`{64} key 0 nonce) }}, {{ macData aad (C::encrypt key 1 nonce pt) : [ML][8] }}];
         w4_unint_z3 ["polyImpl", "poly1305", "xorImpl", "encrypt", "stream", "aeadEncryptImpl", "aeadEncrypt"];
       }) {{ \key nonce (aad : [a][8]) (pt : [n][8]) -> aeadEncryptImpl key nonce aad pt == aeadEncrypt key nonce aad pt }};
+    let dname = str_concat "ChaCha20-Poly1305 decryption, " sizes;
+    dcond <- step (str_concat "  given both, " dname) (do {
+        unfolding ["aeadDecryptImpl", "aeadDecrypt"];
+        // The where-bound MAC calls come as functions of the lengths:
+        // applied and their types normalized first.
+        beta_reduce_goal;
+        simplify (cryptol_ss ());
+        goal_eval_unint ["polyImpl", "poly1305", "xorImpl", "encrypt", "stream"];
+        w4_unint_z3 ["polyImpl", "poly1305", "xorImpl", "encrypt", "stream"];
+      }) {{ \key nonce (aad : [a][8]) (ct : [n][8]) tag ->
+            (xorImpl key 1 nonce ct == C::encrypt key 1 nonce ct
+             /\ polyImpl (take`{32} (C::stream`{64} key 0 nonce)) (macData aad ct : [ML][8])
+                 == poly1305 (take`{32} (C::stream`{64} key 0 nonce)) (macData aad ct : [ML][8]))
+            ==> aeadDecryptImpl key nonce aad ct tag == aeadDecrypt key nonce aad ct tag }};
+    step dname (do {
+        key <- goal_intro "key";
+        nonce <- goal_intro "nonce";
+        aad <- goal_intro "aad";
+        ct <- goal_intro "ct";
+        tag <- goal_intro "tag";
+        goal_insert_and_specialize dcond [key, nonce, aad, ct, tag];
+        goal_insert_and_specialize xor [key, {{ 1 : [32] }}, nonce, ct];
+        goal_insert_and_specialize poly [{{ take`{32} (C::stream`{64} key 0 nonce) }}, {{ macData aad ct : [ML][8] }}];
+        w4_unint_z3 ["polyImpl", "poly1305", "xorImpl", "encrypt", "stream", "aeadDecryptImpl", "aeadDecrypt"];
+      }) {{ \key nonce (aad : [a][8]) (ct : [n][8]) tag -> aeadDecryptImpl key nonce aad ct tag == aeadDecrypt key nonce aad ct tag }};
 };
+// proofs/chacha20_aead.saw's sizes (the MAC data 16, 48, 96, 160 bytes).
 aead_at 0 0 (nth polys 3);
 aead_at 5 1 (nth polys 6);
 aead_at 16 64 (nth polys 8);
 aead_at 12 114 (nth polys 10);
-print "Proved: polyImpl is RFC 8439's Poly1305, and aeadEncryptImpl RFC 8439's ChaCha20-Poly1305, at the lengths above";
+// proofs/chacha20_aead_tls.saw's: TLS 1.2's 13-byte AAD and TLS 1.3's
+// 5-byte one (the MAC data 32, 48, 64, 96, 288 bytes).
+aead_at 13 0 (nth polys 11);
+aead_at 13 1 (nth polys 6);
+aead_at 13 16 (nth polys 6);
+aead_at 13 17 (nth polys 7);
+aead_at 13 64 (nth polys 8);
+aead_at 13 255 (nth polys 12);
+aead_at 13 256 (nth polys 12);
+aead_at 5 17 (nth polys 7);
+aead_at 5 256 (nth polys 12);
+print "Proved: polyImpl is RFC 8439's Poly1305, and aeadEncryptImpl and aeadDecryptImpl RFC 8439's ChaCha20-Poly1305 encryption and decryption, at the lengths above";

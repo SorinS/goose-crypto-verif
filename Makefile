@@ -87,7 +87,7 @@ list:
 	printf '%-19s %-6s %-11s %-8s %s\n' PROOF GROUP TIME NOW WHAT; \
 	row chacha20         $(call group,chacha20)         "5 s"      "ChaCha20's quarter round, double round, blocks (C) against RFC 8439"; \
 	row chacha20_aead    $(call group,chacha20_aead)    "29 min"   "ChaCha20 encryption, Poly1305, ChaCha20-Poly1305 (C) against their Cryptol forms"; \
-	row poly1305_fips    $(call group,poly1305_fips)    "1 min"    "Poly1305 and ChaCha20-Poly1305 encryption (Cryptol) against RFC 8439"; \
+	row poly1305_fips    $(call group,poly1305_fips)    "4 min"    "Poly1305 and ChaCha20-Poly1305 encryption and decryption (Cryptol) against RFC 8439"; \
 	row sha256           $(call group,sha256)           "7 s"      "SHA-256's compression (C) against FIPS 180-4"; \
 	row sha256_hash      $(call group,sha256_hash)      "35 s"     "SHA-256 and HMAC-SHA-256 whole (C) against their Cryptol forms"; \
 	row sha256_hash_fips $(call group,sha256_hash_fips) "2 min"    "SHA-256 and HMAC-SHA-256 (Cryptol) against cryptol-specs"; \
