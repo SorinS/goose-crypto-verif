@@ -150,7 +150,7 @@ list:
 	row mul_int          $(call group,mul_int)          "1 s"      "mulInt, the integer value of a 64 x 64 product (the proofs that admit it can cite this)"; \
 	row rsa_oaep_dec     $(call group,rsa_oaep_dec)     "?"        "RSA-2048 OAEP decryption, SHA-256, empty label, messages of 0, 32, 190 bytes (C): a well-formed EM gives back the message"; \
 	row mont_exp_pub4k   $(call group,mont_exp_pub4k)   "1 min"    "mont_modexp_public64 at 48 and 64 limbs, e = 65537 (Cryptol level) against x^e mod m"; \
-	row rsa_public4k     $(call group,rsa_public4k)     "?"        "RSA-3072/4096 public operation, e = 65537, r2 cached (C) against I2OSP(RSAEP(OS2IP x))"; \
+	row rsa_public4k     $(call group,rsa_public4k)     "?"        "RSA-3072/4096 public operation, e = 65537, r2 cached, and PKCS #1 v1.5 verification (C) against RSAEP and RSASSA-PKCS1-V1_5-VERIFY"; \
 	row mont_rsa4k       $(call group,mont_rsa4k)       "1 h 40 min" "Montgomery multiplication and squaring on 48 and 64 64-bit limbs (C) against a b / R mod m, given mulInt"; \
 	row p256_curve       $(call group,p256_curve)       "35 s"     "P-256's ec_build_p256 (C) makes the curve structure the ECDH and ECDSA proofs take, given ct_barrier_u32"; \
 	row p256_ninv        $(call group,p256_ninv)        "2 min"    "P-256's arithmetic mod n for ECDSA (Cryptol): fx_pow at n - 2 is x^(n - 2) mod n, nmul a b mod n"; \
