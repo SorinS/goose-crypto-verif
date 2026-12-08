@@ -80,3 +80,29 @@ export "verif_rsa_sign_pkcs1_digest" fn sign_pkcs1_digest(key: const bignum::Rsa
     if ok { for i in sig.len { sig[i] = s[i]; } }
     return ok;
 }
+
+// RSASSA-PSS with SHA-256 and MGF1-SHA-256, a 32-byte salt: signing with
+// the salt given, and verification.
+export "verif_rsa_sign_pss_digest_with_salt" fn sign_pss_digest(key: const bignum::RsaPrivateKey&, digest: const u8[:], salt: const u8[:],
+                                                                 sig: u8[:]) -> bool {
+    let s, ok = bignum::rsa_sign_pss_digest_with_salt(key, digest, salt, 256);
+    if ok { for i in sig.len { sig[i] = s[i]; } }
+    return ok;
+}
+export "verif_rsa_verify_pss_digest" fn verify_pss_digest(key: const bignum::RsaPublicKey&, digest: const u8[:], sig: const u8[:]) -> bool {
+    return bignum::rsa_verify_pss_digest(key, digest, sig, 32, 256);
+}
+
+// RSAES-OAEP with SHA-256 and MGF1-SHA-256, the empty label: encryption with
+// the seed given, and decryption (the message's length, or -1).
+export "verif_rsa_encrypt_oaep_with_seed" fn encrypt_oaep(key: const bignum::RsaPublicKey&, msg: const u8[:], seed: const u8[:],
+                                                          out: u8[:]) {
+    let c = bignum::rsa_encrypt_oaep_with_seed(key, msg, "", seed, 256, 0);
+    for i in out.len { out[i] = c[i]; }
+}
+export "verif_rsa_decrypt_oaep" fn decrypt_oaep(key: const bignum::RsaPrivateKey&, ct: const u8[:], out: u8[:]) -> i64 {
+    let m, ok = bignum::rsa_decrypt_oaep(key, ct, "", 256, 0);
+    if !ok { return -1; }
+    for i in m.len { if i < out.len { out[i] = m[i]; } }
+    return m.len;
+}
