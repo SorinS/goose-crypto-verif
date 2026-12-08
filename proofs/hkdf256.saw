@@ -1,0 +1,127 @@
+// HKDF with SHA-256 (RFC 5869) and TLS 1.3's HKDF-Expand-Label and
+// Derive-Secret (RFC 8446 §7.1) in C: goose-crypto's hkdf_extract and
+// hkdf_expand (bignum/hmac.goose, over hmac(256, ...): the path TLS 1.3's
+// key schedule takes) and tls's hkdf_expand_label and derive_secret
+// (tls/schedule.goose), at the lengths below, compute specs/HKDF.cry over
+// goose-crypto's SHA-256 and HMAC-SHA-256 as the C proofs conclude them
+// (specs/HKDFImpl256.cry: SHA256Hash.cry's hashI, HMACAny.cry's
+// hmac256AnyI), which proofs/hkdf_fips.saw proves to be HKDF.cry over
+// cryptol-specs' SHA-256 and HMAC-SHA-256 (specs/HKDF_SHA256.cry) at the
+// same lengths.
+//
+// Executed down to the compression's dispatcher (proofs/kdf_sha256.saw:
+// the CPU queries ASSUMED, as in proofs/sha256_hash.saw): hmac, hash2 and
+// the streaming hasher, the HkdfLabel built on goose's data stacks, the
+// expansion's loop, and the export's copy out. The label, context, salt,
+// keying material, PRK and info are symbolic bytes; their lengths and the
+// output's are those of the list below:
+//
+// - Extract: a salt of 32 bytes (TLS 1.3's: HashLen zeros, or the
+//   previous "derived" secret) or none (RFC 5869's HashLen zeros, the C's
+//   empty-salt branch), over input keying material of 32 (X25519's and
+//   P-256's shared secrets, a PSK, the master secret's zeros), 48 (P-384),
+//   64 (X25519MLKEM768's) and 66 bytes (P-521); and RFC 5869 A.1's, A.2's
+//   (an 80-byte salt, hashed first) and A.3's shapes.
+// - Expand: RFC 5869 A.1's, A.2's and A.3's shapes (42 and 82 bytes: two
+//   and three blocks of output).
+// - HKDF-Expand-Label: every shape of RFC 8446's key schedule with
+//   SHA-256: "key" (16 bytes, AES-128-GCM; 32, AES-256-GCM's and
+//   ChaCha20-Poly1305's), "iv" (12), "finished" (32), "traffic upd" (32),
+//   "resumption" (32) with a ticket nonce of 0, 1, 2, 8 or 32 bytes; any
+//   label of each length.
+// - Derive-Secret: labels of 7 ("derived"), 10 ("ext binder", "res
+//   binder", "exp master", "res master"), 11 ("c e traffic") and 12 bytes
+//   ("e exp master", "c hs traffic", "s hs traffic", "c ap traffic", "s ap
+//   traffic") with a 32-byte transcript hash.
+//
+// Build: GOOSE_FLAGS="--no-inline-fns -O0" scripts/bitcode.sh kdf
+
+include "kdf_sha256.saw";
+import "../specs/HKDFImpl256.cry";
+
+// Every export here returns its result through goose's data stacks: the
+// wrapper's at stack 0, the callees' above it (HKDF-Expand-Label's info, the
+// expansion's T and message, hmac's and hash2's), at most 8 deep.
+let NS = 8;
+let SZ = 4096;
+// A slice of n bytes; an empty one is a pointer that is never read.
+let bytes_in n name = if eval_bool {{ `n == (0 : [64]) }}
+    then do { p <- llvm_fresh_pointer i8; return ({{ [] : [0][8] }}, p); }
+    else slice_in n i8 name;
+
+// hkdf_extract(256, salt, ikm) into a 32-byte out: HKDF-Extract, or with
+// an empty salt HKDF-Extract over HashLen zeros.
+let extract_spec s i = do {
+    soft <- globals_pre;
+    (stks, bufs) <- stacks NS SZ;
+    (salt, ps) <- bytes_in s "salt";
+    (ikm, pi) <- bytes_in i "ikm";
+    out <- llvm_alloc_aligned 1 (llvm_array 32 i8);
+    llvm_execute_func [llvm_term {{ 256 : [64] }}, ps, len s, pi, len i, out, len 32, llvm_term {{ 0 : [64] }}];
+    llvm_points_to out (llvm_term (if eval_bool {{ `s == (0 : [64]) }} then {{ hkdfExtractNoSalt ikm }} else {{ hkdfExtract salt ikm }}));
+    stacks_post NS stks bufs;
+    globals_post soft;
+};
+
+// hkdf_expand(256, prk, info, l) into an l-byte out.
+let expand_spec k f l = do {
+    soft <- globals_pre;
+    (stks, bufs) <- stacks NS SZ;
+    (prk, pp) <- bytes_in k "prk";
+    (info, pf) <- bytes_in f "info";
+    out <- llvm_alloc_aligned 1 (llvm_array l i8);
+    llvm_execute_func [llvm_term {{ 256 : [64] }}, pp, len k, pf, len f, out, len l, llvm_term {{ 0 : [64] }}];
+    llvm_points_to out (llvm_term {{ hkdfExpand`{l = l} prk info }});
+    stacks_post NS stks bufs;
+    globals_post soft;
+};
+
+// tls::hkdf_expand_label(256, secret, label, context, l) into an l-byte
+// out, for a 32-byte secret.
+let label_spec a c l = do {
+    soft <- globals_pre;
+    (stks, bufs) <- stacks NS SZ;
+    (secret, ps) <- slice_in 32 i8 "secret";
+    (label, pl) <- bytes_in a "label";
+    (ctx, pc) <- bytes_in c "context";
+    out <- llvm_alloc_aligned 1 (llvm_array l i8);
+    llvm_execute_func [llvm_term {{ 256 : [64] }}, ps, len 32, pl, len a, pc, len c, out, len l, llvm_term {{ 0 : [64] }}];
+    llvm_points_to out (llvm_term {{ hkdfExpandLabel`{l = l} secret label ctx }});
+    stacks_post NS stks bufs;
+    globals_post soft;
+};
+
+// tls::derive_secret(256, secret, label, th) into a 32-byte out, for a
+// 32-byte secret and transcript hash.
+let derive_spec a = do {
+    soft <- globals_pre;
+    (stks, bufs) <- stacks NS SZ;
+    (secret, ps) <- slice_in 32 i8 "secret";
+    (label, pl) <- bytes_in a "label";
+    (th, pt) <- slice_in 32 i8 "th";
+    out <- llvm_alloc_aligned 1 (llvm_array 32 i8);
+    llvm_execute_func [llvm_term {{ 256 : [64] }}, ps, len 32, pl, len a, pt, len 32, out, len 32, llvm_term {{ 0 : [64] }}];
+    llvm_points_to out (llvm_term {{ deriveSecretTH secret label th }});
+    stacks_post NS stks bufs;
+    globals_post soft;
+};
+
+// With no salt, HMAC's key is a constant, and so are its pads' blocks: SAW
+// evaluates their compressions (the dispatcher's override, its arguments
+// all concrete), so the goal does too (the compression interpreted).
+let show2 a b = str_concat (show a) (str_concat ", " (show b));
+let show3 a b c = str_concat (show2 a b) (str_concat ", " (show c));
+for [(32, 32), (0, 32), (32, 48), (32, 64), (32, 66), (13, 22), (80, 80), (0, 22)] (\(s, i) ->
+    cstep (str_concat "hkdf_extract(256), salt and ikm bytes: " (show2 s i))
+        (llvm_verify m "hkdf_extract_g" sha_blocks true (extract_spec s i)
+            (w4_unint_z3 (if eval_bool {{ `s == (0 : [64]) }} then [] else sha_un))));
+for [(32, 10, 42), (32, 80, 82), (32, 0, 42)] (\(k, f, l) ->
+    cstep (str_concat "hkdf_expand(256), prk, info and output bytes: " (show3 k f l))
+        (llvm_verify m "hkdf_expand_g" sha_blocks true (expand_spec k f l) (w4_unint_z3 sha_un)));
+for [(3, 0, 16), (3, 0, 32), (2, 0, 12), (8, 0, 32), (11, 0, 32), (10, 0, 32), (10, 1, 32), (10, 2, 32), (10, 8, 32), (10, 32, 32)] (\(a, c, l) ->
+    cstep (str_concat "hkdf_expand_label(256), label, context and output bytes: " (show3 a c l))
+        (llvm_verify m "hkdf_expand_label_g" sha_blocks true (label_spec a c l) (w4_unint_z3 sha_un)));
+for [7, 10, 11, 12] (\a ->
+    cstep (str_concat "derive_secret(256), label bytes: " (show a))
+        (llvm_verify m "derive_secret_g" sha_blocks true (derive_spec a) (w4_unint_z3 sha_un)));
+print "Proved: hkdf_extract, hkdf_expand, hkdf_expand_label and derive_secret with SHA-256 compute HKDFImpl256.cry's hkdfExtract, hkdfExpand, hkdfExpandLabel and deriveSecretTH at the lengths above, given the CPU queries (ASSUMED)";
