@@ -10,11 +10,12 @@ Every proof is about the LLVM IR clang -O0 makes of goose's C (built with
 the draft `--no-inline-fns` patch), at the lengths and input ranges the
 README lists, and shows besides that the code reaches none of the
 runtime's failures (bounds, asserts) on those inputs. It trusts clang's
-optimizer and goose's C generation. In `build/p256.bc` the heads of two
-loops (`fx_mul2_jac_vartime`'s and `ec_wnaf_vartime`'s) carry a call to an
-undefined `__cutpoint__` function (`scripts/cutpoint.py`,
-`harness/p256.cuts`): SAW takes the call out again when it cuts the
-function there, and nothing else in the IR differs from clang's.
+optimizer and goose's C generation. In `build/p256.bc` the heads of three
+loops (`fx_mul2_jac_vartime`'s, `ec_wnaf_vartime`'s and
+`ecdsa_sign_digest_into`'s retry loop) carry a call to an undefined
+`__cutpoint__` function (`scripts/cutpoint.py`, `harness/p256.cuts`):
+SAW takes the call out again when it cuts the function there, and nothing
+else in the IR differs from clang's.
 
 ## Proved
 
@@ -76,7 +77,9 @@ function there, and nothing else in the IR differs from clang's.
 | P-256 ECDSA verification (C): `ecdsa_verify_digest` | `p256_ecdsa` | `P256Ecdsa.cry`'s `verifyC`, which `p256_ecdsa_fips` proves to be FIPS 186-5's verification; evaluated against cryptol-specs' ECDSA on RFC 6979's vectors and on refusals | 65-byte key, 32-byte digest, 64-byte r ‖ s, P-256's curve structure as stated; **assumes** `ct_barrier_u32`; **admits** `mulInt`; cites `p256_mul2` (`fx_mul2_jac_vartime`) | 2026-12-08, Linux x86-64, 9 min 25 s (macOS arm64 7 min 18 s) |
 | P-256's NAF as an integer (Cryptol level): `wnafSt`'s digits | `p256_wnaf_value` | their weighted sum is the scalar, in Integer | | 2026-12-08, macOS arm64, 35 min 25 s |
 | P-256 ECDSA verification (Cryptol level): `verifyC` | `p256_ecdsa_fips` | FIPS 186-5 §6.4.2's verification (`verifySpec`) for every 65-byte key, 32-byte digest and 64-byte r ‖ s | **admits** `cyclic` (every curve point is [dlog Q]G, so [k]Q = [k dlog Q]G; `P256Ec.cry`), `multiples`, `orderN`; cites `p256_point`, `p256_smul`, `p256_wnaf`, `p256_wnaf_value`, `p256_ecdh_fips` (and `fermat` through it), `p256_ninv` (`mulInt`) | 2026-12-08, Linux x86-64, 17 min 5 s (macOS arm64 12 min 51 s) |
-| P-256 ECDSA's comb points and vectors, and signing | `P256EcdsaCheck.cry` (`cryptol -b`, a check by evaluation, not a SAW proof) | `P256Ec.cry`'s law; RFC 6979 A.2.5 (verification; signing by `P256EcdsaSign.cry`'s FIPS 186-5 with RFC 6979's k, signatures and nonces); cryptol-specs' ECDSA (vendored) | the points as written out from the source | 2026-12-08, macOS arm64, 4 min 35 s (signing 13 s) |
+| P-256 ECDSA's comb points and vectors, and signing | `P256EcdsaCheck.cry` (`cryptol -b`, a check by evaluation, not a SAW proof) | `P256Ec.cry`'s law; RFC 6979 A.2.5 (verification; signing by `P256EcdsaSign.cry`'s FIPS 186-5 with RFC 6979's k, signatures and nonces); cryptol-specs' ECDSA (vendored) | the points as written out from the source | 2026-12-08, macOS arm64, 4 min 51 s (signing 12 s; `signFrom` as the loop on the DRBG's state since) |
+| P-256 ECDSA signing (C): `ecdsa_sign_digest_into`, with RFC 6979's deterministic k | `p256_ecdsa_sign` | `P256EcdsaSign.cry`'s `signSpec` (FIPS 186-5 §6.4.1 with RFC 6979 §3.2's HMAC-DRBG k, which `P256EcdsaCheck.cry` evaluates to RFC 6979 A.2.5's signatures): for a key outside [1, n − 1] it returns false, out untouched; otherwise, **if it returns**, true with `signSpec`'s r ‖ s. The C's steps are `P256EcdsaSignC.cry`'s (`seedC`, `tryC`, `reseedC`), which `p256_ecdsa_sign_fips` proves are the spec's | 32-byte key and digest, hash_id 256, 64-byte out, gs_sp 0, P-256's curve structure as stated; any P256_G_TABLE with `tabFacts` (P256_G_TABLE's: `P256BaseCheck.cry`); **partial correctness**: the retry loop is proved by induction through a SAW cutpoint at its head, the cut's own specification assumed for the recursive call (the induction hypothesis); that the loop ends is not proved (each try is refused with probability about 2⁻³²); **assumes** the CPU queries and the FMA test's boolean (as `sha256_hash`) and `ct_barrier_u32`; **admits** `mulInt`; cites `p256_ecdsa_sign_fips` (`signUnfold`, `tryOK`, `reseedOK`, `seedOK`) | 2026-12-08, Linux x86-64, 9 min 32 s |
+| P-256 ECDSA signing (Cryptol level): the C's steps | `p256_ecdsa_sign_fips` | `P256EcdsaSign.cry`'s steps: the seed (§3.2 b–g) for every key and digest; the reseed for every state; a try (V = HMAC_K(V), k, [k]G's x mod n, s = k^(n−2) (e + r d) mod n) accepted exactly when the spec's is, with its r ‖ s, for a key in [1, n − 1] and a table with `tabFacts`; `signFrom` unfolded once (from SAWCore's `fix_unfold`, the meaning of `signFrom = signStep signFrom`: no admit) | **admits** `orderN`; cites `sha256_hash_fips` (`hmacI` is cryptol-specs' HMAC at 32-byte keys and 97-, 32-, 33-byte messages), `p256_smul` (`mulBaseOK`, so `fermat`, `multiples`), `p256_ecdh_fips`, `p256_ecdsa_fips`, `p256_ninv` (so `mulInt`) | 2026-12-08, Linux x86-64, 4 min 48 s (macOS arm64 about 6 min) |
 | Montgomery multiplication on 64-bit limbs (`mont_mul64`, `cond_sub64`) at 4, 6, 9 limbs, squaring (`mont_sqr64`) at 6, 9 | `mont` | `montMulMod`: r < m and r·R ≡ a·b (mod m), R = 2^(64n); `montSqrMod`: r·R ≡ a² (`MontProof.cry`) | m0i·m₀ = −1 mod 2⁶⁴; a or b < m (square: a < m); **admits** `mulInt` | 2026-12-07, macOS arm64, 1 min 9 s |
 | The same at 8, 16, 32 limbs (RSA's and finite-field DH's moduli and primes, 512 to 2048 bits) | `mont_rsa` | as above | as above | 2026-12-07, Linux x86-64, 10 min 40 s |
 | The same at 48, 64 limbs (3072 and 4096 bits: RSA-3072/4096, FFDH groups 15 and 16) | `mont_rsa4k` | as above | as above (**admits** `mulInt`) | 2026-12-08, macOS arm64, 1 h 41 min |
@@ -126,6 +129,18 @@ and `mont_exp_rsa` also assume `ct_barrier_u32`, an empty inline asm, to
 return its input, as the ML-KEM top level does; `ed25519_codec` assumes
 libc's `memcmp`, which SAW does not execute, to return 0 exactly for equal
 arguments, as the ML-KEM top level does of the runtime's `gs_memeq`.)
+
+`p256_ecdsa_sign` proves ECDSA signing's retry loop by induction: the
+loop is cut at its head and the cut's specification (from the DRBG's
+state, the loop's signature) is assumed for the loop's recursive call
+(`llvm_unsafe_assume_spec`) while a pass is proved, as SAW's manual
+describes for loop invariants. That is the induction hypothesis of a
+partial-correctness proof, not a fact taken on trust: if the loop ends,
+its result is the specification's; that it ends is not proved (a try is
+refused with probability about 2⁻³², so it ends with probability 1, not
+always). The specification's own loop, `signFrom`, is a recursive Cryptol
+function; its one-step unfolding is SAWCore's `fix_unfold` (the
+definition of `fix`), not an admit.
 
 ## Partly verified
 
@@ -185,7 +200,7 @@ the Linux box as they are written):
 | Primitive | goose-crypto | Notes |
 |---|---|---|
 | Ed25519 | `ed25519` | the point formulas, the scalar multiplications as [k] B and [k] p, encoding and decoding against RFC 8032, the scalar arithmetic mod L, and signing (the C of `ed25519_public` and `ed25519_sign` at 21 message lengths, their Cryptol forms against RFC 8032 for messages of up to 447 bytes) are proved (above). Of verification, the key's decoding and the refusals before the double multiplication are proved (above), not what it returns past them: `ed25519_verify` and `ed25519_verify_strict` both take their scalars' NAFs from `ed_naf_vartime`, whose loop (a digit, then w positions on, by the window's value; its form is `Ed25519Naf.cry`'s `nafL`) SAW did not finish executing (25 min, then a runaway solver timeout on a path condition, 2026-12-08); next a proof of it in pieces (a position at a time, outside SAW's simulator) or a rewrite in goose-crypto with a fixed loop, then the Straus loops (`ed_double_mul_tab_vartime`, `ed_check_halves_vartime`: with every callee assumed and returning fresh values, SAW executed 42 of `ed_double_mul_tab_vartime`'s up to 256 iterations in an hour, each digit's sign a branch it keeps apart, so these need a form SAW can take a step at a time too) to the group, which needs the group law for distinct points and its order 8L (to admit, named), and the lattice reduction treated through the check the C makes of its result (c₀ = c₁ k mod L, c₁ ≠ 0) |
-| P-256 (ECDSA) | `ec`, `p256_table` | verification is proved, C to FIPS 186-5 (above); signing: FIPS 186-5 with RFC 6979's k is stated (`P256EcdsaSign.cry`) and checked on RFC 6979 A.2.5, and HMAC-SHA-256 is proved in C at the DRBG's lengths; next `ecdsa_sign_digest_into` in C (the DRBG's growable arrays on goose's data stacks, the `hmac` dispatcher's SHA-256 inside `p256.bc`, `ec_mul_base`, `nadd`, the retry loop cut at its head: one try's step and a returned signature, its termination not proved) |
+| P-256 (ECDSA) | `ec`, `p256_table` | verification and signing on a digest are proved, C to FIPS 186-5 (above; signing with RFC 6979's k, partial correctness: the retry loop's end is not proved); next `ecdsa_sign_into` and `ecdsa_verify` (the message hashed by `hash_bits`: the proved SHA-256 through the `hash2` dispatcher), the DER forms of the signature (`ecdsa_sig_to_der`, `ecdsa_sig_from_der`), and digests of other lengths (`ec_bits2int`'s shift) |
 | P-384 | `ec`, `mont` | the generic Montgomery field paths (`fx_mont`, `fx_sqr` at 6 limbs) are proved (`mont`); next P-384's point formulas and scalar multiplications, as P-256's |
 | RSA | `rsa`, `mont` | RSA-2048's public operation, PKCS #1 v1.5 verification and the CRT are proved (above); next `rsa_private_checked` (blinding, the check against e) and signing, PSS and OAEP over MGF1 and the proved SHA-256, keys loaded without cached constants, RSA-3072/4096 |
 | Finite-field DH | `ffdh` | `ffdh_modexp` at group 14's length with a 32-byte exponent is proved (above); next `ffdh_value_ok` (BigInt), groups 15 and 16, full-length exponents |
