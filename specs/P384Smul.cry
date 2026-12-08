@@ -1,0 +1,258 @@
+/*
+ * fx_mul_jac and fx_mul_base_jac in the group: what proofs/p384_smul.saw
+ * proves about P384Mul.cry's limb forms mulJacL and mulBaseJacL, a window
+ * (a column) at a time, over P384Ec.cry's group and its lemmas on limbs.
+ * The fx_mul_jac part is P256Smul.cry's at 77 windows.
+ *
+ * The table holds [j]P for j = 0 .. 16 (tabOK). Before window w (76 down
+ * to 0) the accumulator stands for [A]P with A = jacAccI s (w + 1),
+ * P384Mul.cry's jacAcc in integers: s >> 5(w + 1) plus the bit below.
+ * The window's five doublings make [32 A]P, the entry it selects (Booth's
+ * digit d, signed) is [d]P, and the addition [32 A + d]P = [A']P, A' =
+ * jacAccI s w, the next window's multiple. fx_jadd's addition never meets
+ * p = q: [32 A]P = [d]P only for 32 A = d mod n, which (jacNoPQI) leaves
+ * 32 A = 0, the accumulator at infinity; the last window's
+ * fx_jadd_complete adds any two points. At the end A = s, and
+ * fx_from_jac's projective coordinates stand for [s]P.
+ */
+module P384Smul where
+
+import P384Limbs
+import P384Proof (P, mv, canon)
+import P384Point
+import P384Mul
+import P384Ec
+import P384Group (jac)
+
+/* -- the scalars, in integers ------------------------------------------------------- */
+
+// A Booth digit (sign, |d|) as an integer.
+digI : ([32], [32]) -> Integer
+digI b = if b.0 == 1 then negate (toInteger b.1) else toInteger b.1
+
+// jacAcc (P256Mul.cry) in integers.
+jacAccI : [12][32] -> [64] -> Integer
+jacAccI s w = toInteger (scalarBits s >> (5 * w)) + toInteger (bitOr0 s (5 * w - 1))
+
+jacStepI : [12][32] -> [64] -> Bit
+jacStepI s w = jacAccI s w == 32 * jacAccI s (w + 1) + digI (boothL s w)
+
+jacEndsI : [12][32] -> Bit
+jacEndsI s = jacAccI s 77 == 0 /\ jacAccI s 0 == toInteger (scalarBits s)
+
+// jacNoPQ in integers: 32 A = d mod n only for 32 A = 0.
+jacNoPQI : [12][32] -> [64] -> Bit
+jacNoPQI s w = (32 * jacAccI s (w + 1) - digI (boothL s w)) % `N == 0 ==> 32 * jacAccI s (w + 1) == 0
+
+/* -- the table and a window's entry ------------------------------------------------- */
+
+// Entry j stands for [j]P.
+tabOK : [17]Pt -> Aff -> Bit
+tabOK tab p = and [ repL (tab @ j) (mulA (toInteger j) p) | j <- [0 .. 16 : [5]] ]
+
+tabLemma : Fe -> Pt -> Aff -> Bit
+tabLemma one pj p = (canon one /\ repL pj p /\ onCurveA p /\ ~ p.0) ==> tabOK (mulJacTab one pj) p
+
+// The scan selects entry |d|, y negated for d < 0.
+selOK : Fe -> [17]Pt -> [32] -> [32] -> Bit
+selOK one tab sign digit = (sign <= 1 /\ digit <= 16) ==>
+    mulJacSel one tab sign digit == (t.0, if sign == 1 then fSub zero t.1 else t.1, t.2)
+  where t = tab @ digit
+
+// ct_eq_u32 is 1 exactly for equal words (ct_barrier_u32 the identity).
+ctEqOK : [32] -> [32] -> Bit
+ctEqOK a b = ctEq a b == (if a == b then 1 else 0)
+
+selRep : Fe -> [17]Pt -> ([32], [32]) -> Aff -> Bit
+selRep one tab b p = (tabOK tab p /\ b.0 <= 1 /\ b.1 <= 16) ==> repL (mulJacSel one tab b.0 b.1) (mulA (digI b) p)
+
+/* -- the windows -------------------------------------------------------------------- */
+
+// Five doublings: [k]P to [32 k]P.
+dbl5 : Pt -> Integer -> Aff -> Bit
+dbl5 acc k p = (onCurveA p /\ repL acc (mulA k p)) ==> repL (jdblL (jdblL (jdblL (jdblL (jdblL acc))))) (mulA (32 * k) p)
+
+// The precondition the windows share.
+winPre : Fe -> [17]Pt -> [12][32] -> Pt -> [64] -> Integer -> Aff -> Bit
+winPre one tab s acc w k p = tabOK tab p /\ onCurveA p /\ ~ p.0 /\ repL acc (mulA k p) /\ boothRange s w
+
+// Windows 75 .. 1: [k]P to [32 k + d]P, given that 32 k = d mod n only
+// for 32 k = 0.
+winMid : Fe -> [17]Pt -> [12][32] -> Pt -> [64] -> Integer -> Aff -> Bit
+winMid one tab s acc w k p =
+    (1 <= w /\ w <= 75 /\ winPre one tab s acc w k p /\ ((32 * k - digI (boothL s w)) % `N == 0 ==> 32 * k == 0))
+    ==> repL (mulJacWin one tab s acc w) (mulA (32 * k + digI (boothL s w)) p)
+
+// Window 76: no doublings, the accumulator at infinity ([0]P).
+winTop : Fe -> [17]Pt -> [12][32] -> Pt -> Aff -> Bit
+winTop one tab s acc p = winPre one tab s acc 76 0 p ==> repL (mulJacWin one tab s acc 76) (mulA (32 * 0 + digI (boothL s 76)) p)
+
+// Window 0: fx_jadd_complete, any two points.
+winBot : Fe -> [17]Pt -> [12][32] -> Pt -> Integer -> Aff -> Bit
+winBot one tab s acc k p = winPre one tab s acc 0 k p ==> repL (mulJacWin one tab s acc 0) (mulA (32 * k + digI (boothL s 0)) p)
+
+/* -- fx_jadd_complete --------------------------------------------------------------- */
+
+// fx_jadd's H and r1 in Z p, before fx_jadd_hr.
+preZp : Pt -> Pt -> Bit
+preZp p q = (ptCanon p /\ ptCanon q) ==>
+    (mv pre.4 == preZ.4 /\ canon pre.4 /\ mv pre.5 == preZ.5 /\ canon pre.5)
+  where
+    pre = jaddPre p q
+    preZ = jaddPreZ (ptZ p) (ptZ q)
+
+// On Jacobian coordinates H = (x2 - x1)(z1 z2)^2, r1 = (y2 - y1)(z1 z2)^3.
+preExact : Z P -> Z P -> Z P -> Z P -> Z P -> Z P -> Bit
+preExact x1 y1 z1 x2 y2 z2 = pre.4 == (x2 - x1) * (w * w) /\ pre.5 == (y2 - y1) * (w * w * w)
+  where
+    pre = jaddPreZ (jac (x1, y1) z1) (jac (x2, y2) z2)
+    w = z1 * z2
+
+// fx_jadd_complete adds every two points.
+lcomp : Pt -> Pt -> Aff -> Aff -> Bit
+lcomp p q a b = (repL p a /\ repL q b) ==> repL (jaddCompleteL p q) (addA a b)
+
+/* -- the whole ---------------------------------------------------------------------- */
+
+// The accumulators, as P384Mul.cry's list defines them.
+accsDef : Fe -> [12][32] -> Pt -> Bit
+accsDef one s pp = accs @ 0 == jinfL one /\ and [ accs @ (k + 1) == mulJacWin one tab s (accs @ k) (76 - zext k) | k <- [0 .. 76 : [7]] ]
+  where
+    accs = mulJacAccs one s pp
+    tab = mulJacTab one (toJacL pp)
+
+// Before window w the accumulator stands for [jacAccI s (w + 1)]P.
+accAt : Fe -> [12][32] -> Pt -> Aff -> [7] -> Bit
+accAt one s pp p k = repL (mulJacAccs one s pp @ k) (mulA (jacAccI s (77 - zext k)) p)
+
+// fx_mul_jac(k, s, pp) for a point P other than inf of the curve, in
+// projective coordinates (EcPoint's) pp, k's one canonical: [s]P, in
+// projective coordinates.
+mulJacOK : Fe -> [12][32] -> Pt -> Aff -> Bit
+mulJacOK one s pp p = (canon one /\ repLP pp p /\ onCurveA p /\ ~ p.0) ==> repLP (mulJacL one s pp) (mulA (toInteger (scalarBits s)) p)
+
+// The table's entry 0, fx_jinf's point.
+infRep : Fe -> Aff -> Bit
+infRep one p = canon one ==> repL (jinfL one) (mulA 0 p)
+
+// One window of the chain: from the accumulator before window 76 - k to
+// the one after it.
+accStep : Fe -> [12][32] -> Pt -> Aff -> [7] -> Bit
+accStep one s pp p k = (canon one /\ repLP pp p /\ onCurveA p /\ ~ p.0 /\ accAt one s pp p k) ==> accAt one s pp p (k + 1)
+
+acc0 : Fe -> [12][32] -> Pt -> Aff -> Bit
+acc0 one s pp p = canon one ==> accAt one s pp p 0
+
+// jacNoPQI's argument in integers, and the ranges it needs.
+noPQInt : Integer -> Integer -> Bit
+noPQInt a d = (0 <= a /\ a <= 2 ^^ 374 /\ -16 <= d /\ d <= 16 /\ (32 * a - d) % `N == 0) ==> 32 * a == 0
+
+jacRange : [12][32] -> [64] -> Bit
+jacRange s w = 0 <= jacAccI s (w + 1) /\ jacAccI s (w + 1) <= 2 ^^ 374 /\ -16 <= digI (boothL s w) /\ digI (boothL s w) <= 16
+
+/* -- fx_mul_base_jac: the comb ------------------------------------------------------- */
+
+// fx_jmadd adds an affine point (z the one, mv one = 1) to any point but
+// an equal one (P256Base.cry's lmadd).
+lmadd : Pt -> Pt -> Aff -> Bit
+lmadd p q a = (repL p a /\ canon q.0 /\ canon q.1 /\ canon q.2 /\ mv q.2 == 1 /\ ~ (~ a.0 /\ a.1 == mv q.0 /\ a.2 == mv q.1 /\ a.2 != 0))
+    ==> repL (jmaddL p q) (addA a (False, mv q.0, mv q.1))
+
+// Adding [dv]G, an affine point's limbs (qx, qy) with z the one, to [b]G.
+maddStep : Pt -> Fe -> Fe -> Fe -> Integer -> Integer -> Bit
+maddStep acc qx qy one b dv =
+    (canon one /\ mv one == 1 /\ canon qx /\ canon qy /\ (False, mv qx, mv qy) == mulA dv gA /\ repL acc (mulA b gA)
+     /\ ((b - dv) % `N == 0 ==> b == 0))
+    ==> repL (jmaddL acc (qx, qy, one)) (mulA (b + dv) gA)
+
+// The comb's entry for a column c: E(c) = sum of bit t of c times 2^(96 t).
+combEI : [32] -> Integer
+combEI c = toInteger [c ! 0] + 2 ^^ 96 * toInteger [c ! 1] + 2 ^^ 192 * toInteger [c ! 2] + 2 ^^ 288 * toInteger [c ! 3]
+
+// The table's facts (fx_comb_table's, from the curve's comb points,
+// P384CombCheck.cry): entry 0 is (0, one, 0), at infinity, and entry c of
+// 1 .. 15 is [E(c)]G, affine (z the one), canonical.
+combEnt : [16]Pt -> Fe -> [4] -> Bit
+combEnt tab one c = canon e.0 /\ canon e.1 /\ e.2 == one /\ (False, mv e.0, mv e.1) == mulA (combEI (zext c)) gA
+  where e = tab @ c
+
+combTab : [16]Pt -> Fe -> Bit
+combTab tab one = tab @ 0 == (zero, one, zero) /\ and [ combEnt tab one c | c <- [1 .. 15 : [4]] ]
+
+// The scan: for a column c of 1 .. 15, entry c's x and y, tab[1]'s z.
+combSelOK : [16]Pt -> [32] -> Bit
+combSelOK tab col = (1 <= col /\ col <= 15) ==> combSel tab col == ((tab @ col).0, (tab @ col).1, (tab @ 1).2)
+
+// ct_is_zero_u32 on its two cases, and the window's selection.
+ctIsZeroOK : [32] -> Bit
+ctIsZeroOK x = ctIsZero x == (if x == 0 then 1 else 0)
+
+combKeep : Pt -> Pt -> [32] -> Bit
+combKeep acc x c = selectL acc x (maskL (ctIsZero c ^ 1)) == (if c == 0 then acc else x)
+
+// The scalars in integers: before column j the accumulator stands for
+// [combAccI s (j + 1)]G; combAccI s j = 2 combAccI s (j + 1) + E(col_j).
+combPart : [12][32] -> [64] -> [64] -> Integer
+combPart s t j = toInteger ((drop`{288} (scalarBits s >> (96 * t)) : [96]) >> j)
+
+combAccI : [12][32] -> [64] -> Integer
+combAccI s j = combPart s 0 j + 2 ^^ 96 * combPart s 1 j + 2 ^^ 192 * combPart s 2 j + 2 ^^ 288 * combPart s 3 j
+
+combStepI : [12][32] -> [64] -> Bit
+combStepI s j = combAccI s j == 2 * combAccI s (j + 1) + combEI (combL s j)
+
+combEndsI : [12][32] -> Bit
+combEndsI s = combAccI s 96 == 0 /\ combAccI s 0 == toInteger (scalarBits s)
+
+// For s < n: 2 A = E(col) mod n only for 2 A = 0. 2 A + E = A_j <= s < n,
+// and 2 A's 96-bit parts are even where E's are bits.
+combRange : [12][32] -> [64] -> Bit
+combRange s j = and [ 0 <= combPart s t (j + 1) /\ 2 * combPart s t (j + 1) < 2 ^^ 96 | t <- [0 .. 3 : [64]] ]
+             /\ combAccI s j <= toInteger (scalarBits s)
+
+noPQComb : Integer -> Integer -> Integer -> Integer -> [32] -> Integer -> Bit
+noPQComb a0 a1 a2 a3 c sv =
+    (and [ 0 <= a /\ 2 * a < 2 ^^ 96 | a <- [a0, a1, a2, a3] ] /\ 2 * acc + combEI c <= sv /\ sv < `N
+     /\ (2 * acc - combEI c) % `N == 0) ==> 2 * acc == 0
+  where acc = a0 + 2 ^^ 96 * a1 + 2 ^^ 192 * a2 + 2 ^^ 288 * a3
+
+combNoPQI : [12][32] -> [64] -> Bit
+combNoPQI s j = toInteger (scalarBits s) < `N ==> ((2 * combAccI s (j + 1) - combEI (combL s j)) % `N == 0 ==> 2 * combAccI s (j + 1) == 0)
+
+// A column: [A]G to [2 A + E(col)]G.
+combWinOK : [16]Pt -> Fe -> [12][32] -> Pt -> [64] -> Integer -> Bit
+combWinOK tab one s acc j a =
+    (canon one /\ mv one == 1 /\ combTab tab one /\ repL acc (mulA a gA) /\ combL s j < 16
+     /\ ((2 * a - combEI (combL s j)) % `N == 0 ==> 2 * a == 0))
+    ==> repL (combWin tab s acc j) (mulA (2 * a + combEI (combL s j)) gA)
+
+// The chain: the accumulators as the list defines them, a column at a time.
+combDefAt : [16]Pt -> [12][32] -> [7] -> Bit
+combDefAt tab s k = accs @ (k + 1) == combWin tab s (accs @ k) (95 - zext k)
+  where accs = combAccs tab s
+
+combAt : [16]Pt -> [12][32] -> [7] -> Bit
+combAt tab s k = repL (combAccs tab s @ k) (mulA (combAccI s (96 - zext k)) gA)
+
+combReach : [16]Pt -> Fe -> [12][32] -> [7] -> Bit
+combReach tab one s k = (canon one /\ mv one == 1 /\ combTab tab one /\ toInteger (scalarBits s) < `N) ==> combAt tab s k
+
+// fx_mul_base_jac(k, tab, s) with the comb's table and k's one canonical
+// (R mod p): [s]G in projective coordinates, for s < n.
+mulBaseJacOK : [16]Pt -> Fe -> [12][32] -> Bit
+mulBaseJacOK tab one s = (canon one /\ mv one == 1 /\ combTab tab one /\ toInteger (scalarBits s) < `N)
+    ==> repLP (mulBaseJacL tab s) (mulA (toInteger (scalarBits s)) gA)
+
+// The table's entry for a column c of 1 .. 15.
+combEntAt : [16]Pt -> Fe -> [32] -> Bit
+combEntAt tab one c = (combTab tab one /\ 1 <= c /\ c <= 15) ==>
+    (canon e.0 /\ canon e.1 /\ e.2 == one /\ (False, mv e.0, mv e.1) == mulA (combEI c) gA)
+  where e = tab @ c
+
+// comb_digit's four bits.
+combLt : [12][32] -> [64] -> Bit
+combLt s j = j <= 95 ==> combL s j < 16
+
+// One column of the chain.
+combStepReach : [16]Pt -> Fe -> [12][32] -> [7] -> Bit
+combStepReach tab one s k = combReach tab one s k ==> combReach tab one s (k + 1)
