@@ -1,0 +1,137 @@
+/*
+ * goose-crypto's constant-time arithmetic on 32-bit limbs (bignum/ct.goose
+ * and the 32-bit parts of bignum/mont.goose) as the C computes it: each
+ * limb step in 64-bit arithmetic (a difference's borrow its bit 63, a
+ * sum's carry its high half), the masks through ct_barrier_u32 (the
+ * identity here: the proofs assume it, as the exponentiation's do), and
+ * mont_r2's doublings and Montgomery squarings. Each function is the C's
+ * steps, so that the C proofs only match them; CtProof.cry states what
+ * they compute, on the limbs as one number (`wide`) and in integers.
+ */
+module CtLimbs where
+
+import MontLimbs (montMul64)
+import MontExp (load64, store64, m0i64)
+
+/* -- single words ------------------------------------------------------------------- */
+
+// ct_mask: 0 -> 0, 1 -> all ones.
+ctMask : [32] -> [32]
+ctMask bit = 0 - (bit && 1)
+
+// ct_lt_u32: 1 if a < b, else 0.
+ctLtU32 : [32] -> [32] -> [32]
+ctLtU32 a b = (a ^ ((a ^ b) || ((a - b) ^ b))) >> 31
+
+// ct_is_zero_u32: 1 if x == 0, else 0.
+ctIsZeroU32 : [32] -> [32]
+ctIsZeroU32 x = ((x || (0 - x)) >> 31) ^ 1
+
+// ct_select_u32: mask ? a : b.
+ctSel : [32] -> [32] -> [32] -> [32]
+ctSel mask a b = b ^ (mask && (a ^ b))
+
+/* -- chains of limbs ------------------------------------------------------------------ */
+
+// a - b - borrow in 64 bits, borrow 0 or 1: the low limb, and the new
+// borrow (bit 63).
+subT : [32] -> [32] -> [64] -> [64]
+subT a b w = (zext a : [64]) - zext b - w
+
+// The borrows into each limb of a - b (the first 0) and out of the top.
+ctBorrows : {n} (fin n) => [n][32] -> [n][32] -> [n + 1][64]
+ctBorrows a b = ws
+  where ws = [0] # [ subT x y w >> 63 | x <- a | y <- b | w <- ws ]
+
+// ct_sub(r, a, b): the difference's limbs and the borrow out.
+ctSub : {n} (fin n) => [n][32] -> [n][32] -> ([n][32], [32])
+ctSub a b = ([ drop (subT x y w) | x <- a | y <- b | w <- ws ], drop (ws ! 0))
+  where ws = ctBorrows a b
+
+// ct_lt(a, b): the borrow out of a - b.
+ctLt : {n} (fin n) => [n][32] -> [n][32] -> [32]
+ctLt a b = drop (ctBorrows a b ! 0)
+
+// a + b + carry in 64 bits: the low limb, and the carry (the high half).
+addT : [32] -> [32] -> [64] -> [64]
+addT a b c = (zext a : [64]) + zext b + c
+
+addCarries : {n} (fin n) => [n][32] -> [n][32] -> [n + 1][64]
+addCarries a b = cs
+  where cs = [0] # [ addT x y c >> 32 | x <- a | y <- b | c <- cs ]
+
+// ct_add(r, a, b): the sum's limbs and the carry out.
+ctAdd : {n} (fin n) => [n][32] -> [n][32] -> ([n][32], [32])
+ctAdd a b = ([ drop (addT x y c) | x <- a | y <- b | c <- cs ], drop (cs ! 0))
+  where cs = addCarries a b
+
+// ct_cond_sub(r, hi, m): r - m when hi:r >= m, else r. The C subtracts
+// twice, once for the borrow, once for the limbs it selects.
+ctCondSub : {n} (fin n) => [n][32] -> [32] -> [n][32] -> [n][32]
+ctCondSub r hi m = [ ctSel keep x d | x <- r | d <- (ctSub r m).0 ]
+  where keep = ctMask (ctLtU32 hi (ctLt r m))
+
+// ct_mod_double(r, m): r doubled a limb at a time (each limb's top bit
+// carried into the next), then the conditional subtraction with the top
+// bit as hi.
+dblLimbs : {n} (fin n) => [n][32] -> [n][32]
+dblLimbs r = [ (x << 1) || (y >> 31) | x <- r | y <- [0] # r ]
+
+dblTop : {n} (fin n, n >= 1) => [n][32] -> [32]
+dblTop r = (r ! 0) >> 31
+
+ctModDouble : {n} (fin n, n >= 1) => [n][32] -> [n][32] -> [n][32]
+ctModDouble r m = ctCondSub (dblLimbs r) (dblTop r) m
+
+// ct_mod_add(r, a, b, m): the sum, then the conditional subtraction with
+// the carry as hi.
+ctModAdd : {n} (fin n) => [n][32] -> [n][32] -> [n][32] -> [n][32]
+ctModAdd a b m = ctCondSub s.0 s.1 m
+  where s = ctAdd a b
+
+// ct_mod_sub(r, a, b, m): the difference, then m masked by the borrow
+// added back.
+ctModSub : {n} (fin n) => [n][32] -> [n][32] -> [n][32] -> [n][32]
+ctModSub a b m = (ctAdd d [ y && mask | y <- m ]).0
+  where
+    d = (ctSub a b).0
+    mask = ctMask (ctSub a b).1
+
+// ct_eq(a, b): 1 if equal, else 0, from the OR of the XORs.
+ctEqL : {n} (fin n) => [n][32] -> [n][32] -> [32]
+ctEqL a b = ctIsZeroU32 (foldl (||) 0 [ x ^ y | x <- a | y <- b ])
+
+// ct_is_one(a).
+ctIsOne : {n} (fin n, n >= 1) => [n][32] -> [32]
+ctIsOne a = ctIsZeroU32 (foldl (||) ((a @ 0) ^ 1) (drop`{1} a))
+
+/* -- mont_r2 -------------------------------------------------------------------------- */
+
+// mont_square64(r, m, s, z) for z zero: r loaded into 64-bit limbs,
+// squared s times by mont_mul64, stored back.
+montSquare64 : {N} (fin N, N >= 1) => [2 * N][32] -> [2 * N][32] -> [64] -> [2 * N][32]
+montSquare64 r m s = store64 (iterate (\x -> montMul64 x x mm m0i) (load64`{N} r) @ s)
+  where
+    mm = load64`{N} m
+    m0i = m0i64 (m @ 0) (m @ 1)
+
+// The doublings of mont_r2's path for m with a nonzero top limb: from
+// 2^(32 (n - 1)), k doublings.
+r2Start : {n} (fin n, n >= 1) => [n][32]
+r2Start = zero # [1]
+
+doubles : {n} (fin n, n >= 1) => [n][32] -> [64] -> [n][32]
+doubles m k = iterate (\r -> ctModDouble r m) r2Start @ k
+
+// mont_r2(r, m) at n = 2N limbs (N 8, 16, 24, 32, 48 or 64, as the C's
+// const for lists them) with m's top limb nonzero: 32 + a doublings and s
+// squarings, 32 n = a 2^s with a odd.
+r2Exps : {n} (fin n, 64 >= width (32 * n)) => ([64], [64])
+r2Exps = (a, s)
+  where
+    st = iterate (\(x, k) -> if x % 2 == 0 then (x / 2, k + 1) else (x, k)) (32 * `n : [64], 0 : [64]) @ (12 : [8])
+    a = st.0
+    s = st.1
+
+montR2 : {N} (fin N, N >= 1, 64 >= width (64 * N)) => [2 * N][32] -> [2 * N][32]
+montR2 m = montSquare64`{N} (doubles m (32 + (r2Exps`{2 * N}).0)) m (r2Exps`{2 * N}).1

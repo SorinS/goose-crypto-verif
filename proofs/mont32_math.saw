@@ -1,0 +1,249 @@
+// What goose-crypto's Montgomery multiplication on 32-bit limbs computes
+// (specs/Mont32.cry's montMul32Mod), included after proofs/rsa_common.saw,
+// proofs/rsa_math.saw and proofs/ct_math.saw by proofs/mont32.saw and the
+// proofs over it: a step exact in 64 bits, rows, a pass, the loop, the
+// subtraction; `mont32_math n` proves montMul32Mod at n limbs.
+
+import "../specs/Mont32.cry";
+
+// A step's pieces: the product's value, a 64-bit sum that does not
+// overflow, a 64-bit word as its halves.
+mul_z32 <- step "a 32 x 32 product's value" (do { unfolding ["ti"]; sbv; }) {{ \(a : [32]) (b : [32]) -> ti ((zext a : [64]) * zext b) == ti a * ti b }};
+az64 <- add_z 64;
+c1_64 <- cat_b 1 64;
+r1 <- step "range, bits: 1" (do { unfolding ["rangeB"]; sbv; }) {{ \(x : [1]) -> rangeB x }};
+r32 <- step "range, bits: 32" (do { unfolding ["rangeB"]; sbv; }) {{ \(x : [32]) -> rangeB x }};
+r64 <- step "range, bits: 64" (do { unfolding ["rangeB"]; sbv; }) {{ \(x : [64]) -> rangeB x }};
+add64 <- step "a 64-bit sum that does not overflow" (do {
+    x <- goal_intro "x"; y <- goal_intro "y";
+    let s = {{ zext x + zext y : [65] }};
+    goal_insert_and_specialize az64 [x, y];
+    goal_insert_and_specialize c1_64 [{{ take`{1} s }}, {{ drop`{1} s }}];
+    goal_insert_and_specialize r1 [{{ take`{1} s }}];
+    goal_insert_and_specialize r64 [{{ drop`{1} s }}];
+    unfolding ["addZ", "catB", "rangeB", "addG"];
+    beta_reduce_goal;
+    w4_unint_z3 ["ti"];
+  }) {{ \(x : [64]) y -> (x + y == drop`{1} (zext x + zext y : [65])) /\ addG x y }};
+halves_bv <- step "a 64-bit word's halves" (w4_unint_z3 []) {{ \(s : [64]) -> (drop`{32} (s >> 32) # drop`{32} s == s) /\ (s >> 32 == zext (drop`{32} (s >> 32))) }};
+c32_32 <- cat_b 32 32;
+z32 <- step "zero extension 32 to 64" (do { unfolding ["zextB"]; sbv; }) {{ \(x : [32]) -> zextB`{32, 64} x }};
+halves <- step "a 64-bit word's value from its halves" (do {
+    s <- goal_intro "s";
+    goal_insert_and_specialize halves_bv [s];
+    goal_insert_and_specialize c32_32 [{{ drop`{32} (s >> 32) }}, {{ drop`{32} s }}];
+    goal_insert_and_specialize z32 [{{ drop`{32} (s >> 32) }}];
+    goal_insert_and_specialize r32 [{{ drop`{32} (s >> 32) }}];
+    unfolding ["catB", "zextB", "rangeB"];
+    beta_reduce_goal;
+    w4_unint_z3 ["ti"];
+  }) {{ \(s : [64]) -> ti s == ti (drop`{32} s) + 2 ^^ 32 * ti (s >> 32) /\ 0 <= ti (s >> 32) /\ ti (s >> 32) < 2 ^^ 32 }};
+pr_bound <- step "a product's bound" (do { unfolding ["pr"]; w4_unint_z3 []; })
+    {{ \x y (xm : Integer) (ym : Integer) -> (0 <= x /\ x < xm /\ 0 <= y /\ y < ym) ==> (0 <= pr x y /\ pr x y <= (xm - 1) * (ym - 1)) }};
+
+// t + a b + c, c below 2^32.
+mac_i <- step "a step's value" (do {
+    t <- goal_intro "t"; a <- goal_intro "a"; b <- goal_intro "b"; c <- goal_intro "c";
+    let p = {{ (zext a : [64]) * zext b }};
+    let s = {{ (zext t : [64]) + (zext a : [64]) * zext b + c }};
+    goal_insert_and_specialize mul_z32 [a, b];
+    goal_insert_and_specialize add64 [{{ zext t : [64] }}, p];
+    goal_insert_and_specialize add64 [{{ (zext t : [64]) + (zext a : [64]) * zext b }}, c];
+    goal_insert_and_specialize z32 [t];
+    for [t, a, b] (\v -> goal_insert_and_specialize r32 [v]);
+    goal_insert_and_specialize r64 [c];
+    goal_insert_and_specialize halves [s];
+    goal_insert_and_specialize pr_bound [{{ ti a }}, {{ ti b }}, {{ 2 ^^ 32 : Integer }}, {{ 2 ^^ 32 : Integer }}];
+    unfolding ["mac32I", "mac32", "addG", "zextB", "rangeB", "pr"];
+    beta_reduce_goal;
+    w4_unint_z3 ["ti"];
+  }) {{ \t a b c -> mac32I t a b c }};
+
+/* -- rows -------------------------------------------------------------------------- */
+
+let dist_r n = step (str_concat "a sum with a product, terms: " (show n)) (do { unfolding ["distribR32", "sumW32", "pr"]; w4_unint_z3 []; })
+    {{ \(xs : [n]Integer) a -> distribR32 xs a }};
+let dist_l n = step (str_concat "a product with a sum, terms: " (show n)) (do { unfolding ["distribL32", "sumW32", "pr"]; w4_unint_z3 []; })
+    {{ \a (xs : [n]Integer) -> distribL32 a xs }};
+let val_sum n = step (str_concat "a value as a weighted sum, limbs: " (show n)) (do { unfolding ["val32", "sumW32"]; w4_unint_z3 ["ti"]; })
+    {{ \(x : [n][32]) -> val32 x == sumW32 (map ti x) }};
+let val_range32 n = step (str_concat "a value's range, limbs: " (show n)) (do { unfolding ["val32Range", "val32", "ti"]; w4_unint_z3 []; })
+    {{ \(x : [n][32]) -> val32Range x }};
+let val_split n = step (str_concat "a value split at its first limb, limbs: " (show n)) (do { unfolding ["val32Split", "val32"]; w4_unint_z3 ["ti"]; })
+    {{ \(x : [n][32]) -> val32Split x }};
+let val_top n = step (str_concat "a value with a limb on top, limbs: " (show n)) (do { unfolding ["val32Top", "val32"]; w4_unint_z3 ["ti"]; })
+    {{ \(x : [n][32]) y -> val32Top x y }};
+ti0_64 <- step "zero's value, 64 bits" (do { unfolding ["ti"]; w4_unint_z3 []; }) {{ ti (0 : [64]) == 0 }};
+ti0_32 <- step "zero's value, 32 bits" (do { unfolding ["ti"]; w4_unint_z3 []; }) {{ ti (0 : [32]) == 0 }};
+
+let mul_row32 n dr vs = step (str_concat "a row t + a b_i, limbs: " (show n)) (do {
+    a <- goal_intro "a"; bi <- goal_intro "bi"; t <- goal_intro "t";
+    for (idx n) (\j -> goal_insert_and_specialize mac_i [{{ t @ j }}, {{ a @ j }}, bi, {{ mulCarries32 a bi t @ j }}]);
+    goal_insert_and_specialize dr [{{ map ti a }}, {{ ti bi }}];
+    goal_insert_and_specialize vs [a];
+    goal_insert ti0_64;
+    unfolding ["mulRow32I", "mulRow32", "mac32I", "val32", "distribR32", "sumW32"];
+    beta_reduce_goal;
+    w4_unint_z3 ["ti", "mac32", "pr"];
+  }) {{ \(a : [n][32]) bi t -> mulRow32I a bi t }};
+let red_row32 k dl vs = step (str_concat "a reduction row, limbs: " (show k)) (do {
+    mi <- goal_intro "mi"; mm <- goal_intro "m"; t <- goal_intro "t"; c0 <- goal_intro "c0";
+    for (idx k) (\j -> goal_insert_and_specialize mac_i [{{ t @ j }}, mi, {{ mm @ j }}, {{ redCarries32 mi mm t c0 @ j }}]);
+    goal_insert_and_specialize dl [{{ ti mi }}, {{ map ti mm }}];
+    goal_insert_and_specialize vs [mm];
+    unfolding ["redRow32I", "redRow32", "mac32I", "val32", "distribL32", "sumW32"];
+    beta_reduce_goal;
+    w4_unint_z3 ["ti", "mac32", "pr"];
+  }) {{ \mi (mm : [k][32]) t c0 -> redRow32I mi mm t c0 }};
+
+// The reduction's first step: the low limb cleared, the carry exact.
+low_mul32 <- step "a product's low half" (w4_unint_bitwuzla []) {{ \(x : [32]) (y : [32]) -> drop`{32} ((zext x : [64]) * zext y) == x * y }};
+low0 <- step "the reduction's first limb is zero" (do {
+    t0 <- goal_intro "t0"; m0 <- goal_intro "m0"; m0i <- goal_intro "m0i";
+    goal_insert_and_specialize low_mul32 [{{ t0 * m0i }}, m0];
+    w4_unint_z3 [];
+  }) {{ \(t0 : [32]) (m0 : [32]) (m0i : [32]) -> m0i * m0 == 0 - 1 ==> drop`{32} ((zext t0 : [64]) + (zext (t0 * m0i) : [64]) * zext m0) == 0 }};
+red0_i <- step "the reduction's first step's value" (do {
+    t0 <- goal_intro "t0"; m0 <- goal_intro "m0"; m0i <- goal_intro "m0i";
+    let mi = {{ t0 * m0i }};
+    let p = {{ (zext (t0 * m0i) : [64]) * zext m0 }};
+    let s = {{ (zext t0 : [64]) + (zext (t0 * m0i) : [64]) * zext m0 }};
+    goal_insert_and_specialize low0 [t0, m0, m0i];
+    goal_insert_and_specialize mul_z32 [mi, m0];
+    goal_insert_and_specialize add64 [{{ zext t0 : [64] }}, p];
+    goal_insert_and_specialize z32 [t0];
+    for [t0, mi, m0] (\v -> goal_insert_and_specialize r32 [v]);
+    goal_insert_and_specialize halves [s];
+    goal_insert_and_specialize pr_bound [{{ ti (t0 * m0i) }}, {{ ti m0 }}, {{ 2 ^^ 32 : Integer }}, {{ 2 ^^ 32 : Integer }}];
+    goal_insert ti0_32;
+    unfolding ["red0I32", "red0C", "addG", "zextB", "rangeB", "pr"];
+    beta_reduce_goal;
+    w4_unint_z3 ["ti"];
+  }) {{ \t0 m0 m0i -> red0I32 t0 m0 m0i }};
+
+/* -- a pass, the loop ----------------------------------------------------------------- */
+
+pr_split <- step "a product with a number split at a limb" (do { unfolding ["prSplit32", "pr"]; w4_unint_z3 []; }) {{ \x a b -> prSplit32 x a b }};
+add32 <- step "a small 32-bit sum" (w4_unint_z3 []) {{ \(x : [32]) y -> (x <= 1 /\ y <= 1) ==> ti (x + y) == ti x + ti y }};
+le1 <- step "at most 1, 32 bits" (do { unfolding ["ti"]; w4_unint_z3 []; }) {{ \(x : [32]) -> (x <= 1) == (ti x <= 1) }};
+
+let pass32_i n mr rr vr vsn vsm vt = step (str_concat "a pass, limbs: " (show n)) (do {
+    a <- goal_intro "a"; mm <- goal_intro "m"; m0i <- goal_intro "m0i"; st <- goal_intro "st"; bi <- goal_intro "bi";
+    let t = {{ st.0 }};
+    let hi = {{ st.1 }};
+    let t1 = {{ (mulRow32 a bi st.0).0 }};
+    let c = {{ (mulRow32 a bi st.0).1 }};
+    let s = {{ (zext st.1 : [64]) + (mulRow32 a bi st.0).1 }};
+    let mi = {{ ((mulRow32 a bi st.0).0 @ 0) * m0i }};
+    let c0 = {{ red0C ((mulRow32 a bi st.0).0 @ 0) (((mulRow32 a bi st.0).0 @ 0) * m0i) (mm @ 0) }};
+    let t2 = {{ (redRow32`{n - 1} (((mulRow32 a bi st.0).0 @ 0) * m0i) (drop`{1} mm) (drop`{1} (mulRow32 a bi st.0).0)
+                  (red0C ((mulRow32 a bi st.0).0 @ 0) (((mulRow32 a bi st.0).0 @ 0) * m0i) (mm @ 0))).0 }};
+    let c2 = {{ (redRow32`{n - 1} (((mulRow32 a bi st.0).0 @ 0) * m0i) (drop`{1} mm) (drop`{1} (mulRow32 a bi st.0).0)
+                  (red0C ((mulRow32 a bi st.0).0 @ 0) (((mulRow32 a bi st.0).0 @ 0) * m0i) (mm @ 0))).1 }};
+    let s3 = {{ (zext (drop`{32} ((zext st.1 : [64]) + (mulRow32 a bi st.0).1)) : [64])
+                + (redRow32`{n - 1} (((mulRow32 a bi st.0).0 @ 0) * m0i) (drop`{1} mm) (drop`{1} (mulRow32 a bi st.0).0)
+                     (red0C ((mulRow32 a bi st.0).0 @ 0) (((mulRow32 a bi st.0).0 @ 0) * m0i) (mm @ 0))).1 }};
+    goal_insert_and_specialize mr [a, bi, t];
+    goal_insert_and_specialize add64 [{{ zext st.1 : [64] }}, c];
+    goal_insert_and_specialize z32 [hi];
+    goal_insert_and_specialize r32 [hi];
+    goal_insert_and_specialize halves [s];
+    goal_insert_and_specialize red0_i [{{ (mulRow32 a bi st.0).0 @ 0 }}, {{ mm @ 0 }}, m0i];
+    goal_insert_and_specialize rr [mi, {{ drop`{1} mm }}, {{ drop`{1} (mulRow32 a bi st.0).0 }}, c0];
+    goal_insert_and_specialize add64 [{{ zext (drop`{32} ((zext st.1 : [64]) + (mulRow32 a bi st.0).1)) : [64] }}, c2];
+    goal_insert_and_specialize z32 [{{ drop`{32} ((zext st.1 : [64]) + (mulRow32 a bi st.0).1) }}];
+    goal_insert_and_specialize r32 [{{ drop`{32} ((zext st.1 : [64]) + (mulRow32 a bi st.0).1) }}];
+    goal_insert_and_specialize halves [s3];
+    goal_insert_and_specialize le1 [{{ drop`{32} (((zext st.1 : [64]) + (mulRow32 a bi st.0).1) >> 32) }}];
+    goal_insert_and_specialize le1 [{{ drop`{32} (s3 >> 32) }}];
+    goal_insert_and_specialize add32 [{{ drop`{32} (((zext st.1 : [64]) + (mulRow32 a bi st.0).1) >> 32) }}, {{ drop`{32} (s3 >> 32) }}];
+    goal_insert_and_specialize z32 [{{ drop`{32} (((zext st.1 : [64]) + (mulRow32 a bi st.0).1) >> 32) }}];
+    goal_insert_and_specialize z32 [{{ drop`{32} (s3 >> 32) }}];
+    goal_insert_and_specialize halves_bv [s];
+    goal_insert_and_specialize halves_bv [s3];
+    goal_insert_and_specialize vsn [t1];
+    goal_insert_and_specialize vsm [mm];
+    goal_insert_and_specialize vt [t2, {{ drop`{32} s3 }}];
+    goal_insert_and_specialize pr_split [{{ ti (((mulRow32 a bi st.0).0 @ 0) * m0i) }}, {{ ti (mm @ 0) }}, {{ val32 (drop`{1} mm) }}];
+    for [a, t, t1, mm, {{ (pass32 a mm m0i st bi).0 }}] (\v -> goal_insert_and_specialize vr [v]);
+    goal_insert_and_specialize r32 [bi];
+    goal_insert_and_specialize r32 [mi];
+    goal_insert_and_specialize pr_bound [{{ val32 a }}, {{ ti bi }}, {{ 2 ^^ (32 * `n) : Integer }}, {{ 2 ^^ 32 : Integer }}];
+    goal_insert_and_specialize pr_bound [{{ ti (((mulRow32 a bi st.0).0 @ 0) * m0i) }}, {{ val32 mm }}, {{ 2 ^^ 32 : Integer }}, {{ val32 mm + 1 }}];
+    unfolding ["pass32I", "pass32", "passMi", "stateVal32", "mulRow32I", "redRow32I", "red0I32", "addG", "zextB", "rangeB",
+               "val32Split", "val32Top", "val32Range", "prSplit32"];
+    beta_reduce_goal;
+    w4_unint_z3 ["ti", "val32", "mulRow32", "redRow32", "red0C", "pr"];
+  }) {{ \(a : [n][32]) mm m0i st bi -> pass32I a mm m0i st bi }};
+
+let val_zero n = step (str_concat "zero's value, limbs: " (show n)) (do { unfolding ["val32", "ti"]; w4_unint_z3 []; })
+    {{ val32 (zero : [n][32]) == 0 }};
+let loop_last n = step (str_concat "the loop is its last state, limbs: " (show n)) (do { unfolding ["montLoop32", "montStates32"]; w4_unint_z3 ["pass32"]; })
+    {{ \(a : [n][32]) b mm m0i -> montLoop32 a b mm m0i == montStates32 a b mm m0i ! 0 }};
+let loop32_i n pass vr vs dl dr vz ll = step (str_concat "the loop's passes, limbs: " (show n)) (do {
+    a <- goal_intro "a"; b <- goal_intro "b"; mm <- goal_intro "m"; m0i <- goal_intro "m0i";
+    for (idx n) (\i -> goal_insert_and_specialize pass [a, mm, m0i, {{ montStates32 a b mm m0i @ i }}, {{ b @ i }}]);
+    goal_insert_and_specialize ll [a, b, mm, m0i];
+    goal_insert_and_specialize dl [{{ val32 a }}, {{ map ti b }}];
+    goal_insert_and_specialize vs [b];
+    goal_insert_and_specialize dr [{{ map ti (montMis32 a b mm m0i) }}, {{ val32 mm }}];
+    goal_insert_and_specialize vs [{{ montMis32 a b mm m0i }}];
+    goal_insert_and_specialize vr [mm];
+    goal_insert vz;
+    goal_insert ti0_32;
+    unfolding ["montLoop32I", "montStates32", "montMis32", "pass32I", "distribL32", "distribR32", "sumW32", "val32Range"];
+    beta_reduce_goal;
+    w4_unint_z3 ["ti", "val32", "pass32", "passMi", "pr", "montLoop32"];
+  }) {{ \(a : [n][32]) b mm m0i -> montLoop32I a b mm m0i }};
+
+loop_bound <- step "the loop's result is below 2m" (w4_unint_z3 []) {{ \r a b q m s -> loopBound r a b q m s }};
+mod_mult <- step "equal up to a multiple of m, equal mod m" (do { unfolding ["modMultiple", "modI"]; unint_cvc5 []; }) {{ \x y k m -> modMultiple x y k m }};
+pos32 <- step "a nonzero limb is positive" (do { unfolding ["ti"]; w4_unint_z3 []; }) {{ \(x : [32]) -> x != 0 ==> ti x > 0 }};
+
+let mont_mul32_mod n loop csi vr vr1 vsp = step (str_concat "mont_mul: a b / R mod m, limbs: " (show n)) (do {
+    a <- goal_intro "a"; b <- goal_intro "b"; mm <- goal_intro "m"; m0i <- goal_intro "m0i";
+    let st = {{ montLoop32 a b mm m0i }};
+    let mis = {{ montMis32 a b mm m0i }};
+    let R = {{ 2 ^^ (32 * `n) : Integer }};
+    goal_insert_and_specialize loop [a, b, mm, m0i];
+    goal_insert_and_specialize csi [{{ (montLoop32 a b mm m0i).0 }}, {{ (montLoop32 a b mm m0i).1 }}, mm];
+    goal_insert_and_specialize loop_bound [R, {{ val32 a }}, {{ val32 b }}, {{ val32 (montMis32 a b mm m0i) }}, {{ val32 mm }},
+                                           {{ stateVal32 (montLoop32 a b mm m0i) }}];
+    for [a, b, mm, mis, {{ (montLoop32 a b mm m0i).0 }}, {{ ctCondSub (montLoop32 a b mm m0i).0 (montLoop32 a b mm m0i).1 mm }}]
+        (\v -> goal_insert_and_specialize vr [v]);
+    goal_insert_and_specialize vsp [mm];
+    goal_insert_and_specialize vr1 [{{ drop`{1} mm }}];
+    goal_insert_and_specialize pos32 [{{ mm @ 0 }}];
+    goal_insert_and_specialize le1 [{{ (montLoop32 a b mm m0i).1 }}];
+    // the multiple of m: Q, or Q - R when m was subtracted
+    for [{{ val32 (montMis32 a b mm m0i) }}, {{ val32 (montMis32 a b mm m0i) - 2 ^^ (32 * `n) }}] (\k ->
+        goal_insert_and_specialize mod_mult [{{ val32 (montMul32 a b mm m0i) * 2 ^^ (32 * `n) }}, {{ val32 a * val32 b }}, k, {{ val32 mm }}]);
+    unfolding ["montMul32Mod", "montMul32", "montLoop32I", "ctCondSubI", "loopBound", "modMultiple", "stateVal32", "val32Range", "val32Split", "pr"];
+    beta_reduce_goal;
+    w4_unint_z3 ["ti", "val32", "montLoop32", "ctCondSub", "montMis32", "modI"];
+  }) {{ \(a : [n][32]) b mm m0i -> montMul32Mod a b mm m0i }};
+
+// Everything at n limbs: montMul32Mod.
+let mont32_math n = do {
+    let k = eval_int {{ `n - 1 : [64] }};
+    dr <- dist_r n;
+    dl1 <- dist_l k;
+    dl <- dist_l n;
+    vs <- val_sum n;
+    vs1 <- val_sum k;
+    mr <- mul_row32 n dr vs;
+    rr <- red_row32 k dl1 vs1;
+    vr <- val_range32 n;
+    vsp <- val_split n;
+    vt <- val_top k;
+    p <- pass32_i n mr rr vr vsp vsp vt;
+    vz <- val_zero n;
+    ll <- loop_last n;
+    lp <- loop32_i n p vr vs dl dr vz ll;
+    (vw, lt, az, cb, zb, nn) <- shapes n;
+    bv <- cond_sub_bv n;
+    csi <- cond_sub_i n bv (vw, lt, az, cb, zb, nn);
+    vr1 <- val_range32 k;
+    mont_mul32_mod n lp csi vr vr1 vsp;
+};
+

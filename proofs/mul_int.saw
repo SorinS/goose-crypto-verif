@@ -1,0 +1,22 @@
+// Poly1305Proof.cry's mulInt, proved: the 128-bit product of two 64-bit
+// numbers, as an integer, is the product of their integer values. The
+// Poly1305, X25519, P-256 and Montgomery proofs admit it (README: no
+// backend relates a 64 x 64 product to integers); SBV's z3 does, with the
+// product's definition unfolded (mul128: the zero-extended operands
+// multiplied at 128 bits), in well under a second. So those admits can
+// become citations of this file. The same holds at 32 bits (proofs/mont32.saw
+// uses it) and at 1024 bits.
+
+enable_experimental;
+import "../specs/Poly1305Limbs.cry" (mul128);
+import "../specs/Poly1305Proof.cry" (ti, mulInt);
+
+let step name tac goal = do { print (str_concat "-- " name); time (prove_print tac goal); };
+mul_int <- step "mulInt: a 64 x 64 product's integer value" (do { unfolding ["mulInt", "mul128", "ti"]; unint_z3 []; }) {{ \a b -> mulInt a b }};
+m32 <- step "the same at 32 bits" (do { unfolding ["ti"]; unint_z3 []; }) {{ \(a : [32]) (b : [32]) -> ti ((zext a : [64]) * zext b) == ti a * ti b }};
+m1024 <- step "the same at 1024 bits" (do { unfolding ["ti"]; unint_z3 []; }) {{ \(a : [1024]) (b : [1024]) -> ti ((zext a : [2048]) * zext b) == ti a * ti b }};
+// A product that can overflow is not its integer product: SBV's z3 finds
+// the counterexample (so the proofs above are not vacuous).
+bad <- prove (unint_z3 []) {{ \(a : [64]) (b : [64]) -> ti ((zext a : [127]) * zext b) == ti a * ti b }};
+print bad;
+print "Proved: mulInt (Poly1305Proof.cry), with no admitted fact";

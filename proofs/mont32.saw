@@ -1,0 +1,42 @@
+// goose-crypto's Montgomery multiplication on 32-bit limbs (bignum/mont.goose's
+// mont_mul: what mont_reduce, RSA's CRT recombination and its blinding
+// use, and the exponentiation's fallback for widths without a 64-bit
+// kernel) at 32 and 64 limbs (RSA-2048's primes and modulus):
+//
+//   1. the C computes specs/Mont32.cry's montMul32 (its CIOS passes, then
+//      ct_cond_sub, proved in proofs/mont_r2.saw's way here);
+//   2. montMul32 is a b / R mod m below m, R = 2^(32 n), for m0i = -1/m
+//      mod 2^32 and a or b below m (Mont32.cry's montMul32Mod): each step
+//      t + a b + c exact in 64 bits (the 32 x 32 product's integer value
+//      from SBV's z3, which relates it: no admitted fact), a row its steps
+//      chained, a pass a row and a reduction row whose first limb is
+//      cleared, the passes chained (each keeps the state below R + m),
+//      and the subtraction (CtProof.cry's ctCondSubI).
+//
+// Build: GOOSE_FLAGS="--no-inline-fns -O0" scripts/bitcode.sh rsa
+
+include "rsa_common.saw";
+include "rsa_math.saw";
+include "ct_math.saw";
+import "../specs/Mont32.cry";
+
+/* -- part 1: the C ------------------------------------------------------------------- */
+
+// mont_mul32_spec: proofs/rsa_common.saw.
+let mont_mul32_c n = do {
+    cs <- cstep (str_concat "ct_cond_sub, limbs: " (show n))
+        (llvm_verify m "bignum_ct_cond_sub_g6_3" [barrier] true (ct_cond_sub_spec n) (w4_unint_z3 []));
+    cstep (str_concat "mont_mul, limbs: " (show n))
+        (llvm_verify m "bignum_mont_mul_g6_47" [cs] true (mont_mul32_spec n) (w4_unint_z3 ["ctCondSub"]));
+};
+c32 <- mont_mul32_c 32;
+c64 <- mont_mul32_c 64;
+
+/* -- part 2: what montMul32 computes --------------------------------------------------- */
+
+include "mont32_math.saw";
+
+m32 <- mont32_math 32;
+m64 <- mont32_math 64;
+
+print "Proved: the C of mont_mul at 32 and 64 limbs computes Mont32.cry's montMul32, which is below m and a b / R mod m for m0i = -1/m mod 2^32 and a or b below m (montMul32Mod), with no admitted fact; given ct_barrier_u32";

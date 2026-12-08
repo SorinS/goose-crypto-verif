@@ -1,0 +1,96 @@
+// goose-crypto's exponentiation dispatchers (bignum/mont.goose's
+// mont_modexp and mont_modexp_public, which RSA and finite-field DH call),
+// on build/mont.bc: for a modulus of n = 2N 32-bit limbs they zero the
+// 64-bit kernel's z (and w) and run mont_modexp64 (mont_modexp_public64)
+// at N limbs, returning with goose's data stack as it was; m0i, which only
+// the 32-bit fallback uses, is ignored. Proved at the widths whose kernels
+// are proved, whose C proofs are cited:
+//
+//   - mont_modexp at 16 limbs with exponents of 1 and 16 limbs
+//     (proofs/mont_exp.saw), at 32 limbs with 32 (proofs/mont_exp_rsa_c.saw:
+//     RSA-2048's CRT halves), at 64 limbs with 8 and 64 (the same: group
+//     14's exponents, RSA-2048's d);
+//   - mont_modexp_public at 16 and 64 limbs with e = 65537
+//     (proofs/mont_exp.saw, proofs/mont_exp_pub.saw).
+//
+// The kernels compute MontExp.cry's modExp64 and modExpPub64, which are x^e
+// mod m (MontExpProof.cry's modExpI and modExpPubI, proofs/mont_exp.saw,
+// mont_exp_rsa.saw and mont_exp_pub.saw), so the dispatchers do.
+//
+// Build: GOOSE_FLAGS="--no-inline-fns -O0" scripts/bitcode.sh mont
+
+include "mont_exp_common.saw";
+
+// gs_stks with one stack, its top into a region of a few bytes: the
+// dispatchers read the top and put it back (the 32-bit fallback, not taken
+// here, allocates from it).
+let one_stack = do {
+    llvm_alloc_global "gs_stks";
+    stks <- llvm_alloc (llvm_array 1 (llvm_alias "struct.gs_stack"));
+    llvm_points_to (llvm_global "gs_stks") stks;
+    buf <- llvm_alloc (llvm_array 8 (llvm_int 8));
+    llvm_points_to (llvm_elem (llvm_elem stks 0) 0) (llvm_elem buf 0);
+    return (stks, buf);
+};
+let one_stack_post (stks, buf) = do {
+    llvm_points_to (llvm_global "gs_stks") stks;
+    llvm_points_to (llvm_elem (llvm_elem stks 0) 0) (llvm_elem buf 0);
+};
+
+// mont_modexp(r, x, e, m, m0i, r2) at n = 2N limbs, an exponent of L limbs.
+let modexp_spec n l = do {
+    let n2 = eval_int {{ 2 * `n : [64] }};
+    st <- one_stack;
+    rp <- llvm_alloc_aligned 1 (llvm_array n2 i32);
+    (x, xp) <- slice_in n2 "x";
+    (e, ep) <- slice_in l "e";
+    (mm, mp) <- slice_in n2 "m";
+    m0i <- llvm_fresh_var "m0i" i32;
+    (r2, r2p) <- slice_in n2 "r2";
+    let len k = llvm_term {{ `k : [64] }};
+    llvm_execute_func [rp, len n2, xp, len n2, ep, len l, mp, len n2, llvm_term m0i, r2p, len n2, llvm_term {{ 0 : [64] }}];
+    llvm_points_to rp (llvm_term {{ modExp64`{n, l} x e mm r2 }});
+    one_stack_post st;
+};
+// mont_modexp_public(r, x, e, m, m0i, r2) for the exponent e (a term).
+let modexp_public_spec n l e = do {
+    let n2 = eval_int {{ 2 * `n : [64] }};
+    st <- one_stack;
+    rp <- llvm_alloc_aligned 1 (llvm_array n2 i32);
+    (x, xp) <- slice_in n2 "x";
+    ep <- llvm_alloc_readonly_aligned 1 (llvm_array l i32);
+    llvm_points_to ep (llvm_term e);
+    (mm, mp) <- slice_in n2 "m";
+    m0i <- llvm_fresh_var "m0i" i32;
+    (r2, r2p) <- slice_in n2 "r2";
+    let len k = llvm_term {{ `k : [64] }};
+    llvm_execute_func [rp, len n2, xp, len n2, ep, len l, mp, len n2, llvm_term m0i, r2p, len n2, llvm_term {{ 0 : [64] }}];
+    llvm_points_to rp (llvm_term {{ modExpPub64`{n, l} x e mm r2 }});
+    one_stack_post st;
+};
+
+// The kernels, as the files named prove them.
+let cite_exp n l name = cite_spec name (modexp64_spec n l);
+k8_1 <- cite_exp 8 1 "bignum_mont_modexp64_g6_36";      // proofs/mont_exp.saw
+k8_16 <- cite_exp 8 16 "bignum_mont_modexp64_g6_36";    // proofs/mont_exp.saw
+k16_32 <- cite_exp 16 32 "bignum_mont_modexp64_g6_50";  // proofs/mont_exp_rsa_c.saw
+k32_8 <- cite_exp 32 8 "bignum_mont_modexp64_g6_68";    // proofs/mont_exp_rsa_c.saw
+k32_64 <- cite_exp 32 64 "bignum_mont_modexp64_g6_68";  // proofs/mont_exp_rsa_c.saw
+let e65537 = {{ [65537] : [1][32] }};
+kp8 <- cite_spec "bignum_mont_modexp_public64_g6_105" (modexp_pub64_spec 8 1 e65537);   // proofs/mont_exp.saw
+kp32 <- cite_spec "bignum_mont_modexp_public64_g6_114" (modexp_pub64_spec 32 1 e65537); // proofs/mont_exp_pub.saw
+
+let dispatch n l k = cstep (str_concat (str_concat "mont_modexp, limbs: " (show (eval_int {{ 2 * `n : [64] }}))) (str_concat ", exponent limbs: " (show l)))
+    (llvm_verify m "bignum_mont_modexp_g6" [k] true (modexp_spec n l) (w4_unint_z3 ["modExp64"]));
+let dispatch_pub n k = cstep (str_concat "mont_modexp_public, e = 65537, limbs: " (show (eval_int {{ 2 * `n : [64] }})))
+    (llvm_verify m "bignum_mont_modexp_public_g6" [k] true (modexp_public_spec n 1 e65537) (w4_unint_z3 ["modExpPub64"]));
+
+d16_1 <- dispatch 8 1 k8_1;
+d16_16 <- dispatch 8 16 k8_16;
+d32_32 <- dispatch 16 32 k16_32;
+d64_8 <- dispatch 32 8 k32_8;
+d64_64 <- dispatch 32 64 k32_64;
+dp16 <- dispatch_pub 8 kp8;
+dp64 <- dispatch_pub 32 kp32;
+
+print "Proved: the C of mont_modexp at 16 limbs (exponents of 1 and 16 limbs), 32 limbs (32) and 64 limbs (8 and 64), and of mont_modexp_public at 16 and 64 limbs with e = 65537, runs the 64-bit kernels, cited from proofs/mont_exp.saw, mont_exp_rsa_c.saw and mont_exp_pub.saw (MontExp.cry's modExp64 and modExpPub64, which are x^e mod m), and returns with its data stack as it was";

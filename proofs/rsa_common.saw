@@ -1,0 +1,298 @@
+// The C pieces of the RSA and finite-field DH proofs, on build/rsa.bc
+// (harness/rsa.goose), included by proofs/mont_r2.saw and the proofs over
+// it: specifications of goose-crypto's functions on 32-bit limb slices
+// (bignum/ct.goose, bignum/mont.goose), the 64-bit Montgomery kernels'
+// C again for this bitcode's instances (proofs/mont_common.saw's specs,
+// whose proofs there are about build/mont.bc's), and goose's data stacks.
+//
+// Build: GOOSE_FLAGS="--no-inline-fns -O0" scripts/bitcode.sh rsa
+
+enable_experimental;
+import "../specs/Poly1305Limbs.cry" (mul128, mulWide);
+import "../specs/Poly1305Proof.cry" (ti, catB, addZ, zextB, rangeB, addG);
+import "../specs/MontLimbs.cry";
+import "../specs/MontProof.cry";
+import "../specs/MontExp.cry";
+import "../specs/MontExpProof.cry";
+import "../specs/CtLimbs.cry";
+import "../specs/Mont32.cry";
+
+m <- llvm_load_module "../build/rsa.bc";
+let i8 = llvm_int 8;
+let i32 = llvm_int 32;
+let i64 = llvm_int 64;
+let cstep name thing = do { print (str_concat "-- " name); time thing; };
+let step name tac goal = do { print (str_concat "-- " name); time (prove_print tac goal); };
+let cite_spec name spec = llvm_unsafe_assume_spec m name spec;
+let cite file goal = prove_print (admit file) goal;
+let len k = llvm_term {{ `k : [64] }};
+let idx n = eval_list {{ [0 .. n - 1] : [n][64] }};
+
+/* -- memory ---------------------------------------------------------------------------- */
+
+// A slice of n limbs of type ty: its data pointer (the length goes beside
+// it), read only or read and written.
+let slice_in n ty name = do {
+    x <- llvm_fresh_var name (llvm_array n ty);
+    p <- llvm_alloc_readonly_aligned 1 (llvm_array n ty);
+    llvm_points_to p (llvm_term x);
+    return (x, p);
+};
+let slice_inout n ty name = do {
+    x <- llvm_fresh_var name (llvm_array n ty);
+    p <- llvm_alloc_aligned 1 (llvm_array n ty);
+    llvm_points_to p (llvm_term x);
+    return (x, p);
+};
+let slice_out n ty = llvm_alloc_aligned 1 (llvm_array n ty);
+
+// An array of n 64-bit limbs, goose's struct aN_u64 (1-byte aligned, as
+// goose's C declares it).
+let limbs_t n = llvm_alias (str_concat "struct.a" (str_concat (show n) "_u64"));
+let limbs_val x = llvm_struct_value [llvm_term x];
+let limbs_in n name = do {
+    x <- llvm_fresh_var name (llvm_array n i64);
+    p <- llvm_alloc_readonly_aligned 1 (limbs_t n);
+    llvm_points_to p (limbs_val x);
+    return (x, p);
+};
+let zero_limbs_by_value n = do {
+    p <- llvm_alloc_aligned 1 (limbs_t n);
+    llvm_points_to p (llvm_struct_value [llvm_term {{ zero : [n][64] }}]);
+    return p;
+};
+
+// goose's data stacks: gs_stks, the calling thread's array of NSTK stacks
+// (each a top pointer). A function called with gs_sp = sp that uses
+// stacks sp .. sp + k - 1 gets a region of `size` bytes under each top,
+// and returns with each top where it was; the other stacks' tops are
+// pinned (fresh pointers, unchanged), so that a caller's own stacks are
+// seen to survive the call.
+let NSTK = 16;
+let ix_stk = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
+rec filter_from f xs = if null xs then [] else (if f (head xs) then concat [head xs] (filter_from f (tail xs)) else filter_from f (tail xs));
+let filter_ix f = filter_from f ix_stk;
+rec zip_ix is ts = if null is then [] else concat [(head is, head ts)] (zip_ix (tail is) (tail ts));
+let stacks_at sp k size = do {
+    llvm_alloc_global "gs_stks";
+    stks <- llvm_alloc (llvm_array NSTK (llvm_alias "struct.gs_stack"));
+    llvm_points_to (llvm_global "gs_stks") stks;
+    bufs <- for (eval_list {{ [0 .. k - 1] : [k][8] }}) (\i -> do {
+        buf <- llvm_alloc (llvm_array size i8);
+        llvm_points_to (llvm_elem (llvm_elem stks (eval_int {{ `sp + zext i : [64] }})) 0) (llvm_elem buf 0);
+        return buf;
+    });
+    let used i = eval_bool {{ (`i : [64]) >= `sp /\ (`i : [64]) < `sp + `k }};
+    let others = filter_ix (\i -> if used i then false else true);
+    tops <- for others (\i -> do {
+        t <- llvm_fresh_pointer i8;
+        llvm_points_to (llvm_elem (llvm_elem stks i) 0) t;
+        return t;
+    });
+    return (stks, bufs, others, tops);
+};
+let stacks_at_post sp k (stks, bufs, others, tops) = do {
+    llvm_points_to (llvm_global "gs_stks") stks;
+    for (eval_list {{ [0 .. k - 1] : [k][8] }}) (\i ->
+        llvm_points_to (llvm_elem (llvm_elem stks (eval_int {{ `sp + zext i : [64] }})) 0) (llvm_elem (nth bufs (eval_int i)) 0));
+    for (zip_ix others tops) (\(i, t) -> llvm_points_to (llvm_elem (llvm_elem stks i) 0) t);
+    return ();
+};
+
+// The same with stack dsti also given a region (of dsize bytes, returned
+// beside): a callee's gs_dst when it is one of the caller's stacks.
+// stack_dest gives the gs_stack pointer, the region and a length cell.
+let stacks_at_dst dsti dsize sp k size = do {
+    llvm_alloc_global "gs_stks";
+    stks <- llvm_alloc (llvm_array NSTK (llvm_alias "struct.gs_stack"));
+    llvm_points_to (llvm_global "gs_stks") stks;
+    dbuf <- llvm_alloc (llvm_array dsize i8);
+    llvm_points_to (llvm_elem (llvm_elem stks dsti) 0) (llvm_elem dbuf 0);
+    bufs <- for (eval_list {{ [0 .. k - 1] : [k][8] }}) (\i -> do {
+        buf <- llvm_alloc (llvm_array size i8);
+        llvm_points_to (llvm_elem (llvm_elem stks (eval_int {{ `sp + zext i : [64] }})) 0) (llvm_elem buf 0);
+        return buf;
+    });
+    let used i = eval_bool {{ ((`i : [64]) >= `sp /\ (`i : [64]) < `sp + `k) \/ (`i : [64]) == `dsti }};
+    let others = filter_ix (\i -> if used i then false else true);
+    tops <- for others (\i -> do {
+        t <- llvm_fresh_pointer i8;
+        llvm_points_to (llvm_elem (llvm_elem stks i) 0) t;
+        return t;
+    });
+    return ((stks, bufs, others, tops), dbuf);
+};
+let stack_dest (stks, bufs, others, tops) dsti dbuf = do {
+    rl <- llvm_alloc_aligned 1 i64;
+    return (llvm_elem stks dsti, dbuf, rl);
+};
+
+/* -- assumed ------------------------------------------------------------------------- */
+
+// ASSUMED: ct_barrier_u32, an empty inline asm, returns its input (as in
+// proofs/mont_exp_common.saw).
+let barrier_spec = do {
+    v <- llvm_fresh_var "v" i32;
+    llvm_execute_func [llvm_term v];
+    llvm_return (llvm_term v);
+};
+barrier <- llvm_unsafe_assume_spec m "bignum_ct_barrier_u32_g6" barrier_spec;
+
+/* -- the 64-bit kernels (proofs/mont_common.saw's specs) ----------------------------- */
+
+let mul_wide_spec = do {
+    a <- llvm_fresh_var "a" i64;
+    b <- llvm_fresh_var "b" i64;
+    lo <- llvm_alloc_aligned 1 i64;
+    llvm_execute_func [llvm_term a, llvm_term b, lo];
+    llvm_points_to lo (llvm_term {{ (mulWide a b).1 }});
+    llvm_return (llvm_term {{ (mulWide a b).0 }});
+};
+let carry_spec f = do {
+    a <- llvm_fresh_var "a" i64;
+    b <- llvm_fresh_var "b" i64;
+    c <- llvm_fresh_var "c" i64;
+    k <- llvm_alloc_aligned 1 i64;
+    llvm_execute_func [llvm_term a, llvm_term b, llvm_term c, k];
+    llvm_points_to k (llvm_term {{ (f a b c).1 }});
+    llvm_return (llvm_term {{ (f a b c).0 }});
+};
+let cond_sub64_spec n = do {
+    r <- llvm_fresh_var "r" (llvm_array n i64);
+    rp <- llvm_alloc_aligned 1 (limbs_t n);
+    llvm_points_to rp (limbs_val r);
+    hi <- llvm_fresh_var "hi" i64;
+    (mm, mp) <- limbs_in n "m";
+    llvm_execute_func [rp, llvm_term hi, mp];
+    llvm_points_to rp (limbs_val {{ condSub64 r hi mm }});
+};
+let mont_mul64_spec n = do {
+    rp <- llvm_alloc_aligned 1 (limbs_t n);
+    (a, ap) <- limbs_in n "a";
+    (b, bp) <- limbs_in n "b";
+    (mm, mp) <- limbs_in n "m";
+    m0i <- llvm_fresh_var "m0i" i64;
+    llvm_execute_func [rp, ap, bp, mp, llvm_term m0i];
+    llvm_points_to rp (limbs_val {{ montMul64 a b mm m0i }});
+};
+
+// mont_sqr64(r, a, m, m0i, w) for w zero, left zero (passed by pointer at
+// 32 limbs and more).
+let mont_sqr64_spec n = do {
+    rp <- llvm_alloc_aligned 1 (limbs_t n);
+    (a, ap) <- limbs_in n "a";
+    (mm, mp) <- limbs_in n "m";
+    m0i <- llvm_fresh_var "m0i" i64;
+    wp <- llvm_alloc_aligned 1 (limbs_t (eval_int {{ 2 * `n : [64] }}));
+    llvm_points_to wp (llvm_struct_value [llvm_term {{ zero : [2 * n][64] }}]);
+    llvm_execute_func [rp, ap, mp, llvm_term m0i, wp];
+    llvm_points_to rp (limbs_val {{ montSqr64 a mm m0i }});
+    llvm_points_to wp (llvm_struct_value [llvm_term {{ zero : [2 * n][64] }}]);
+};
+// mont_modexp64(r, x, e, m, r2, z, wide) at N limbs, an exponent of L
+// limbs, z and wide zero (proofs/mont_exp_common.saw's spec).
+let modexp64_spec n l = do {
+    let n2 = eval_int {{ 2 * `n : [64] }};
+    rp <- slice_out n2 i32;
+    (x, xp) <- slice_in n2 i32 "x";
+    (e, ep) <- slice_in l i32 "e";
+    (mm, mp) <- slice_in n2 i32 "m";
+    (r2, r2p) <- slice_in n2 i32 "r2";
+    zp <- zero_limbs_by_value n;
+    wp <- zero_limbs_by_value n2;
+    llvm_execute_func [rp, len n2, xp, len n2, ep, len l, mp, len n2, r2p, len n2, zp, wp];
+    llvm_points_to rp (llvm_term {{ modExp64`{n, l} x e mm r2 }});
+};
+// mont_modexp(r, x, e, m, m0i, r2) at n = 2N limbs with gs_sp = sp
+// (proofs/mont_modexp.saw's spec, on this bitcode's stacks).
+let modexp_spec n l sp = do {
+    let n2 = eval_int {{ 2 * `n : [64] }};
+    st <- stacks_at sp 1 8;
+    rp <- slice_out n2 i32;
+    (x, xp) <- slice_in n2 i32 "x";
+    (e, ep) <- slice_in l i32 "e";
+    (mm, mp) <- slice_in n2 i32 "m";
+    m0i <- llvm_fresh_var "m0i" i32;
+    (r2, r2p) <- slice_in n2 i32 "r2";
+    llvm_execute_func [rp, len n2, xp, len n2, ep, len l, mp, len n2, llvm_term m0i, r2p, len n2, llvm_term {{ `sp : [64] }}];
+    llvm_points_to rp (llvm_term {{ modExp64`{n, l} x e mm r2 }});
+    stacks_at_post sp 1 st;
+};
+
+mw <- cstep "cpu::mul_wide" (llvm_verify m "cpu_mul_wide_g3" [] true mul_wide_spec (w4_unint_z3 []));
+ac <- cstep "cpu::add_carry" (llvm_verify m "cpu_add_carry_g3" [] true (carry_spec {{ addCarry3 }}) (w4_unint_z3 []));
+sb <- cstep "cpu::sub_borrow" (llvm_verify m "cpu_sub_borrow_g3" [] true (carry_spec {{ subBorrow3 }}) (w4_unint_z3 []));
+
+// mont_mul64 (with cond_sub64) at n 64-bit limbs, this bitcode's instances;
+// and mont_sqr64 with them.
+let c64_tac = w4_unint_z3 ["mulWide", "addCarry3", "subBorrow3", "condSub64"];
+let mont64_c n mm_name cs_name = do {
+    cs <- cstep (str_concat "cond_sub64, limbs: " (show n))
+        (llvm_verify m cs_name [sb] true (cond_sub64_spec n) (w4_unint_z3 ["subBorrow3"]));
+    mm <- cstep (str_concat "mont_mul64, limbs: " (show n))
+        (llvm_verify m mm_name [mw, ac, cs] true (mont_mul64_spec n) c64_tac);
+    return (cs, mm);
+};
+let mont_mul64_c n mm_name cs_name = do {
+    (cs, mm) <- mont64_c n mm_name cs_name;
+    return mm;
+};
+let mont_sqr64_c n sq_name cs = cstep (str_concat "mont_sqr64, limbs: " (show n))
+    (llvm_verify m sq_name [mw, ac, cs] true (mont_sqr64_spec n) c64_tac);
+
+/* -- 32-bit limbs: bignum.ct ------------------------------------------------------------ */
+
+// ct_cond_sub(r, hi, m): r in place.
+let ct_cond_sub_spec n = do {
+    (r, rp) <- slice_inout n i32 "r";
+    hi <- llvm_fresh_var "hi" i32;
+    (mm, mp) <- slice_in n i32 "m";
+    llvm_execute_func [rp, len n, llvm_term hi, mp, len n];
+    llvm_points_to rp (llvm_term {{ ctCondSub r hi mm }});
+};
+// ct_mod_double(r, m): r in place.
+let ct_mod_double_spec n = do {
+    (r, rp) <- slice_inout n i32 "r";
+    (mm, mp) <- slice_in n i32 "m";
+    llvm_execute_func [rp, len n, mp, len n];
+    llvm_points_to rp (llvm_term {{ ctModDouble r mm }});
+};
+
+// mont_mul(r, a, b, m, m0i, t), t scratch of n + 2 limbs.
+let mont_mul32_spec n = do {
+    rp <- slice_out n i32;
+    (a, ap) <- slice_in n i32 "a";
+    (b, bp) <- slice_in n i32 "b";
+    (mm, mp) <- slice_in n i32 "m";
+    m0i <- llvm_fresh_var "m0i" i32;
+    let n2 = eval_int {{ `n + 2 : [64] }};
+    tp <- slice_out n2 i32;
+    llvm_execute_func [rp, len n, ap, len n, bp, len n, mp, len n, llvm_term m0i, tp, len n2];
+    llvm_points_to rp (llvm_term {{ montMul32 a b mm m0i }});
+};
+/* -- mont_r2 ------------------------------------------------------------------------ */
+
+// mont_square64(r, m, s, z) at N 64-bit limbs (r and m 2N 32-bit limbs), s
+// the squarings mont_r2 asks for, z zero (passed by value).
+let square64_spec n s = do {
+    let n2 = eval_int {{ 2 * `n : [64] }};
+    (r, rp) <- slice_inout n2 i32 "r";
+    (mm, mp) <- slice_in n2 i32 "m";
+    zp <- zero_limbs_by_value n;
+    llvm_execute_func [rp, len n2, mp, len n2, llvm_term {{ `s : [64] }}, zp];
+    llvm_points_to rp (llvm_term {{ montSquare64`{n} r mm `s }});
+};
+
+// mont_r2(r, m) at n = 2N 32-bit limbs, m's top limb nonzero, with gs_sp
+// = sp: it uses one data stack (2 n + 2 limbs of scratch, allocated before
+// the dispatch to the 64-bit kernel, which does not use them).
+let r2_spec n sp = do {
+    let n2 = eval_int {{ 2 * `n : [64] }};
+    st <- stacks_at sp 1 (eval_int {{ 8 * `n2 + 8 : [64] }});
+    rp <- slice_out n2 i32;
+    (mm, mp) <- slice_in n2 i32 "m";
+    llvm_precond {{ mm ! 0 != 0 }};
+    llvm_execute_func [rp, len n2, mp, len n2, llvm_term {{ `sp : [64] }}];
+    llvm_points_to rp (llvm_term {{ montR2`{n} mm }});
+    stacks_at_post sp 1 st;
+};

@@ -1,0 +1,40 @@
+/*
+ * RFC 8017's PKCS #1 v1.5 signature encoding and verification for SHA-256
+ * (§9.2 EMSA-PKCS1-v1_5-ENCODE, §8.2.2 RSASSA-PKCS1-V1_5-VERIFY), with the
+ * message's hash given (as goose-crypto's rsa_verify_pkcs1_digest takes
+ * it), written out from the RFC, and goose-crypto's computation of them
+ * (bignum/rsa.goose's pkcs1_encode, rsa_verify_pkcs1_digest).
+ */
+module PKCS1 where
+
+import Poly1305Proof (ti)
+import MontExpProof (val32)
+import CtProof (wide)
+import RSAOps (rsaPublicC)
+import RSAPrim (rsaep)
+
+// §9.2 note 1: SHA-256's DigestInfo DER prefix (the 32-byte hash follows).
+sha256Prefix : [19][8]
+sha256Prefix = [0x30, 0x31, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01, 0x05, 0x00, 0x04, 0x20]
+
+// §9.2 EMSA-PKCS1-v1_5-ENCODE (M, emLen) from H = Hash(M): T = DigestInfo,
+// PS emLen - tLen - 3 bytes of 0xff (at least 8), EM = 0x00 || 0x01 || PS
+// || 0x00 || T.
+emsaPkcs1 : {emLen} (fin emLen, emLen >= 62) => [32][8] -> [emLen][8]
+emsaPkcs1 h = [0x00, 0x01] # ps # [0x00] # t
+  where
+    t = sha256Prefix # h
+    ps = repeat 0xff : [emLen - 54][8]
+
+// §8.2.2 RSASSA-PKCS1-V1_5-VERIFY ((n, e), M, S) for k = 256, from H:
+// s = OS2IP (S); RSAVP1 refuses s not below n; m = s^e mod n; EM = I2OSP
+// (m, k) equals EM' = EMSA-PKCS1-v1_5-ENCODE (M, k), that is m = OS2IP
+// (EM') (I2OSP is OS2IP's inverse on [0, 256^k)).
+pkcs1Verify : Integer -> [1][32] -> [256][8] -> [32][8] -> Bit
+pkcs1Verify n e s h = ti (join s) < n /\ rsaep n e (ti (join s)) == ti (join (emsaPkcs1`{256} h))
+
+// rsa_verify_pkcs1_digest(key, h, s, 256) for a 2048-bit key with r2
+// cached: the public operation (refusing s not below n), then the encoding
+// rebuilt and compared whole.
+pkcs1VerifyC : [64][32] -> [1][32] -> [64][32] -> [256][8] -> [32][8] -> Bit
+pkcs1VerifyC n e r2 s h = join s < wide n /\ rsaPublicC`{32, 1} n e r2 s == emsaPkcs1`{256} h

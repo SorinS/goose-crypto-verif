@@ -1,0 +1,88 @@
+// goose-crypto's raw RSA public operation (bignum/rsa.goose's
+// rsa_public_op_ct, which rsa_public_op is, under OAEP and PKCS #1 v1.5
+// encryption and both signatures' verification) for RSA-2048 with e =
+// 65537: a 2048-bit n (64 32-bit limbs, its top bit set, so k = 256
+// bytes), odd, and r2 the key's cached R^2 mod n or, for a key with none,
+// mont_r2's.
+//
+//   1. the C computes specs/RSAOps.cry's rsaPublicC (rsaPublicR2C without
+//      a cached r2) for x below n, and refuses x not below n (false, nothing
+//      written): over limbs_from_be, ct_lt, r2_of, mont_m0i, the dispatcher
+//      mont_modexp_public and the kernel mont_modexp_public64 (their C
+//      proved here again for this bitcode's instances, mont_mul64's too),
+//      mont_r2 (cited from proofs/mont_r2.saw), be_from_limbs, with its
+//      result on the caller's data stack (gs_dst) and its own stacks
+//      restored;
+//   2. that is I2OSP (RSAEP ((n, e), OS2IP x), k), RFC 8017 §5.1.1
+//      (RSAPrim.cry's rsaep: x^e mod n, MontExpProof.cry's powMod), from
+//      mont_exp_pub.saw's modExpPubI (cited) and mont_r2.saw's montR2I
+//      (cited).
+//
+// Build: GOOSE_FLAGS="--no-inline-fns -O0" scripts/bitcode.sh rsa
+
+include "rsa_common.saw";
+include "rsa_math.saw";
+include "ct_math.saw";
+import "../specs/RSAOps.cry";
+import "../specs/RSAPrim.cry" (rsaep);
+
+let e65537 = {{ [65537] : [1][32] }};
+
+/* -- part 1: the C ------------------------------------------------------------------- */
+
+include "rsa_public_specs.saw";
+
+mm32 <- mont_mul64_c 32 "bignum_mont_mul64_g6_33" "bignum_cond_sub64_g6_34";
+kp32 <- cstep "mont_modexp_public64, limbs: 32, e = 65537"
+    (llvm_verify m "bignum_mont_modexp_public64_g6_101" [mm32] true (modexp_pub64_spec 32 1 e65537) (w4_unint_z3 ["montMul64"]));
+dp64 <- cstep "mont_modexp_public, limbs: 64, e = 65537, at gs_sp 3"
+    (llvm_verify m "bignum_mont_modexp_public_g6_94" [kp32] true (modexp_public_spec 32 1 e65537 3) (w4_unint_z3 ["modExpPub64"]));
+r2_64 <- cite_spec "bignum_mont_r2_g6_1" (r2_spec 32 2);   // proofs/mont_r2.saw
+
+let pub_c cached below = cstep (str_concat (str_concat "rsa_public_op_ct, r2 " (if cached then "cached" else "computed")) (if below then ", x below n" else ", x not below n: refused"))
+    (llvm_verify m "bignum_rsa_public_op_ct_g6" [dp64, r2_64, barrier] true (public_op_spec cached below)
+        (w4_unint_z3 ["modExpPub64", "montR2"]));
+pc_t <- pub_c true true;
+pc_f <- pub_c false true;
+pr_t <- pub_c true false;
+pr_f <- pub_c false false;
+
+/* -- part 2: what rsaPublicC computes --------------------------------------------------- */
+
+// Cited: mont_modexp_public64's value at 32 limbs, e = 65537
+// (proofs/mont_exp_pub.saw), and mont_r2's at 64 limbs (proofs/mont_r2.saw).
+mp32 <- cite "proofs/mont_exp_pub.saw: modExpPubI at 32 limbs, e = 65537"
+    {{ \(x : [64][32]) m r2 -> modExpPubI`{32, 1} x [65537] m r2 }};
+r2v <- cite "proofs/mont_r2.saw: montR2I at 64 limbs" {{ \(m : [64][32]) -> montR2I`{32} m }};
+
+vw64 <- val_wide 64;
+lt2048 <- lt_i 2048;
+sb64 <- start_bv 64;
+st64 <- start_i 64 sb64 vw64;
+lb <- step "the bytes as limbs, one number" (w4_unint_z3 []) {{ \(x : [256][8]) -> limbsBV`{64} x }};
+bb <- step "the limbs as bytes, one number" (w4_unint_z3 []) {{ \(r : [64][32]) -> bytesBV r }};
+
+pub_i <- step "rsa_public_op_ct's value: I2OSP (RSAEP ((n, e), OS2IP x), 256), r2 cached" (do {
+    n <- goal_intro "n"; r2 <- goal_intro "r2"; x <- goal_intro "x";
+    let c = {{ limbsFromBe`{64} x }};
+    let y = {{ modExpPub64`{32, 1} (limbsFromBe`{64} x) [65537] n r2 }};
+    goal_insert_and_specialize mp32 [c, n, r2];
+    goal_insert_and_specialize lb [x];
+    goal_insert_and_specialize bb [y];
+    for [c, n, y] (\v -> goal_insert_and_specialize vw64 [v]);
+    goal_insert_and_specialize lt2048 [{{ join x }}, {{ wide n }}];
+    goal_insert_and_specialize st64 [n];
+    unfolding ["rsaPublicI", "rsaPublicC", "rsaep", "modExpPubI", "modExpPre", "limbsBV", "bytesBV", "valWide", "ltI", "startI"];
+    beta_reduce_goal;
+    w4_unint_z3 ["ti", "val32", "wide", "modI", "powMod", "modExpPub64", "limbsFromBe", "beFromLimbs"];
+  }) {{ \n r2 x -> rsaPublicI`{32, 1} n [65537] r2 x }};
+pub_r2_i <- step "rsa_public_op_ct's value: I2OSP (RSAEP ((n, e), OS2IP x), 256), r2 computed" (do {
+    n <- goal_intro "n"; x <- goal_intro "x";
+    goal_insert_and_specialize pub_i [n, {{ montR2`{32} n }}, x];
+    goal_insert_and_specialize r2v [n];
+    unfolding ["rsaPublicR2I", "rsaPublicR2C", "rsaPublicI", "montR2I"];
+    beta_reduce_goal;
+    w4_unint_z3 ["ti", "val32", "wide", "modI", "rsaep", "rsaPublicC", "montR2"];
+  }) {{ \n x -> rsaPublicR2I`{32, 1} n [65537] x }};
+
+print "Proved: the C of rsa_public_op_ct for RSA-2048 keys with e = 65537 (n odd, its top bit set; r2 the key's R^2 mod n, or none) computes I2OSP (RSAEP ((n, e), OS2IP x), 256) for x below n (RSAPrim.cry's rsaep, x^e mod n) and refuses x not below n, given mont_exp_pub.saw's and mont_r2.saw's cited theorems (so mulInt) and ct_barrier_u32";

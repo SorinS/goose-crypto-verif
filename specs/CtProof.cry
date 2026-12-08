@@ -1,0 +1,101 @@
+/*
+ * What goose-crypto's arithmetic on 32-bit limbs computes (CtLimbs.cry's
+ * forms, which proofs/mont_r2.saw and the proofs over it show the C
+ * computes), and mont_r2's value R^2 mod m.
+ *
+ * The limbs of a number are taken whole, as one bit-vector (`wide`: the
+ * limbs concatenated, the top one first), so that a chain of limb steps is
+ * one bit-vector identity (bitwuzla proves it, for the widths here), and
+ * the integer meaning of each comes from shapes SBV's z3 relates at any
+ * width (a concatenation, a zero-extended sum, a comparison): no limb by
+ * limb induction, no admitted fact. val32 (MontExpProof.cry) is the
+ * limbs' value, and `valWide` says it is the bit-vector's.
+ *
+ * mont_r2 (montR2): from 2^(32 (n - 1)) (below m: m's top limb is
+ * nonzero and m odd), 32 + a doublings mod m give R 2^a mod m, which
+ * represents 2^a in Montgomery form (u represents s when u = s R mod m,
+ * MontExpProof.cry's rep); a Montgomery squaring of a representative of s
+ * represents s^2 (stepA, from mont_rsa.saw's montMulMod), so s squarings
+ * represent 2^(a 2^s) = 2^(32 n) = R: the result is R R mod m, below m.
+ */
+module CtProof where
+
+import Poly1305Proof (ti, addZ, catB, zextB)
+import MontLimbs (montMul64)
+import MontProof (valN, modI)
+import MontExp (load64, store64, m0i64)
+import MontExpProof (val32, rep)
+import CtLimbs
+
+/* -- limbs as one number ------------------------------------------------------------- */
+
+wide : {n} (fin n) => [n][32] -> [32 * n]
+wide xs = join (reverse xs)
+
+valWide : {n} (fin n) => [n][32] -> Bit
+valWide xs = val32 xs == ti (wide xs)
+
+// A comparison's integer meaning, a zero extension's, a bit's.
+ltI : {w} (fin w) => [w] -> [w] -> Bit
+ltI x y = (x < y) == (ti x < ti y)
+
+bitI : [32] -> Bit
+bitI h = h <= 1 ==> (ti (drop`{31} h) == ti h /\ ti h <= 1 /\ 0 <= ti h)
+
+/* -- ct_cond_sub ----------------------------------------------------------------------- */
+
+// hi:r below m: r; else hi:r - m, which with hi:r < 2m fits r's width.
+ctCondSubBV : {n} (fin n) => [n][32] -> [32] -> [n][32] -> Bit
+ctCondSubBV r hi m = (hi <= 1 /\ (drop`{31} hi # wide r) < (zext (wide m) + zext (wide m))) ==>
+    (if (drop`{31} hi # wide r) < zext (wide m) then wide (ctCondSub r hi m) == wide r
+     else (zext (wide (ctCondSub r hi m)) : [32 * n + 1]) + zext (wide m) == drop`{31} hi # wide r)
+
+ctCondSubI : {n} (fin n) => [n][32] -> [32] -> [n][32] -> Bit
+ctCondSubI r hi m = (hi <= 1 /\ x < 2 * val32 m) ==>
+    val32 (ctCondSub r hi m) == (if x < val32 m then val32 r else x - val32 m)
+  where x = ti hi * 2 ^^ (32 * `n) + val32 r
+
+/* -- ct_mod_double --------------------------------------------------------------------- */
+
+// The doubled limbs and the top bit are 2 r.
+ctDblBV : {n} (fin n, n >= 1) => [n][32] -> Bit
+ctDblBV r = dblTop r <= 1 /\ drop`{31} (dblTop r) # wide (dblLimbs r) == (zext (wide r) : [32 * n + 1]) + zext (wide r)
+
+// r < m: the result is 2 r mod m.
+modDoubleI : {n} (fin n, n >= 1) => [n][32] -> [n][32] -> Bit
+modDoubleI r m = val32 r < val32 m ==> val32 (ctModDouble r m) == modI (2 * val32 r) (val32 m)
+
+// x in [0, 2m): x mod m by one subtraction.
+mod2 : Integer -> Integer -> Bit
+mod2 x m = (0 <= x /\ x < 2 * m) ==> modI x m == (if x < m then x else x - m)
+
+/* -- mont_r2 ------------------------------------------------------------------------- */
+
+// The start, 2^(32 (n - 1)), is below m when m's top limb is nonzero and
+// m odd (n >= 2).
+startBV : {n} (fin n, n >= 2) => [n][32] -> Bit
+startBV m = (m ! 0 != 0 /\ m @ 0 @ 31) ==> wide (r2Start`{n}) < wide m
+
+startI : {n} (fin n, n >= 2) => [n][32] -> Bit
+startI m = (m ! 0 != 0 /\ m @ 0 @ 31) ==> (val32 (r2Start`{n}) == 2 ^^ (32 * (`n - 1)) /\ 2 ^^ (32 * (`n - 1)) < val32 m)
+
+// k doublings: 2^(32 (n - 1) + k) mod m.
+doublesI : {n} (fin n, n >= 2) => [n][32] -> [64] -> Bit
+doublesI m k = (m ! 0 != 0 /\ m @ 0 @ 31) ==>
+    val32 (doubles m k) == modI (2 ^^ (32 * (`n - 1) + toInteger k)) (val32 m)
+
+// The squarings: a Montgomery square of x, below m and representing s,
+// is below m and represents s^2 (ri: R ri = 1 mod m).
+sqStep : {N} (fin N, N >= 1, 64 >= width N) => [N][64] -> [N][64] -> [64] -> Integer -> Integer -> Bit
+sqStep x mm m0i s ri = (m0i * (mm @ 0) == 0 - 1 /\ modI (2 ^^ (64 * `N) * ri) (valN mm) == modI 1 (valN mm) /\ 0 < valN mm
+                        /\ valN x < valN mm /\ rep (valN x) s (valN mm) (2 ^^ (64 * `N)))
+    ==> (valN y < valN mm /\ rep (valN y) (s * s) (valN mm) (2 ^^ (64 * `N)))
+  where y = montMul64 x x mm m0i
+
+// Doublings one at a time.
+doublesStep : {n} (fin n, n >= 1) => [n][32] -> [64] -> Bit
+doublesStep m k = doubles m (k + 1) == ctModDouble (doubles m k) m
+
+// mont_r2 at n = 2N limbs: R^2 mod m.
+montR2I : {N} (fin N, N >= 1, 64 >= width (64 * N)) => [2 * N][32] -> Bit
+montR2I m = (m ! 0 != 0 /\ m @ 0 @ 31) ==> val32 (montR2`{N} m) == modI (2 ^^ (64 * `N) * 2 ^^ (64 * `N)) (val32 m)

@@ -1,0 +1,111 @@
+// The facts mod m that the RSA and finite-field DH proofs share, included
+// after proofs/rsa_common.saw (whose `step` they use): the definition of
+// division and the lemmas from it, a Montgomery product of
+// representatives (MontExpProof.cry's divMod .. stepA), -1/m mod 2^64,
+// the 64-bit limbs' pairing, and the theorems of proofs/mont_rsa.saw,
+// cited. The mod lemmas and the pairing are proved here as
+// proofs/mont_exp_common.saw proves them (that file is tied to
+// build/mont.bc); each takes well under a second.
+
+/* -- mod m, m symbolic -------------------------------------------------------------- */
+
+div_mod <- step "the definition of division" (do { unfolding ["divMod", "modI"]; w4_unint_z3 []; }) {{ \a m -> divMod a m }};
+mod_shift <- step "adding a multiple of m" (do { unfolding ["modShift", "modI"]; unint_cvc5 []; }) {{ \a k m -> modShift a k m }};
+mod_cong <- step "equal mod m, equal times c mod m" (do {
+    a <- goal_intro "a"; b <- goal_intro "b"; c <- goal_intro "c"; mm <- goal_intro "m";
+    goal_insert_and_specialize div_mod [a, mm];
+    goal_insert_and_specialize div_mod [b, mm];
+    goal_insert_and_specialize mod_shift [{{ b * c }}, {{ c * (a / mm - b / mm) }}, mm];
+    unfolding ["modCong", "divMod", "modShift"];
+    w4_unint_z3 ["modI"];
+  }) {{ \a b c mm -> modCong a b c mm }};
+mod_reduced <- step "a reduced value is its residue" (do {
+    a <- goal_intro "a"; mm <- goal_intro "m";
+    goal_insert_and_specialize mod_shift [a, {{ 0 - a / mm }}, mm];
+    goal_insert_and_specialize div_mod [a, mm];
+    unfolding ["modReduced", "divMod", "modShift"];
+    w4_unint_z3 ["modI"];
+  }) {{ \a mm -> modReduced a mm }};
+mod_idem <- step "a residue's residue" (do {
+    a <- goal_intro "a"; mm <- goal_intro "m";
+    goal_insert_and_specialize div_mod [a, mm];
+    goal_insert_and_specialize mod_reduced [{{ modI a mm }}, mm];
+    unfolding ["modIdem", "divMod", "modReduced"];
+    w4_unint_z3 ["modI"];
+  }) {{ \a mm -> modIdem a mm }};
+step_a <- step "a Montgomery product of representatives" (do {
+    p <- goal_intro "p"; u <- goal_intro "u"; v <- goal_intro "v"; s <- goal_intro "s"; t <- goal_intro "t";
+    mm <- goal_intro "m"; r <- goal_intro "r"; ri <- goal_intro "ri";
+    goal_insert_and_specialize mod_cong [{{ p * r }}, {{ u * v }}, ri, mm];
+    goal_insert_and_specialize mod_cong [{{ r * ri }}, {{ 1 : Integer }}, p, mm];
+    goal_insert_and_specialize mod_cong [u, {{ s * r }}, {{ v * ri }}, mm];
+    goal_insert_and_specialize mod_cong [v, {{ t * r }}, {{ s * r * ri }}, mm];
+    goal_insert_and_specialize mod_cong [{{ r * ri }}, {{ 1 : Integer }}, {{ s * t * r }}, mm];
+    unfolding ["stepA", "rep", "modCong"];
+    w4_unint_z3 ["modI"];
+  }) {{ \p u v s t mm r ri -> stepA p u v s t mm r ri }};
+
+/* -- -1/m mod 2^64, the limbs paired ---------------------------------------------------- */
+
+let mq_tac = do { unfolding ["nstepId", "odd8", "lowZeros", "negMul", "mulq"]; w4_unint_z3 []; };
+nstep_id <- step "a Newton step squares 1 - q x" mq_tac {{ \q x -> nstepId q x }};
+odd_8 <- step "an odd q's square is 1 mod 8" mq_tac {{ \q -> odd8 q }};
+low_zeros <- for [3, 6, 12, 24, 48] (\k -> step (str_concat "a square's low zero bits, from " (show k)) mq_tac {{ \x -> lowZeros `k x }});
+neg_mul <- step "a negated product" mq_tac {{ \x q -> negMul x q }};
+m0i_ok <- step "mont_m0i64 is -1/m mod 2^64" (do {
+    lo <- goal_intro "lo"; hi <- goal_intro "hi";
+    let q = {{ (zext lo : [64]) || ((zext hi : [64]) << 32) }};
+    let xs = eval_list {{ take`{6} (iterate (\x -> mulq x (2 - mulq ((zext lo : [64]) || ((zext hi : [64]) << 32)) x)) ((zext lo : [64]) || ((zext hi : [64]) << 32))) }};
+    let es = eval_list {{ [ 1 - mulq ((zext lo : [64]) || ((zext hi : [64]) << 32)) x | x <- take`{6} (iterate (\x -> mulq x (2 - mulq ((zext lo : [64]) || ((zext hi : [64]) << 32)) x)) ((zext lo : [64]) || ((zext hi : [64]) << 32))) ] }};
+    for [0, 1, 2, 3, 4] (\i -> do {
+        goal_insert_and_specialize nstep_id [q, nth xs i];
+        goal_insert_and_specialize (nth low_zeros i) [nth es i];
+    });
+    goal_insert_and_specialize odd_8 [q];
+    goal_insert_and_specialize neg_mul [nth xs 5, q];
+    unfolding ["m0iOK", "m0i64", "nstepId", "odd8", "lowZeros", "negMul"];
+    beta_reduce_goal;
+    w4_unint_z3 ["mulq"];
+  }) {{ \lo hi -> m0iOK lo hi }};
+mulq_def <- step "mulq is the product" (do { unfolding ["mulq"]; w4_unint_z3 []; }) {{ \a b -> mulq a b == a * b }};
+
+let sbv = unint_z3 [];
+ld_bv <- step "a pair of 32-bit limbs" (w4_unint_z3 []) {{ \(lo : [32]) (hi : [32]) -> ((zext lo : [64]) || ((zext hi : [64]) << 32)) == hi # lo }};
+st_bv <- step "a 64-bit limb's halves" (w4_unint_z3 []) {{ \(x : [64]) -> drop`{32} (x >> 32) # drop`{32} x == x }};
+c32 <- step "concatenation 32 32" sbv {{ \(x : [32]) (y : [32]) -> catB x y }};
+let load64_i n = step (str_concat "load64, limbs: " (show n)) (do {
+    xs <- goal_intro "xs";
+    for (idx n) (\i -> do {
+        goal_insert_and_specialize ld_bv [{{ xs @ (2 * i) }}, {{ xs @ (2 * i + 1) }}];
+        goal_insert_and_specialize c32 [{{ xs @ (2 * i + 1) }}, {{ xs @ (2 * i) }}];
+    });
+    unfolding ["load64I", "load64", "valN", "val32", "catB"];
+    beta_reduce_goal;
+    w4_unint_z3 ["ti"];
+  }) {{ \(xs : [2 * n][32]) -> load64I`{n} xs }};
+let store64_i n = step (str_concat "store64, limbs: " (show n)) (do {
+    xs <- goal_intro "xs";
+    for (idx n) (\i -> do {
+        goal_insert_and_specialize st_bv [{{ xs @ i }}];
+        goal_insert_and_specialize c32 [{{ drop`{32} ((xs @ i) >> 32) }}, {{ drop`{32} (xs @ i) }}];
+    });
+    unfolding ["store64I", "store64", "valN", "val32", "catB"];
+    beta_reduce_goal;
+    w4_unint_z3 ["ti"];
+  }) {{ \(xs : [n][64]) -> store64I xs }};
+
+ti0 <- step "zero's value" (do { unfolding ["ti"]; w4_unint_z3 []; }) {{ ti (0 : [64]) == 0 }};
+ti1 <- step "one's value" (do { unfolding ["ti"]; w4_unint_z3 []; }) {{ ti (1 : [64]) == 1 }};
+let one_t n = {{ [1] # zero : [n][64] }};
+let val_one n = step (str_concat "one's value, limbs: " (show n)) (do {
+    goal_insert ti0; goal_insert ti1; unfolding ["valN"]; w4_unint_z3 ["ti"];
+  }) {{ valN ([1] # zero : [n][64]) == 1 }};
+
+/* -- cited ------------------------------------------------------------------------------ */
+
+// mont_mul64 and mont_sqr64 mod m at n limbs, as proofs/mont_rsa.saw proves them.
+let cite_mod n = do {
+    sq <- cite "proofs/mont_rsa.saw: montSqrMod" {{ \(a : [n][64]) mm m0i -> montSqrMod a mm m0i }};
+    mu <- cite "proofs/mont_rsa.saw: montMulMod" {{ \(a : [n][64]) b mm m0i -> montMulMod a b mm m0i }};
+    return (sq, mu);
+};

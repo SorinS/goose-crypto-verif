@@ -1,0 +1,54 @@
+// goose-crypto's R^2 mod m (bignum/mont.goose's mont_r2), the Montgomery
+// constant every exponentiation takes, at the widths whose 64-bit kernels
+// are proved: 16, 32 and 64 32-bit limbs (512, 1024, 2048 bits: RSA-2048's
+// primes and modulus, finite-field DH's group 14), for m with a nonzero top
+// limb (the C's other path, 64 n doublings for a modulus with a zero top
+// limb, which goose-crypto's keys and groups never have, is not covered).
+//
+//   1. the C computes specs/CtLimbs.cry's forms: ct_cond_sub, ct_mod_double,
+//      mont_square64 over mont_mul64 (whose C is proved again here, for
+//      this bitcode's instances), mont_r2 with its data stack;
+//   2. the forms compute R^2 mod m (specs/CtProof.cry): a doubling is 2 r
+//      mod m, so 32 + a of them from 2^(32 (n - 1)) give R 2^a mod m, which
+//      represents 2^a in Montgomery form; each Montgomery squaring squares
+//      what is represented (MontExpProof.cry's stepA, over mont_rsa.saw's
+//      montMulMod, cited), so s of them represent 2^(a 2^s) = R, which is R^2.
+//
+// Build: GOOSE_FLAGS="--no-inline-fns -O0" scripts/bitcode.sh rsa
+
+include "rsa_common.saw";
+
+/* -- part 1: the C ------------------------------------------------------------------- */
+
+// The C at n = 2N 32-bit limbs; mont_r2 at each gs_sp its callers give it
+// (the spec pins the data stack's index): 0 for itself, 2 from r2_of under
+// rsa_public_op_ct and rsa_crt, 4 from ffdh_modexp.
+let r2_c n mm_name cs_name sq_name sps = do {
+    let n2 = eval_int {{ 2 * `n : [64] }};
+    mm <- mont_mul64_c n mm_name cs_name;
+    cs <- cstep (str_concat "ct_cond_sub, limbs: " (show n2))
+        (llvm_verify m "bignum_ct_cond_sub_g6_3" [barrier] true (ct_cond_sub_spec n2) (w4_unint_z3 []));
+    md <- cstep (str_concat "ct_mod_double, limbs: " (show n2))
+        (llvm_verify m "bignum_ct_mod_double_g6_2" [cs] true (ct_mod_double_spec n2) (w4_unint_z3 ["ctCondSub"]));
+    let s = eval_int {{ (r2Exps`{n2}).1 }};
+    sq <- cstep (str_concat "mont_square64, limbs: " (show n))
+        (llvm_verify m sq_name [mm] true (square64_spec n s) (w4_unint_z3 ["montMul64"]));
+    r2s <- for sps (\sp -> cstep (str_concat (str_concat "mont_r2, limbs: " (show n2)) (str_concat ", gs_sp " (show sp)))
+        (llvm_verify m "bignum_mont_r2_g6_1" [md, sq] true (r2_spec n sp) (w4_unint_z3 ["ctModDouble", "montSquare64"])));
+    return (cs, md, mm, sq, r2s);
+};
+
+c8 <- r2_c 8 "bignum_mont_mul64_g6_12" "bignum_cond_sub64_g6_17" "bignum_mont_square64_g6_9" [0];
+c16 <- r2_c 16 "bignum_mont_mul64_g6_23" "bignum_cond_sub64_g6_24" "bignum_mont_square64_g6_21" [0, 2];
+c32 <- r2_c 32 "bignum_mont_mul64_g6_33" "bignum_cond_sub64_g6_34" "bignum_mont_square64_g6_31" [0, 2, 4];
+
+/* -- part 2: what the forms compute ---------------------------------------------------- */
+
+include "rsa_math.saw";
+include "ct_math.saw";
+
+v8 <- r2_math 8;
+v16 <- r2_math 16;
+v32 <- r2_math 32;
+
+print "Proved: the C of mont_r2 at 16, 32 and 64 limbs (m's top limb nonzero) computes CtLimbs.cry's montR2, over ct_mod_double, ct_cond_sub and mont_square64 (CtLimbs.cry's forms), and montR2 m is R^2 mod m for odd m (CtProof.cry's montR2I), given mont_rsa.saw's cited montMulMod (so mulInt) and ct_barrier_u32";
