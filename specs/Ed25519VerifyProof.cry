@@ -1,0 +1,143 @@
+/*
+ * The statements proofs/ed25519_vstrict_rfc.saw proves to take the strict
+ * verification's form (Ed25519Verify.cry's strictL, which
+ * proofs/ed25519_vstrict.saw proves the C computes) to RFC 8032: with
+ * ED_BNAF's entries the odd multiples of B, strictL is §6's verify
+ * (verifyRfc6, the check §5.1.7 says suffices) refusing besides A and R
+ * of small order ([8] P = O).
+ */
+module Ed25519VerifyProof where
+
+import X25519Limbs
+import X25519Proof (P, fz, reduced, zmul)
+import Ed25519Point
+import Ed25519Group
+import Ed25519Mul (feNeg, feOneL, feZeroL, edIdentityL)
+import Ed25519MulProof (accOK, cachedOK)
+import Ed25519Rfc
+import Ed25519Verify
+import Ed25519StrausProof (accAt, tabAt, lin)
+import Ed25519Codec (edEncodeL)
+
+/* -- the strict check as RFC 8032 has it ----------------------------------------------------- */
+
+smallOrderRfc : Aff -> Bit
+smallOrderRfc p = mulAff 8 p == affO
+
+verifyStrictRfc : {n} (fin n, 61 >= width (64 + n)) => [32][8] -> [n][8] -> [64][8] -> Bit
+verifyStrictRfc pk msg sig = verifyRfc6 pk msg sig /\ ~ smallOrderRfc (decodePoint pk).1 /\ ~ smallOrderRfc (decodePoint (take`{32} sig)).1
+
+/* -- encoding ------------------------------------------------------------------------------- */
+
+// Decoding then encoding gives the octets back.
+encDec : [32][8] -> Bit
+encDec s = (decodePoint s).0 ==> encodePoint (decodePoint s).1 == s
+
+// x's parity after recover_x's choice of sign.
+parityOK : Z P -> Bit -> Bit
+parityOK x1 x0 = ~ (x1 == 0 /\ x0) ==> oddZ (if oddZ x1 != x0 then - x1 else x1) == x0
+
+// The encoding of y below p.
+yEnc : [32][8] -> Bit
+yEnc s = yOf s < `P ==> encodeInt (fromZ (fromInteger (yOf s) : Z P)) == update s 31 (s @ 31 && 127)
+
+// Encoding is one to one on the curve.
+encInj : Aff -> Aff -> Bit
+encInj p q = (onCurve p /\ onCurve q /\ encodePoint p == encodePoint q) ==> p == q
+
+// Equal encodings: the same y, x of the same parity.
+encSame : Aff -> Aff -> Bit
+encSame p q = encodePoint p == encodePoint q ==> (p.1 == q.1 /\ oddZ p.0 == oddZ q.0)
+
+// On the curve, x^2 (1 + d y^2) = y^2 - 1: as an identity in the defect.
+sqPoly : Aff -> Bit
+sqPoly (x, y) = curveDefect (x, y) == zmul (zmul x x) (- (1 + zmul dRfc (zmul y y))) + (zmul y y - 1)
+
+// 1 + d y^2 is not 0 on the curve (d is not -1).
+dyPoly : Aff -> Bit
+dyPoly (x, y) = curveDefect (x, y) - (zmul y y - 1) == zmul (zmul x x) (- (1 + zmul dRfc (zmul y y))) /\
+                (1 + zmul dRfc (zmul y y)) - (1 + dRfc) == zmul dRfc (zmul y y - 1)
+
+// x^2 = x'^2: x = x' or x = -x'.
+sqDiff : Z P -> Z P -> Bit
+sqDiff x z = zmul x x - zmul z z == zmul (x - z) (x + z)
+
+// -x has the other parity, for x != 0.
+negParity : Z P -> Bit
+negParity x = x != 0 ==> oddZ (- x) != oddZ x
+
+/* -- the key's table, small order ---------------------------------------------------------- */
+
+// ed_neg of a point standing for a stands for [-1] a.
+negAt : Ext -> Aff -> Bit
+negAt x a = (onCurve a /\ accAt x a) ==> accOK (edNegL x) (-1) a
+
+// The key's table: entry j stands for [-(2 j + 1)] a.
+tabNeg : Ext -> Aff -> Bit
+tabNeg x a = (onCurve a /\ accAt x a) ==> tabAt (oddMultiplesL (edNegL x)) a (-1)
+
+// ed_dbl of a point standing for [n] a.
+dblAcc : Ext -> Aff -> Integer -> Bit
+dblAcc p a n = (onCurve a /\ accOK p n a /\ inRange n /\ inRange (2 * n)) ==> accOK (edDbl p) (2 * n) a
+
+// ed_small_order is [8] a = O.
+smallEq : Ext -> Aff -> Bit
+smallEq x a = (onCurve a /\ accAt x a) ==> smallOrderL x == smallOrderRfc a
+
+// A point standing for b is O exactly when X = 0 and Y = Z.
+isO : ExtZ -> Aff -> Bit
+isO p b = rep p b ==> ((p.0 == 0 /\ p.1 == p.2) == (b == affO))
+
+/* -- point_mul ------------------------------------------------------------------------------ */
+
+// point_mul's states: (Q, P) after the i lowest bits.
+pmSts : [256] -> ExtZ -> [257](ExtZ, ExtZ)
+pmSts s p = sts
+  where sts = [(pointO, p)] # [ (if b then pointAdd q r else q, pointAdd r r) | (q, r) <- sts | b <- [ s ! i | i <- [0 .. 255 : [9]] ] ]
+
+// The i lowest bits' value.
+lowVal : [256] -> Integer -> Integer
+lowVal s i = sum [ if j < i /\ s ! j then 2 ^^ j else 0 | j <- [0 .. 255 : Integer] ]
+
+pmInv : [256] -> Aff -> Integer -> (ExtZ, ExtZ) -> Bit
+pmInv s a i st = rep st.0 (mulAff (lowVal s i) a) /\ rep st.1 (mulAff (2 ^^ i) a)
+
+// point_mul of a point on the curve stands for [n] a.
+pmRep : [256] -> Aff -> Bit
+pmRep s a = onCurve a ==> rep (pointMul s (ext a)) (mulAff (toInteger s) a)
+
+// point_equal of two points standing for affine points is their equality.
+peRep : ExtZ -> ExtZ -> Aff -> Aff -> Bit
+peRep p q a b = (rep p a /\ rep q b) ==> pointEqual p q == (a == b)
+
+/* -- the equation ---------------------------------------------------------------------------- */
+
+// [-k] A + [s] B = R exactly when [s] B = R + [k] A.
+eqAlg : Aff -> Aff -> Aff -> Integer -> Integer -> Bit
+eqAlg a b r k s = (onCurve a /\ onCurve b /\ onCurve r /\ inRange k /\ inRange s /\ 0 <= k) ==>
+    ((lin a b (- k) s == r) == (mulAff s b == affAdd r (mulAff k a)))
+
+// Two points on the curve with the same y and x of the same parity have
+// the same x. (Over integers made Z p values: the solvers' Z p variables
+// are any integers, which opaque functions tell apart mod p.)
+curveSame : Integer -> Integer -> Integer -> Bit
+curveSame a1 a2 b = (onCurve (x1, y) /\ onCurve (x2, y) /\ oddZ x1 == oddZ x2) ==> x1 == x2
+  where
+    x1 = fromInteger a1 : Z P
+    x2 = fromInteger a2 : Z P
+    y = fromInteger b : Z P
+
+zmulDist : Z P -> Z P -> Z P -> Bit
+zmulDist a b c = zmul (a - b) c == zmul a c - zmul b c
+
+zmulZero : Z P -> Bit
+zmulZero a = zmul a 0 == 0
+
+dNotM1 : Bit
+dNotM1 = 1 + dRfc != 0
+
+// ed_encode's octets are R's exactly when the point is R (R decoded from
+// them; the point on the curve).
+encCmp : Ext -> [32][8] -> Bit
+encCmp q rs = (redExt q /\ onCurve (affOf (fzExt q)) /\ (decodePoint rs).0) ==>
+    ((edEncodeL q == rs) == (affOf (fzExt q) == (decodePoint rs).1))
