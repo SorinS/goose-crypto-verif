@@ -28,6 +28,16 @@
 //   \(key : [k][8]) (msg : [n][8]) -> hmac512IsSpec key msg   (k <= 128)
 //                                   hmac512LongIsSpec key msg (k > 128)
 // and the same for hmac384.
+// For hmac_sha512_3 (proofs/hmac_sha512_3.saw), at (k, na, nb, nc) =
+// (48, 0, 12, 1), (48, 0, 13, 1), (48, 0, 18, 1), (48, 0, 21, 1),
+// (48, 0, 65, 1), (48, 0, 66, 1), (48, 0, 68, 1), (48, 0, 70, 1),
+// (48, 48, 8, 1) for 384 and (64, 0, 13, 1), (64, 0, 86, 1),
+// (64, 64, 8, 1) for 512:
+//   \key a b c -> hmac384_3IsSpec key a b c   (its first 48 bytes)
+//   \key a b c -> hmac512_3IsSpec key a b c
+// and, for hmac_sha384_48 and hmac_sha512_64, hmac384IsSpec at (48, 32),
+// (48, 48), (48, 64), (128, 48) and hmac512IsSpec at (64, 32), (64, 64),
+// (128, 64) (with the other pairs below).
 
 enable_experimental;
 import "../specs/SHA512Compress.cry";
