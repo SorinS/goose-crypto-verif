@@ -3,7 +3,8 @@
 // multiples of -A, whether A decoded and whether it is of small order),
 // and ed25519_verify's refusals before its double multiplication: a key
 // that does not decode, a signature not of 64 bytes, an R that does not
-// decode, S not below L. Each refusal is RFC 8032 §5.1.7's
+// decode, S not below L; and ed25519_verify_strict's, which refuses a key
+// or an R of small order besides. Each of the first is RFC 8032 §5.1.7's
 // (Ed25519Verify.cry's refusedRfc, proved here from
 // proofs/ed25519_codec_rfc.saw's decodeOK and proofs/ed25519_scalar.saw's
 // ltOK, cited). Not proved: what verification returns when it gets past
@@ -211,6 +212,27 @@ vrefuse <- for [(1, 64, 1), (1, 64, 2), (1, 64, 3), (32, 64, 1), (32, 64, 2), (3
     cstep (str_concat "ed25519_verify refuses, message bytes, signature bytes, case: " (show (eval_int {{ `n * 10000 + `sl * 10 + `c : [32] }})))
         (llvm_verify md "bignum_ed25519_verify_g6" [vpk, vdec, vlel, vctlt] true (verify_refuse_spec n sl c) (w4_unint_z3 v_un)));
 
+// ed25519_verify_strict: the same refusals, and a key or an R of small
+// order: case 4, A of small order; case 5, A decodes and is not, R of
+// small order.
+let strict_refuse_spec n siglen cs = do {
+    vframe_pre;
+    (pk, pkp) <- bytes_in "pk" 32;
+    (msg, mp) <- bytes_in "msg" n;
+    (sig, sp) <- bytes_in "sig" siglen;
+    if eval_bool {{ `cs == (1 : [8]) }} then llvm_precond {{ ~ (edDecodeL pk).0 }} else return ();
+    if eval_bool {{ `cs == (4 : [8]) }} then llvm_precond {{ (edDecodeL pk).0 /\ smallOrderL (edDecodeL pk).1 }} else return ();
+    if eval_bool {{ `cs == (2 : [8]) }} then llvm_precond {{ (edDecodeL pk).0 /\ ~ smallOrderL (edDecodeL pk).1 /\ ~ (edDecodeL (take`{32} sig)).0 }} else return ();
+    if eval_bool {{ `cs == (5 : [8]) }} then llvm_precond {{ (edDecodeL pk).0 /\ ~ smallOrderL (edDecodeL pk).1 /\ (edDecodeL (take`{32} sig)).0 /\ smallOrderL (edDecodeL (take`{32} sig)).1 }} else return ();
+    if eval_bool {{ `cs == (3 : [8]) }} then llvm_precond {{ (edDecodeL pk).0 /\ ~ smallOrderL (edDecodeL pk).1 /\ (edDecodeL (take`{32} sig)).0 /\ ~ smallOrderL (edDecodeL (take`{32} sig)).1 /\ ctLt (leLimbs (drop`{32} sig)) edL == 0 }} else return ();
+    llvm_execute_func [pkp, llvm_term {{ 32 : [64] }}, mp, llvm_term {{ `n : [64] }}, sp, llvm_term {{ `siglen : [64] }}, llvm_term {{ 0 : [64] }}];
+    vframe;
+    llvm_return (llvm_term {{ 0 : [8] }});
+};
+vstrict <- for [(1, 64, 1), (1, 64, 4), (1, 64, 2), (1, 64, 5), (1, 64, 3), (1, 63, 0)] (\(n, sl, c) ->
+    cstep (str_concat "ed25519_verify_strict refuses, message bytes, signature bytes, case: " (show (eval_int {{ `n * 10000 + `sl * 10 + `c : [32] }})))
+        (llvm_verify md "bignum_ed25519_verify_strict_g6" [vpk, vdec, vlel, vctlt, vsmall] true (strict_refuse_spec n sl c) (w4_unint_z3 v_un)));
+
 /* -- the refusals are RFC 8032's ----------------------------------------------------- */
 
 let step name tac goal = do { print (str_concat "-- " name); time (prove_print tac goal); };
@@ -227,4 +249,4 @@ let refused_at n = step (str_concat "the refusals are RFC 8032's, message bytes:
   }) {{ \pk (msg : [n][8]) sig -> refusedRfc pk msg sig }};
 for [1, 32] (\n -> refused_at n);
 
-print "Proved: the C of ed25519_public_key computes publicKeyL (Ed25519Verify.cry); ed25519_verify returns false for a signature not of 64 bytes, and for one whose R does not decode, whose S is not below L, or under a key that does not decode, each of which RFC 8032 §5.1.7 refuses; given mulInt and memcmp (ASSUMED)";
+print "Proved: the C of ed25519_public_key computes publicKeyL (Ed25519Verify.cry); ed25519_verify and ed25519_verify_strict return false for a signature not of 64 bytes, and for one whose R does not decode, whose S is not below L, or under a key that does not decode, each of which RFC 8032 §5.1.7 refuses, and ed25519_verify_strict for a key or an R of small order too; given mulInt and memcmp (ASSUMED)";

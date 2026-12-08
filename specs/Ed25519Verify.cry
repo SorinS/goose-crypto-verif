@@ -50,3 +50,11 @@ refusedL pk sig = ~ (edDecodeL pk).0 \/ ~ (edDecodeL (take`{32} sig)).0 \/ ctLt 
 // RFC 8032 §5.1.7's verification fails in those cases (for every message).
 refusedRfc : {n} (fin n, 61 >= width (64 + n)) => [32][8] -> [n][8] -> [64][8] -> Bit
 refusedRfc pk msg sig = refusedL pk sig ==> ~ verifyRfc pk msg sig /\ ~ verifyRfc6 pk msg sig
+
+// ed25519_verify_strict's refusals before its double multiplication:
+// refusedL's, and A or R of small order (beyond RFC 8032, as libsodium's
+// and dalek's verify_strict).
+refusedStrictL : [32][8] -> [64][8] -> Bit
+refusedStrictL pk sig = refusedL pk sig \/
+    ((edDecodeL pk).0 /\ smallOrderL (edDecodeL pk).1) \/
+    ((edDecodeL (take`{32} sig)).0 /\ smallOrderL (edDecodeL (take`{32} sig)).1)
