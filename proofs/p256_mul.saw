@@ -153,7 +153,7 @@ let mul_base_spec = do {
     llvm_execute_func [out, k, np, llvm_term {{ 8 : [64] }}, sp, llvm_term {{ 8 : [64] }}, llvm_term gsp];
     llvm_points_to out (pt_val {{ mulBaseL tbl one n s }});
 };
-mulbase <- cstep "fx_mul_base_p256" (llvm_verify m "bignum_fx_mul_base_p256_g6" [csubn, jinf, booth6, cteq, mask, iszero, fsel, fselect, fxs, jmadd, fromjac] true mul_base_spec (w4_unint_z3 mul_unint));
+mulbase <- cstep "fx_mul_base_p256" (llvm_verify m "bignum_fx_mul_base_p256_g6_307" [csubn, jinf, booth6, cteq, mask, iszero, fsel, fselect, fxs, jmadd, fromjac] true mul_base_spec (w4_unint_z3 mul_unint));
 
 /* -- fx_mul2_jac_vartime's additions -------------------------------------------------- */
 
@@ -167,8 +167,8 @@ let pt2_one_spec f = do {
 };
 let v_unint = ["fMul", "fSqr", "fAdd", "fSub", "isZeroL", "jdblL", "jaddHrL", "jmaddHrL"];
 jaddv <- cstep "fx_jadd_vartime" (llvm_verify m "bignum_fx_jadd_vartime_g6_319" (concat [fiszero, jdbl, jinf, jhr] fops) true (pt2_one_spec {{ jaddVL }}) (w4_unint_z3 v_unint));
-jmaddv <- cstep "fx_jmadd_vartime" (llvm_verify m "bignum_fx_jmadd_vartime_g6" (concat [fiszero, jdbl, jinf, jmhr] fops) true (pt2_one_spec {{ jmaddVL }}) (w4_unint_z3 v_unint));
-fneg <- cstep "fx_neg" (llvm_verify m "bignum_fx_neg_g6" [fxs] true (pt1_spec {{ negL }}) (w4_unint_z3 ["fSub"]));
+jmaddv <- cstep "fx_jmadd_vartime" (llvm_verify m "bignum_fx_jmadd_vartime_g6_322" (concat [fiszero, jdbl, jinf, jmhr] fops) true (pt2_one_spec {{ jmaddVL }}) (w4_unint_z3 v_unint));
+fneg <- cstep "fx_neg" (llvm_verify m "bignum_fx_neg_g6_323" [fxs] true (pt1_spec {{ negL }}) (w4_unint_z3 ["fSub"]));
 // comb_digit(s, j, 64) for the columns 0 .. 63: four bits, below 16.
 let comb_spec = do {
     (s, sp) <- u32s_in "s";
@@ -178,7 +178,7 @@ let comb_spec = do {
     llvm_return (llvm_term {{ combL s j }});
     llvm_postcond {{ combL s j < 16 }};
 };
-comb <- cstep "comb_digit" (llvm_verify m "bignum_comb_digit_g6" [] true comb_spec (w4_unint_z3 []));
+comb <- cstep "comb_digit" (llvm_verify m "bignum_comb_digit_g6_321" [] true comb_spec (w4_unint_z3 []));
 
 /* -- the recodings ------------------------------------------------------------------ */
 

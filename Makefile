@@ -63,7 +63,7 @@ build/proofs/%.ok:
 
 bitcode: $(patsubst harness/%.goose,build/%.bc,$(wildcard harness/*.goose))
 
-build/%.bc: harness/%.goose scripts/bitcode.sh
+build/%.bc: harness/%.goose scripts/bitcode.sh scripts/cutpoint.py $(wildcard harness/*.cuts)
 	GOOSE_FLAGS="--no-inline-fns$(if $(filter $*,$(O0_HARNESSES)), -O0)" scripts/bitcode.sh $*
 
 build/deps.mk: scripts/deps.sh $(wildcard proofs/*.saw specs/*.cry)

@@ -11,6 +11,10 @@
 #    aligned_alloc in the runtime's allocator) are dropped: SAW's bitcode
 #    parser has no operand bundles. Dropping an assumption can only make a
 #    proof harder, never let a wrong one through.
+# 4. If harness/NAME.cuts exists, a SAW cutpoint is put at the head of each
+#    loop it lists (scripts/cutpoint.py): a call to an undefined function
+#    __cutpoint__CUT, which SAW takes out again, cutting the function there
+#    so that a proof can take the loop a pass at a time.
 #
 # GOOSE names the compiler: by default goose-verif.git's bin/goose beside
 # this repository (goose with the --no-inline-fns patch), else goose on
@@ -37,6 +41,11 @@ grep -v 'call void @llvm.assume(i1 true) \[ "' "$out/$name.raw.ll" > "$out/$name
 if grep -q '\[ "' "$out/$name.ll"; then
     echo "bitcode.sh: operand bundles other than llvm.assume's are left in $out/$name.ll" >&2
     exit 1
+fi
+if [ -f "$root/harness/$name.cuts" ]; then
+    grep -v '^#' "$root/harness/$name.cuts" | while read -r fn block cut; do
+        [ -n "$fn" ] && python3 "$root/scripts/cutpoint.py" "$out/$name.ll" "$fn" "$block" "$cut" > "$out/$name.cut-$cut.txt"
+    done
 fi
 "$llvm/llvm-as" "$out/$name.ll" -o "$out/$name.bc"
 echo "$out/$name.bc ($(cat "$out/$name.goose-version"))"
