@@ -135,6 +135,20 @@ multiples p a b = onCurveA p ==> addA (mulA a p) (mulA b p) == mulA (a + b) p
 orderN : Aff -> Integer -> Bit
 orderN p k = (onCurveA p /\ ~ p.0) ==> ((mulA k p).0 == (k % `N == 0))
 
+// A fourth fact, for ECDSA's two-point sums (proofs/p256_ecdsa_fips.saw):
+//
+//   - cyclic: every point of the curve is a multiple of G, Q = [d]G with
+//     d = dlog Q, and so [k]Q = [k d]G. The group has prime order n
+//     (orderN's facts: n prime and n G = inf checked, Hasse's window), so
+//     it is cyclic and any point other than inf generates it (Lagrange);
+//     [k]([d]G) = [k d]G is the power of a power in any group. dlog is
+//     defined by search, and never evaluated.
+dlog : Aff -> Integer
+dlog q = foldl (\acc k -> if mulA k gA == q then k else acc) 0 ([0 .. N - 1] : [N]Integer)
+
+cyclic : Aff -> Integer -> Bit
+cyclic q k = onCurveA q ==> mulA k q == mulA (k * dlog q) gA
+
 /* -- points in coordinates ---------------------------------------------------------- */
 
 // Jacobian coordinates (X, Y, Z) standing for a point: Z = 0 for inf,
