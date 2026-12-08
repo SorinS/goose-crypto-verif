@@ -152,7 +152,7 @@ list:
 	row p256_curve       $(call group,p256_curve)       "35 s"     "P-256's ec_build_p256 (C) makes the curve structure the ECDH and ECDSA proofs take, given ct_barrier_u32"; \
 	row p256_ninv        $(call group,p256_ninv)        "2 min"    "P-256's arithmetic mod n for ECDSA (Cryptol): fx_pow at n - 2 is x^(n - 2) mod n, nmul a b mod n"; \
 	row p256_wnaf        $(call group,p256_wnaf)        "1 h"         "P-256's width-5 NAF (Cryptol): digits 0 or odd in [-15, 15], summing to the scalar"; \
-	row p256_mul2        $(call group,p256_mul2)        "4 h"         "P-256's ec_wnaf_vartime and fx_mul2_jac_vartime (C), a loop pass at a time, against their Cryptol forms"; \
+	row p256_mul2        $(call group,p256_mul2)        "6 h 40 min"  "P-256's ec_wnaf_vartime and fx_mul2_jac_vartime (C), a loop pass at a time, against their Cryptol forms"; \
 	row p256_ecdsa       $(call group,p256_ecdsa)       "9 min"    "P-256's ecdsa_verify_digest (C) against its Cryptol form, given mulInt and ct_barrier_u32"; \
 	row p256_wnaf_value  $(call group,p256_wnaf_value)  "35 min"     "P-256's width-5 NAF (Cryptol): the digits weighted are the scalar, in Integer"; \
 	row p256_ecdsa_fips  $(call group,p256_ecdsa_fips)  "13 min"      "P-256 ECDSA verification (Cryptol) against FIPS 186-5, given multiples, orderN and cyclic (the group cyclic of order n)"
