@@ -1,0 +1,51 @@
+/*
+ * RFC 8017 §7.1.1 RSAES-OAEP-ENCRYPT for SHA-256 with MGF1-SHA-256, the
+ * empty label and the seed given, for a 2048-bit modulus (k = 256),
+ * written out from the RFC over cryptol-specs' SHA-256 (specHash, PSS.cry's
+ * mgf1); and goose-crypto's computation of it (bignum/rsa.goose's
+ * rsa_encrypt_oaep_with_seed) over SHA-256 as its C computes it (hashI).
+ */
+module OAEP where
+
+import Poly1305Proof (ti)
+import CtProof (wide)
+import RSAOps (rsaPublicC)
+import RSAPrim (rsaep)
+import SHA256Hash (hashI, specHash)
+import PSS (mgf1, mgf1C, i2osp256)
+
+// §7.1.1 step 2 (EME-OAEP encoding) for L = "": lHash = Hash (L), PS =
+// k - mLen - 2 hLen - 2 zero octets, DB = lHash || PS || 0x01 || M,
+// dbMask = MGF (seed, k - hLen - 1), maskedDB = DB xor dbMask, seedMask =
+// MGF (maskedDB, hLen), maskedSeed = seed xor seedMask, EM = 0x00 ||
+// maskedSeed || maskedDB.
+oaepEm : {mLen} (fin mLen, 190 >= mLen) => [mLen][8] -> [32][8] -> [256][8]
+oaepEm msg seed = [0x00] # maskedSeed # maskedDB
+  where
+    lHash = specHash ([] : [0][8])
+    db = lHash # (zero : [190 - mLen][8]) # [0x01] # msg
+    maskedDB = db ^ mgf1`{223} seed
+    maskedSeed = seed ^ mgf1`{32} maskedDB
+
+// §7.1.1 steps 3 and 4: m = OS2IP (EM), c = RSAEP ((n, e), m), C = I2OSP
+// (c, k).
+oaepEncrypt : {mLen} (fin mLen, 190 >= mLen) => Integer -> [1][32] -> [mLen][8] -> [32][8] -> [256][8]
+oaepEncrypt n e msg seed = i2osp256 (rsaep n e (ti (join (oaepEm msg seed))))
+
+// rsa_encrypt_oaep_with_seed(key, msg, "", seed, 256, 0)'s EM, as the C
+// builds it.
+oaepEmC : {mLen} (fin mLen, 190 >= mLen) => [mLen][8] -> [32][8] -> [256][8]
+oaepEmC msg seed = [0x00] # maskedSeed # maskedDB
+  where
+    lHash = hashI ([] : [0][8])
+    db = lHash # (zero : [190 - mLen][8]) # [0x01] # msg
+    maskedDB = db ^ mgf1C`{223} seed
+    maskedSeed = seed ^ mgf1C`{32} maskedDB
+
+// The ciphertext, for a 2048-bit key with r2 cached.
+oaepEncryptC : {mLen} (fin mLen, 190 >= mLen) => [64][32] -> [1][32] -> [64][32] -> [mLen][8] -> [32][8] -> [256][8]
+oaepEncryptC n e r2 msg seed = rsaPublicC`{32, 1} n e r2 (oaepEmC msg seed)
+
+// EM starts with a zero octet: it is below any 2048-bit n.
+oaepBelow : {mLen} (fin mLen, 190 >= mLen) => [64][32] -> [mLen][8] -> [32][8] -> Bit
+oaepBelow n msg seed = n ! 0 @ 0 ==> join (oaepEmC msg seed) < wide n

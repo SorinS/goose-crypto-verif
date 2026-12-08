@@ -267,8 +267,11 @@ sha_blocks <- cstep "sha256_blocks" (for [1, 2, 3] (\n ->
     llvm_verify m "bignum_sha256_blocks_g6_334" (concat [sha_no_hw, sha_rotc] (concat sha_no_avx2 sha_b1)) true (blocks_spec n) (w4_unint_z3 sha_un)));
 let hash2_c na nb dsti sp = cstep (str_concat "hash2(256), bytes: " (str_concat (show na) (str_concat " + " (show nb))))
     (llvm_verify m "bignum_hash2_g6_330" sha_blocks true (hash2_spec na nb dsti sp) (w4_unint_z3 sha_un));
+// (The empty message's hash is a constant, which the C computes; the
+// compression is then evaluated, not kept opaque.)
 let hash_bits_c n dsti sp = cstep (str_concat "hash_bits(256), bytes: " (show n))
-    (llvm_verify m "bignum_hash_bits_g6_329" sha_blocks true (hash_bits_spec n dsti sp) (w4_unint_z3 sha_un));
+    (llvm_verify m "bignum_hash_bits_g6_329" sha_blocks true (hash_bits_spec n dsti sp)
+        (w4_unint_z3 (if eval_bool {{ `n == (0 : [64]) }} then [] else sha_un)));
 
 /* -- MGF1 and PSS's hash --------------------------------------------------------- */
 

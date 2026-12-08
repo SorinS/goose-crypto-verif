@@ -67,7 +67,7 @@ enc <- cstep "pkcs1_encode, SHA-256, 256 bytes, at gs_sp 0"
 pc4 <- private_checked_c 4;
 sg <- cstep "rsa_sign_pkcs1_digest, RSA-2048, e = 65537, SHA-256"
     (llvm_verify m "bignum_rsa_sign_pkcs1_digest_g6" [enc, pc4, barrier, mmv, lfb, ctl, sz] false sign_spec
-        (w4_unint_z3 ["privC", "privOut", "emsaPkcs1", "ctLt", "limbsFromBe"]));
+        (w4_unint_z3 ["privC", "privOut", "emsaPkcs1", "ctLt", "limbsFromBe", "val32", "modI", "ti"]));
 
 /* -- part 2: RSASSA-PKCS1-V1_5-SIGN ------------------------------------------------------- */
 
