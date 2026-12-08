@@ -11,6 +11,7 @@ import Poly1305Proof (ti)
 import MontProof (modI)
 import MontExpProof (val32, powMod)
 import CtProof (wide)
+import CtLimbs (ctLt)
 import RSAOps (limbsFromBe, beFromLimbs)
 import PKCS1 (emsaPkcs1)
 import RSAPriv (privC, privOut, privPre)
@@ -39,4 +40,5 @@ signI : [64][32] -> [64][32] -> [32][32] -> [32][32] -> [32][32] -> [32][32] -> 
 signI n r2 p q dp dq qinv r2p r2q h r ri d =
     (n ! 0 @ 0 /\ privPre n r2 p q dp dq qinv r2p r2q (limbsFromBe`{64} (emsaPkcs1`{256} h)) r ri d)
     ==> (ti (join (signC n r2 p q dp dq qinv r2p r2q h r ri)) == powMod (ti (join (emsaPkcs1`{256} h))) d (val32 n)
-         /\ signCheck n r2 p q dp dq qinv r2p r2q h r ri == 1)
+         /\ signCheck n r2 p q dp dq qinv r2p r2q h r ri == 1
+         /\ ctLt (limbsFromBe`{64} (emsaPkcs1`{256} h)) n == 1)
