@@ -254,7 +254,7 @@ let digits = [(0, false), (1, false), (3, false), (5, false), (7, false), (9, fa
 naf_g <- for digits (\(av, neg) -> do {
     let vt = if neg then {{ 0 - (`av : [8]) }} else {{ `av : [8] }};
     let j = eval_int {{ if (`av : [8]) == 0 then 0 else ((`av : [8]) - 1) / 2 : [8] }};
-    step (str_concat "a pass's NAF digit, value " (show (eval_int {{ sext vt : [16] }}))) (do {
+    step (str_concat "a pass's NAF digit, value " (str_concat (if neg then "-" else "") (show av))) (do {
         one <- goal_intro "one"; odd <- goal_intro "odd"; naf <- goal_intro "naf"; a2 <- goal_intro "a2"; i <- goal_intro "i";
         u <- goal_intro "u"; d <- goal_intro "d";
         let m = {{ (2 * toInteger (`j : [3]) + 1) * d }};
@@ -292,4 +292,59 @@ step_g <- step "a pass: [S]G to [2 S + c + w d]G" (do {
     w4_unint_z3 ["repL", "mulA", "mulDbl", "mulComb", "mulNaf", "mul2Step", "cvI", "wI", "combL", "tabEnt", "oddAll", "mv", "canon"];
   }) {{ \one tab u1 odd naf acc i s d -> stepG one tab u1 odd naf acc i s d }};
 
-print "part 2 so far";
+
+/* -- the loop, a pass at a time ------------------------------------------------------- */
+
+let acc_unint = ["repL", "mulA", "mul2Step", "cvI", "wI", "tabAll", "oddAll", "digitOK", "mv", "canon", "jinfL"];
+acc_0 <- step "before the loop: infinity, [0]G" (do {
+    one <- goal_intro "one"; tab <- goal_intro "tab"; u1 <- goal_intro "u1"; odd <- goal_intro "odd"; naf <- goal_intro "naf"; d <- goal_intro "d";
+    goal_insert_and_specialize inf_rep [one, {{ gA }}];
+    unfolding ["mul2Ctx", "accG", "infRep"];
+    w4_unint_z3 acc_unint;
+  }) {{ \one tab u1 odd naf d -> mul2Ctx one tab odd naf d ==> accG one tab u1 odd naf d 0 }};
+let acc_step k prev = do {
+    let k1 = eval_int {{ `k + 1 : [9] }};
+    step (str_concat "after pass " (show k1)) (do {
+        one <- goal_intro "one"; tab <- goal_intro "tab"; u1 <- goal_intro "u1"; odd <- goal_intro "odd"; naf <- goal_intro "naf"; d <- goal_intro "d";
+        goal_insert_and_specialize prev [one, tab, u1, odd, naf, d];
+        goal_insert_and_specialize step_g [one, tab, u1, odd, naf, {{ mul2AccsG one tab u1 odd naf @ (`k : [9]) }}, {{ 256 - `k : [64] }},
+                                           {{ mul2S u1 naf d @ (`k : [9]) }}, d];
+        unfolding ["accG", "mul2Ctx", "stepG"];
+        w4_unint_z3 acc_unint;
+      }) {{ \one tab u1 odd naf d -> mul2Ctx one tab odd naf d ==> accG one tab u1 odd naf d `k1 }};
+};
+rec acc_chain ks prev = if null ks then return prev else do {
+    th <- acc_step (eval_int (head ks)) prev;
+    acc_chain (tail ks) th;
+};
+acc_257 <- acc_chain (eval_list {{ [0 .. 256] : [257][9] }}) acc_0;
+
+end_g <- step "after the loop: fx_from_jac's point" (do {
+    one <- goal_intro "one"; tab <- goal_intro "tab"; u1 <- goal_intro "u1"; odd <- goal_intro "odd"; naf <- goal_intro "naf"; d <- goal_intro "d";
+    goal_insert_and_specialize lfrom_ok [{{ mul2AccsG one tab u1 odd naf @ (257 : [9]) }}, {{ mulA (mul2S u1 naf d @ (257 : [9])) gA }}];
+    unfolding ["endG", "accG", "mul2P", "accsP", "lfrom"];
+    w4_unint_z3 ["repL", "repLP", "fromJacL", "mulA", "mul2Step", "jinfL", "cvI", "wI"];
+  }) {{ \one tab u1 odd naf d -> endG one tab u1 odd naf d }};
+
+/* -- the odd multiples ------------------------------------------------------------------ */
+
+odd_g <- step "the odd multiples: (2 j + 1) Q = [(2 j + 1) d]G" (do {
+    one <- goal_intro "one"; qq <- goal_intro "qq"; q <- goal_intro "q";
+    let qj = {{ toJacL qq }};
+    let d1 = {{ 1 * dlog q }};
+    goal_insert_and_specialize lto_ok [qq, q];
+    goal_insert_and_specialize cyc [q, {{ 1 : Integer }}];
+    goal_insert_and_specialize mul01 [q];
+    goal_insert_and_specialize dbl_step [qj, d1, {{ gA }}];
+    goal_insert g_on;
+    for (eval_list {{ [1 .. 7] : [7][3] }}) (\j -> do {
+        let jm = eval_int {{ j - 1 }};
+        let m = {{ (2 * toInteger (`jm : [3]) + 1) * dlog q }};
+        goal_insert_and_specialize lvadd_ok [one, {{ mul2Odd one (toJacL qq) @ (`jm : [3]) }}, {{ jdblL (toJacL qq) }}, {{ mulA m gA }}, {{ mulA (1 * dlog q + 1 * dlog q) gA }}];
+        goal_insert_and_specialize mults [{{ gA }}, m, {{ 1 * dlog q + 1 * dlog q }}];
+    });
+    unfolding ["oddG", "oddAll", "oddEnt", "lto", "lvadd", "multiples", "dblStep", "cyclic", "mulA01"];
+    w4_unint_z3 ["repL", "repLP", "mulA", "addA", "jaddVL", "jdblL", "toJacL", "canon", "onCurveA", "dlog"];
+  }) {{ \one qq q -> oddG one qq q }};
+
+print "part 3 so far";
