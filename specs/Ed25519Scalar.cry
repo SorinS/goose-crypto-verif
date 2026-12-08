@@ -1,0 +1,177 @@
+/*
+ * Ed25519's scalars mod L as goose-crypto computes them
+ * (bignum/ed25519.goose: sc_load, sc_store, sc_cond_sub, sc_mont_mul,
+ * sc_add, ed_reduce, ed_muladd, and le_limbs with ct_lt, verification's
+ * check S < L): the C's steps, so that proofs/ed25519_scalar.saw only
+ * matches them, and the statements it proves of them. sc_mont_mul is
+ * bignum/mont.goose's mont_mul64 with L's constants fixed, and its form
+ * is MontLimbs.cry's montMul64 at 4 limbs, whose theorems
+ * proofs/mont.saw proves (montMulW, for any modulus m and m0i with m0i
+ * m_0 = -1 mod 2^64); sc_cond_sub is cond_sub64's form (condSubI).
+ */
+module Ed25519Scalar where
+
+import Poly1305Proof (ti)
+import MontLimbs
+import MontProof (valN, stateVal, modI, montMulW, montMulK, condSubI)
+
+// The group's order, L in RFC 8032.
+type L = 2 ^^ 252 + 27742317777372353535851937790883648493
+
+/* -- the constants ------------------------------------------------------------------------- */
+
+// SC_L, SC_M0I (-1/L mod 2^64), SC_R (2^256 mod L), SC_R2 (2^512 mod
+// L), as the source writes them; ED_L, L in eight 32-bit limbs.
+scL : [4][64]
+scL = [0x5812631a5cf5d3ed, 0x14def9dea2f79cd6, 0, 0x1000000000000000]
+
+scM0I : [64]
+scM0I = 0xd2b51da312547e1b
+
+scR : [4][64]
+scR = [0xd6ec31748d98951d, 0xc6ef5bf4737dcf70, 0xfffffffffffffffe, 0x0fffffffffffffff]
+
+scR2 : [4][64]
+scR2 = [0xa40611e3449c0f01, 0xd00e1ba768859347, 0xceec73d217f5be65, 0x0399411b7c309a3d]
+
+edL : [8][32]
+edL = [0x5cf5d3ed, 0x5812631a, 0xa2f79cd6, 0x14def9de, 0, 0, 0, 0x10000000]
+
+/* -- the limb forms ------------------------------------------------------------------------ */
+
+// sc_load and sc_store: 32 little-endian bytes as four little-endian
+// 64-bit limbs, and back.
+scLoad : [32][8] -> [4][64]
+scLoad b = [ join (reverse ws) | ws <- split b : [4][8][8] ]
+
+scStore : [4][64] -> [32][8]
+scStore a = join [ reverse (split w) : [8][8] | w <- a ]
+
+// sc_cond_sub(r, hi): cond_sub64 with m = L.
+scCondSub : [4][64] -> [64] -> [4][64]
+scCondSub r hi = condSub64 r hi scL
+
+// sc_mont_mul(a, b): mont_mul64 with m = L, m0i = -1/L mod 2^64.
+scMontMul : [4][64] -> [4][64] -> [4][64]
+scMontMul a b = montMul64 a b scL scM0I
+
+// sc_add(a, b): the sum with its carry out, then sc_cond_sub.
+addRow : [4][64] -> [4][64] -> ([4][64], [64])
+addRow a b = ([ (addCarry3 x y c).0 | x <- a | y <- b | c <- cs ], cs ! 0)
+  where cs = addCarries a b
+
+// The carries into each limb, the first 0, and out of the top one.
+addCarries : [4][64] -> [4][64] -> [5][64]
+addCarries a b = cs
+  where cs = [0] # [ (addCarry3 x y c).1 | x <- a | y <- b | c <- cs ]
+
+scAdd : [4][64] -> [4][64] -> [4][64]
+scAdd a b = scCondSub s c
+  where (s, c) = addRow a b
+
+// ed_reduce of n <= 64 bytes: zero-padded to 64, lo R / R + hi R^2 / R.
+edReduceL : {n} (fin n, 64 >= n) => [n][8] -> [32][8]
+edReduceL x = scStore (scAdd (scMontMul (scLoad (take`{32} w)) scR) (scMontMul (scLoad (drop`{32} w)) scR2))
+  where w = x # zero : [64][8]
+
+// ed_muladd(r, k, a): k a / R, times R^2 / R, plus r.
+edMulAddL : [32][8] -> [32][8] -> [32][8] -> [32][8]
+edMulAddL r k a = scStore (scAdd (scMontMul (scMontMul (scLoad k) (scLoad a)) scR2) (scLoad r))
+
+// le_limbs: 32 little-endian bytes as eight 32-bit limbs.
+leLimbs : [32][8] -> [8][32]
+leLimbs b = [ join (reverse ws) | ws <- split b : [8][4][8] ]
+
+// ct_lt(a, b): the borrow out of a - b, limb by limb in 64 bits.
+ctLt : [8][32] -> [8][32] -> [32]
+ctLt a b = drop (foldl (\br (x, y) -> ((zext x : [64]) - zext y - br) >> 63) (0 : [64]) (zip a b))
+
+/* -- the statements ------------------------------------------------------------------------- */
+
+// The constants: L, R mod L, R^2 mod L, m0i, and ED_L is L.
+scConsts : Bit
+scConsts = valN scL == `L /\ valN scR == 2 ^^ 256 % `L /\ valN scR2 == 2 ^^ 512 % `L /\
+           scM0I * (scL @ 0) == 0 - 1 /\ toInteger (join (reverse edL)) == `L
+
+// The integer of 32 little-endian bytes (RFC 8032's decodeint).
+leI : [32][8] -> Integer
+leI b = toInteger (join (reverse b))
+
+// sc_load's limbs are the bytes' integer, and sc_store inverts sc_load.
+loadVal : [32][8] -> Bit
+loadVal b = valN (scLoad b) == leI b
+
+storeLoad : [32][8] -> Bit
+storeLoad b = scStore (scLoad b) == b
+
+// sc_store of a value below 2^256: its 32 bytes, as the integer.
+storeVal : [4][64] -> Bit
+storeVal a = leI (scStore a) == valN a
+
+// The check S < L.
+ltOK : [32][8] -> Bit
+ltOK s = (ctLt (leLimbs s) edL != 0) == (leI s < `L)
+
+// sc_add: (a + b) mod L for a, b < L, below L.
+addOK : [4][64] -> [4][64] -> Bit
+addOK a b = (valN a < `L /\ valN b < `L) ==> (valN (scAdd a b) == (valN a + valN b) % `L)
+
+// sc_mont_mul: a b / R mod L for a or b below L, below L, with the
+// multiple of L named (montMulK).
+mulOK : [4][64] -> [4][64] -> Bit
+mulOK a b = (valN a < `L \/ valN b < `L) ==>
+    (valN r < `L /\ valN r * 2 ^^ 256 == valN a * valN b + montMulK a b scL scM0I * `L)
+  where r = scMontMul a b
+
+// ed_reduce: x mod L, for 32 and 64 bytes (the scalar and SHA-512's
+// digest).
+reduceOK : {n} (fin n, 64 >= n) => [n][8] -> Bit
+reduceOK x = leI (edReduceL x) == toInteger (join (reverse x)) % `L
+
+// ed_muladd: (r + k a) mod L for r, k, a below L (and r, k, a as RFC 8032
+// takes them).
+mulAddOK : [32][8] -> [32][8] -> [32][8] -> Bit
+mulAddOK r k a = (leI r < `L /\ leI k < `L /\ leI a < `L) ==> leI (edMulAddL r k a) == (leI r + leI k * leI a) % `L
+
+/* -- the proofs' steps ---------------------------------------------------------------------- */
+
+// add_carry's chain in sc_add: the sum's value with its carry.
+addRowI : [4][64] -> [4][64] -> Bit
+addRowI a b = stateVal (addRow a b) == valN a + valN b /\ ti (addRow a b).1 <= 1
+
+// 64 bytes: the low 32's integer plus 2^256 times the high 32's.
+split64 : [64][8] -> Bit
+split64 w = toInteger (join (reverse w)) == leI (take`{32} w) + 2 ^^ 256 * leI (drop`{32} w)
+
+// Zero bytes above add nothing.
+padZero : {n} (fin n, 64 >= n) => [n][8] -> Bit
+padZero x = toInteger (join (reverse (x # zero : [64][8]))) == toInteger (join (reverse x))
+
+// The reductions mod L, in integers, with L's constants: a value times R
+// that is v SR (SR = R mod L) plus a multiple of L is v plus a multiple of
+// L (R's inverse mod L, ri, writes the multiple out); likewise for SR2 =
+// R^2 mod L.
+riL : Integer
+riL = 4458503529701987551646482192314240623644693141688353256590997718326214331684
+
+qR : Integer -> Integer -> Integer -> Integer
+qR v x k = (k - v * (2 ^^ 256 / `L)) * riL - (x - v) * ((2 ^^ 256 * riL - 1) / `L)
+
+redR : Integer -> Integer -> Integer -> Bit
+redR v x k = x * 2 ^^ 256 == v * (2 ^^ 256 % `L) + k * `L ==> x - v == `L * qR v x k
+
+qR2 : Integer -> Integer -> Integer -> Integer
+qR2 v x k = (k - v * (2 ^^ 512 / `L)) * riL - (x - v * 2 ^^ 256) * ((2 ^^ 256 * riL - 1) / `L)
+
+redR2 : Integer -> Integer -> Integer -> Bit
+redR2 v x k = x * 2 ^^ 256 == v * (2 ^^ 512 % `L) + k * `L ==> x - v * 2 ^^ 256 == `L * qR2 v x k
+
+// Two values below L, each a number plus a multiple of L: their sum mod
+// L is the numbers'.
+sumMod : Integer -> Integer -> Integer -> Integer -> Integer -> Integer -> Bit
+sumMod u v x y q1 q2 = (x == u + `L * q1 /\ y == v + `L * q2 /\ 0 <= x /\ x < `L /\ 0 <= y /\ y < `L) ==>
+    (x + y) % `L == (u + v) % `L
+
+// Equal up to a multiple of L, added to the same, equal mod L.
+modAdd : Integer -> Integer -> Integer -> Integer -> Bit
+modAdd x u y q = x - u == `L * q ==> (x + y) % `L == (u + y) % `L
