@@ -310,6 +310,6 @@ for [1, 55, 56, 63, 64, 65, 119, 120, 128, 191] (\n ->
     step (str_concat "sha256, bytes: " (show n)) (llvm_verify m "sha256_g" blocks_ovs true (hash_spec n) (w4_unint_z3 un)));
 for [(3, 70), (40, 40), (64, 32), (64, 64), (10, 118)] (\(na, nb) ->
     step (str_concat "two updates, bytes: " (show (eval_int {{ `na + `nb : [16] }}))) (llvm_verify m "sha256_2_g" blocks_ovs true (hash2_spec na nb) (w4_unint_z3 un)));
-for [(32, 0, false), (32, 50, false), (64, 100, false), (20, 64, false), (100, 32, true)] (\(k, n, long) ->
+for [(32, 0, false), (32, 50, false), (64, 100, false), (20, 64, false), (100, 32, true), (32, 97, false), (32, 32, false), (32, 33, false)] (\(k, n, long) ->
     step (str_concat "hmac_sha256, key and message bytes: " (show (eval_int {{ `k * 1000 + `n : [32] }}))) (llvm_verify m "hmac_sha256_g" blocks_ovs true (hmac_spec k n long) (w4_unint_z3 un)));
 print "Proved: sha256 and hmac_sha256 compute hashI and hmacI at the lengths above";

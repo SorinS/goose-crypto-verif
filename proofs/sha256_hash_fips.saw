@@ -68,8 +68,8 @@ let hash_at n = do {
 };
 // The empty message is a constant: evaluated whole.
 h0 <- step "hashI is cryptol-specs', bytes: 0" (do { unfolding ["specHash"]; w4_unint_yices []; }) {{ \(m : [0][8]) -> hashI m == specHash m }};
-hs <- for [1, 55, 56, 63, 64, 65, 73, 80, 96, 100, 114, 119, 120, 128, 164, 191] hash_at;
-let rule_at n = nth hs (eval_int {{ (if `n == (55 : [16]) then 1 else if `n == (56 : [16]) then 2 else if `n == (63 : [16]) then 3 else if `n == (64 : [16]) then 4 else if `n == (65 : [16]) then 5 else if `n == (73 : [16]) then 6 else if `n == (80 : [16]) then 7 else if `n == (96 : [16]) then 8 else if `n == (100 : [16]) then 9 else if `n == (114 : [16]) then 10 else if `n == (119 : [16]) then 11 else if `n == (120 : [16]) then 12 else if `n == (128 : [16]) then 13 else if `n == (164 : [16]) then 14 else if `n == (191 : [16]) then 15 else 0) : [8] }});
+hs <- for [1, 55, 56, 63, 64, 65, 73, 80, 96, 100, 114, 119, 120, 128, 164, 191, 97, 161] hash_at;
+let rule_at n = nth hs (eval_int {{ (if `n == (55 : [16]) then 1 else if `n == (56 : [16]) then 2 else if `n == (63 : [16]) then 3 else if `n == (64 : [16]) then 4 else if `n == (65 : [16]) then 5 else if `n == (73 : [16]) then 6 else if `n == (80 : [16]) then 7 else if `n == (96 : [16]) then 8 else if `n == (100 : [16]) then 9 else if `n == (114 : [16]) then 10 else if `n == (119 : [16]) then 11 else if `n == (120 : [16]) then 12 else if `n == (128 : [16]) then 13 else if `n == (164 : [16]) then 14 else if `n == (191 : [16]) then 15 else if `n == (97 : [16]) then 16 else if `n == (161 : [16]) then 17 else 0) : [8] }});
 
 /* -- HMAC ------------------------------------------------------------------------ */
 
@@ -111,6 +111,6 @@ let hmac_long_at k n = do {
         w4_unint_z3 ["hashI", "specHash", "specHmacLong"];
       }) {{ \(key : [k][8]) (msg : [n][8]) -> hmacLongIsSpec key msg }};
 };
-for [(32, 0), (32, 50), (64, 100), (20, 64)] (\(k, n) -> hmac_at k n);
+for [(32, 0), (32, 50), (64, 100), (20, 64), (32, 97), (32, 32), (32, 33)] (\(k, n) -> hmac_at k n);
 hmac_long_at 100 32;
 print "Proved: hashI and hmacI are cryptol-specs' SHA-256 and HMAC-SHA-256 at the lengths proved in C";
