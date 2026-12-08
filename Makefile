@@ -3,7 +3,7 @@
 #   make                  this list of targets
 #   make list             the proofs: what each proves, how long it takes, whether it holds
 #   make quick            the quick proofs (about 1 h)
-#   make all              every proof (about 23 h; mont_exp_rsa_c alone is 9 h 30 min, ed25519_sign_rfc 5 h, ML-KEM's K-PKE 3 h 30 min)
+#   make all              every proof (about 25 h; mont_exp_rsa_c alone is 9 h 30 min, Ed25519 signing 6 h in four parts, ML-KEM's K-PKE 3 h 30 min)
 #   make poly1305_fips    one proof, by its name in proofs/ (make list names them)
 #   make status           which proofs hold, failed or were not run
 #   make bitcode          the bitcode, from harness/ (built as needed by the proofs)
@@ -127,12 +127,12 @@ list:
 	row ed25519_codec    $(call group,ed25519_codec)    "7 min"    "Ed25519's ed_encode, ed_decode, fe_pow22523 (C) against their limb forms, given mulInt and memcmp"; \
 	row ed25519_codec_rfc $(call group,ed25519_codec_rfc) "1 min"   "Ed25519's encoding and decoding (Cryptol) against RFC 8032 §5.1.2-5.1.3, refusals included"; \
 	row ed25519_scalar   $(call group,ed25519_scalar)   "5 min"    "Ed25519's scalars mod L: sc_mont_mul, sc_add, ed_reduce, ed_muladd, the check S < L (C), mod L, given mulInt"; \
-	row ed25519_sign     $(call group,ed25519_sign)     "10 min"   "Ed25519's ed25519_public and ed25519_sign (C) against their Cryptol forms, at 21 message lengths, given mulInt, ct_barrier_u32 and the CPU queries"; \
-	row ed25519_sign_rfc $(call group,ed25519_sign_rfc) "1 h 10 min" "Ed25519's public key and signing (Cryptol) against RFC 8032 §5.1.5-5.1.6, messages of 0 to 111 bytes"; \
-	row ed25519_sign_rfc2 $(call group,ed25519_sign_rfc2) "1 h 10 min" "The same, messages of 112 to 223 bytes"; \
-	row ed25519_sign_rfc3 $(call group,ed25519_sign_rfc3) "1 h 10 min" "The same, messages of 224 to 335 bytes"; \
-	row ed25519_sign_rfc4 $(call group,ed25519_sign_rfc4) "1 h 10 min" "The same, messages of 336 to 447 bytes"; \
-	row ed25519_verify   $(call group,ed25519_verify)   "4 min"    "Ed25519's ed25519_public_key (C) against its form, and ed25519_verify's refusals (C), RFC 8032 §5.1.7's, given mulInt and memcmp"; \
+	row ed25519_sign     $(call group,ed25519_sign)     "22 min"   "Ed25519's ed25519_public and ed25519_sign (C) against their Cryptol forms, at 21 message lengths, given mulInt, ct_barrier_u32 and the CPU queries"; \
+	row ed25519_sign_rfc $(call group,ed25519_sign_rfc) "1 h 25 min" "Ed25519's public key and signing (Cryptol) against RFC 8032 §5.1.5-5.1.6, messages of 0 to 111 bytes"; \
+	row ed25519_sign_rfc2 $(call group,ed25519_sign_rfc2) "1 h 25 min" "The same, messages of 112 to 223 bytes"; \
+	row ed25519_sign_rfc3 $(call group,ed25519_sign_rfc3) "1 h 25 min" "The same, messages of 224 to 335 bytes"; \
+	row ed25519_sign_rfc4 $(call group,ed25519_sign_rfc4) "1 h 25 min" "The same, messages of 336 to 447 bytes"; \
+	row ed25519_verify   $(call group,ed25519_verify)   "8 min"    "Ed25519's ed25519_public_key (C) against its form, and ed25519_verify's refusals (C), RFC 8032 §5.1.7's, given mulInt and memcmp"; \
 	row mont             $(call group,mont)             "2 min"    "Montgomery multiplication on 4, 6 and 9 64-bit limbs, squaring on 6 and 9 (C) against a b / R mod m, given mulInt"; \
 	row mont_rsa         $(call group,mont_rsa)         "30 min"   "Montgomery multiplication and squaring on 8, 16 and 32 64-bit limbs (C) against a b / R mod m, given mulInt"; \
 	row mont_exp         $(call group,mont_exp)         "11 min"   "Modular exponentiation, 512-bit modulus, 32- and 512-bit exponents, and e = 65537 (C) against x^e mod m"; \
