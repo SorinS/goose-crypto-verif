@@ -85,12 +85,18 @@ function there, and nothing else in the IR differs from clang's.
 | `mont_modexp64`'s C at those widths | `mont_exp_rsa_c` | `MontExp.cry`'s `modExp64` | cites `mont_rsa`; `ct_barrier_u32` | 2026-12-07, Linux x86-64, 9 h 29 min for all three (32/8, 16/32, and 32/64: RSA-2048 with a 2048-bit exponent, 512 windows, 8 h 37 min alone); `mont_sqr64`'s spec says w stays zero (at 32 limbs w is passed by pointer and the next call needs it zero) |
 | `mont_modexp_public64` at 32 limbs, e = 65537 (RSA-2048's public operation) | `mont_exp_pub` | as above | as above | 2026-12-07, macOS arm64, 55 s |
 | The exponentiation dispatchers `mont_modexp`, `mont_modexp_public` (what RSA and FFDH call) at 16, 32, 64 limbs, at the exponent lengths whose kernels are proved | `mont_modexp` | they run the proved kernels (cited) and restore the data stack | cites `mont_exp`, `mont_exp_rsa_c`, `mont_exp_pub` (its log's one admit is `mulInt`, admitted by the included `mont_common.saw` and not used here) | 2026-12-08, macOS arm64, 48 s |
-| R² mod m (`mont_r2`, with `ct_mod_double`, `ct_cond_sub`, `mont_square64`) at 16, 32, 64 limbs | `mont_r2` | R² mod m (`CtProof.cry`'s `montR2I`) | odd m with a nonzero top limb; cites `mont_rsa` (`montMulMod`, so `mulInt`); `ct_barrier_u32` | 2026-12-08, Linux x86-64, 1 h 44 min (three proofs at a time) |
-| Montgomery multiplication on 32-bit limbs (`mont_mul`) at 32, 64 limbs | `mont32` | a b / R mod m below m (`Mont32.cry`'s `montMul32Mod`) | m0i = −1/m mod 2³², a or b below m; nothing admitted (the 32 × 32 products' integer values proved by SBV's z3); `ct_barrier_u32` | 2026-12-08, Linux x86-64, 9 min 18 s |
-| RSA-2048 public operation (`rsa_public_op_ct`, = `rsa_public_op`), e = 65537 | `rsa_public` | RFC 8017 §5.1.1: I2OSP(RSAEP((n, e), OS2IP x), 256), refusing x ≥ n | n odd, top bit set; r2 cached (= R² mod n) or computed; cites `mont_exp_pub` (`modExpPubI`), `mont_r2` (`montR2I`) | 2026-12-08, Linux x86-64, 6 min 26 s (its two admits the citations of `modExpPubI` and `montR2I`) |
-| RSA-2048 PKCS #1 v1.5 verification over a SHA-256 digest (`rsa_verify_pkcs1_digest`, with `pkcs1_encode`) | `rsa_pkcs1` | RFC 8017 §8.2.2 RSASSA-PKCS1-V1_5-VERIFY with H given; §9.2 EMSA-PKCS1-v1_5 (written out, `PKCS1.cry`) | as above, r2 cached; cites `rsa_public` (`rsaPublicI`) | 2026-12-08, Linux x86-64, 5 min 48 s (its one admit the citation of `rsa_public`'s `rsaPublicI`) |
-| RSA-2048 private operation through the CRT (`rsa_crt`, with `mont_reduce`, `ct_mod_add`, `ct_mod_sub`, `ct_mul`, the kernel at 16 limbs with 32-limb exponents) | `rsa_crt` | Garner's recombination of (c mod p)^dp mod p, (c mod q)^dq mod q (`crtI`), and that is RFC 8017 §5.1.2 RSADP, c^d mod n (`rsaCrtI`) | p, q odd with nonzero top limbs, prime (`isPrime`, a hypothesis), n = p q, dp = d mod (p − 1), dq = d mod (q − 1), both ≥ 1, qinv q = 1 mod p, r2p, r2q cached, c < n; **admits** `fermatPow` (Fermat's little theorem for prime p), `crtUnique` (CRT uniqueness for coprime p, q), `powDiv` (x^e mod n reduced mod a divisor p is x^e mod p) (`RSACrt.cry`); cites `mont32`, `mont_exp_rsa` (so `mulInt`); `ct_barrier_u32` | 2026-12-08, Linux x86-64, 54 min 4 s (the kernel's C 50 min of it; five admits in its log: the three above and the citations of `montMul32Mod` and `modExpI`) |
-| Finite-field DH exponentiation (`ffdh_modexp`) for a 2048-bit prime (group 14's length), 32-byte exponent, base of 1 or 256 bytes | `ffdh` | base^x mod p as 256 bytes (`FFDH.cry`'s `ffdhI`, `powMod` by x's bits) | odd p, nonzero top limb, base < p; cites `mont_exp_rsa` (`modExpI`), `mont_r2`; `ct_barrier_u32` | 2026-12-08, Linux x86-64, 19 min 51 s |
+| R² mod m (`mont_r2`, with `ct_mod_double`, `ct_cond_sub`, `mont_square64`) at 16, 32, 64 limbs | `mont_r2` | R² mod m (`CtProof.cry`'s `montR2I`) | odd m with a nonzero top limb; cites `mont_rsa` (`montMulMod`, so `mulInt`); `ct_barrier_u32` | 2026-12-08, Linux x86-64, 1 h 23 min (three proofs at a time) |
+| Montgomery multiplication on 32-bit limbs (`mont_mul`) at 32, 64 limbs | `mont32` | a b / R mod m below m (`Mont32.cry`'s `montMul32Mod`) | m0i = −1/m mod 2³², a or b below m; nothing admitted (the 32 × 32 products' integer values proved by SBV's z3); `ct_barrier_u32` | 2026-12-08, Linux x86-64, 6 min 25 s |
+| RSA-2048 public operation (`rsa_public_op_ct`, = `rsa_public_op`), e = 65537 | `rsa_public` | RFC 8017 §5.1.1: I2OSP(RSAEP((n, e), OS2IP x), 256), refusing x ≥ n | n odd, top bit set; r2 cached (= R² mod n) or computed; cites `mont_exp_pub` (`modExpPubI`), `mont_r2` (`montR2I`) | 2026-12-08, Linux x86-64, 5 min 15 s (its two admits the citations of `modExpPubI` and `montR2I`) |
+| RSA-2048 PKCS #1 v1.5 verification over a SHA-256 digest (`rsa_verify_pkcs1_digest`, with `pkcs1_encode`) | `rsa_pkcs1` | RFC 8017 §8.2.2 RSASSA-PKCS1-V1_5-VERIFY with H given; §9.2 EMSA-PKCS1-v1_5 (written out, `PKCS1.cry`) | as above, r2 cached; cites `rsa_public` (`rsaPublicI`) | 2026-12-08, Linux x86-64, 4 min 23 s (its one admit the citation of `rsa_public`'s `rsaPublicI`) |
+| RSA-2048 private operation through the CRT (`rsa_crt`, with `mont_reduce`, `ct_mod_add`, `ct_mod_sub`, `ct_mul`, the kernel at 16 limbs with 32-limb exponents) | `rsa_crt` | Garner's recombination of (c mod p)^dp mod p, (c mod q)^dq mod q (`crtI`), and that is RFC 8017 §5.1.2 RSADP, c^d mod n (`rsaCrtI`) | p, q odd with nonzero top limbs, prime (`isPrime`, a hypothesis), n = p q, dp = d mod (p − 1), dq = d mod (q − 1), both ≥ 1, qinv q = 1 mod p, r2p, r2q cached, c < n; **admits** `fermatPow` (Fermat's little theorem for prime p), `crtUnique` (CRT uniqueness for coprime p, q), `powDiv` (x^e mod n reduced mod a divisor p is x^e mod p) (`RSACrt.cry`); cites `mont32`, `mont_exp_rsa` (so `mulInt`); `ct_barrier_u32` | 2026-12-08, Linux x86-64, 54 min 1 s (the kernel's C 50 min of it; five admits in its log: the three above and the citations of `montMul32Mod` and `modExpI`) |
+| Finite-field DH exponentiation (`ffdh_modexp`) for a 2048-bit prime (group 14's length), 32-byte exponent, base of 1 or 256 bytes | `ffdh` | base^x mod p as 256 bytes (`FFDH.cry`'s `ffdhI`, `powMod` by x's bits) | odd p, nonzero top limb, base < p; cites `mont_exp_rsa` (`modExpI`), `mont_r2`; `ct_barrier_u32` | 2026-12-08, Linux x86-64, 15 min 5 s |
+| RSA-2048 checked private operation (`rsa_private_checked`: blinding, the CRT, unblinding, the check against e) | `rsa_private` | its out is RFC 8017 §5.1.2 RSADP, c^d mod n, and the check passes (`RSAPriv.cry`'s `privI`) | a valid key as for `rsa_crt`, e = 65537, r2 cached, c < n; **assumes** `random_below` writes some r in [1, n) and `rsa_blind_inverse` returns true with ri < n, r ri = 1 mod n (ghost values; the first draw invertible; the C proofs use the latter as `rsa_blind_inverse`'s assumed postcondition, the theorem `privI` takes both as hypotheses); **admits** `fermatInverse` ((x^e1)^e2 = x mod p for prime p, e1 e2 = 1 mod p − 1); cites `rsa_crt` (`rsaCrtI`, `crtUnique`, `powDiv`), `mont32`, `mont_exp_pub`, `mont_r2`; `ct_barrier_u32` | 2026-12-08, Linux x86-64, 2 min 1 s (eight admits in its log: `fermatInverse` at two exponent orders, `rsa_crt`'s `powDiv` at two widths and `crtUnique` stated again, and the citations of `modExpPubI`, `montMul32Mod`, `rsaCrtI`) |
+| RSA-2048 PKCS #1 v1.5 signing over a SHA-256 digest (`rsa_sign_pkcs1_digest`) | `rsa_sign` | RFC 8017 §8.2.1 RSASSA-PKCS1-V1_5-SIGN with H given (`RSASign.cry`'s `signI`) | as above; **assumes** libc's `__memmove_chk` copies; cites `rsa_private` (`privI`) | 2026-12-08, Linux x86-64, 4 min 1 s |
+| RSA-2048 PSS verification, SHA-256, MGF1-SHA-256, salt 32 (`rsa_verify_pss_digest`, with `mgf1`, `pss_hash`, SHA-256's C on `build/rsa.bc`) | `rsa_pss` | RFC 8017 §8.1.2 RSASSA-PSS-VERIFY, §9.1.2 EMSA-PSS-VERIFY, §B.2.1 MGF1 over cryptol-specs' SHA-256 (`PSS.cry`; checked against an OpenSSL signature, `PSSCheck.icry`) | n odd, top bit set, r2 cached; **assumes** the CPU queries as `sha256_hash` (no SHA instructions, no AVX2); cites `rsa_pkcs1` (`rsa_public_op_ct`'s C), `rsa_public` (`rsaPublicI`), `sha256_hash_fips` (`impl_is_fips`, `fips_is_copy`) | 2026-12-08, Linux x86-64, 15 min 1 s |
+| RSA-2048 PSS signing, the 32-byte salt given (`rsa_sign_pss_digest_with_salt`) | `rsa_pss_sign` | RFC 8017 §8.1.1 RSASSA-PSS-SIGN, §9.1.1 EMSA-PSS-ENCODE (`PSSSign.cry`'s `signPssI`) | as for `rsa_sign` and `rsa_pss` | 2026-12-08, Linux x86-64, 4 min 51 s |
+| RSA-2048 OAEP encryption, SHA-256, MGF1-SHA-256, the empty label, the seed given, messages of 0, 32, 190 bytes (`rsa_encrypt_oaep_with_seed`) | `rsa_oaep` | RFC 8017 §7.1.1 RSAES-OAEP-ENCRYPT over cryptol-specs' SHA-256 (`OAEP.cry`; OpenSSL decrypts its ciphertexts, `OAEPCheck.icry`) | as for `rsa_pss`; cites `rsa_public` (the kernel's C); `ct_barrier_u32` | 2026-12-08, Linux x86-64, 2 min 0 s |
+| Finite-field DH exponentiation (`ffdh_modexp`) for a 2048-bit prime with a 256-byte exponent | `ffdh_full` | as `ffdh` | as `ffdh`; the kernel's C (32 limbs, 64-limb exponent) proved again for `build/rsa.bc` | running (Linux x86-64, about 9 h expected) |
 | `mulInt` (a 64 × 64 product's integer value) | `mul_int` | integers | none: proved (SBV's z3, `mul128` unfolded); the files that admit it could cite this instead | 2026-12-08, macOS arm64, 3 s |
 
 "Linux x86-64": SAW 1.6 with its solvers, in an Ubuntu 24.04 container on
@@ -106,20 +112,27 @@ Linux x86-64 (2026-12-07).
 A **citation** states a theorem proved in another file, named in the
 admit (`cite "proofs/sha3.saw: …"`), so that a proof can use it without
 proving it again: those rest on the cited proof, which is in this table. A
-real **admit** is a fact no proof here establishes; there are twelve, in
+real **admit** is a fact no proof here establishes; there are thirteen, in
 bold in the Assumes column: `mulInt`, `recip 128 == 3303`, Ed25519's
 `fieldInv`, `complete` and `groupHom` (each stated in
 `specs/Ed25519Group.cry`, the concrete facts they rest on checked by
 `Ed25519GroupCheck.cry`), P-256's group facts `fermat`, `multiples`,
 `orderN` and **`cyclic`** (`P256Ec.cry` says why each holds; `p256_prime`
-checks the numbers they rest on), and RSA's CRT's `fermatPow`, `crtUnique`
+checks the numbers they rest on), RSA's CRT's `fermatPow`, `crtUnique`
 and `powDiv` (`RSACrt.cry`; that p and q are prime is the theorem's
-hypothesis). `cyclic`, for ECDSA verification's two-point sum, bundles two
-facts: every point of the curve is a multiple of G (the group has prime
-order n, so any point other than inf generates it: Lagrange), and
-[k]([d]G) = [k d]G (a power of a power); it replaces an associativity and
-commutativity of the law for two points. `mulInt` is proved since
-2026-12-08 (`mul_int`: SBV's z3 relates a zero-extended product to
+hypothesis), and RSA's **`fermatInverse`** (`RSAPriv.cry`: Fermat's
+little theorem for exponents whose product is 1 mod p − 1, from which
+`rsa_private` derives (x^e)^d = x mod n). `cyclic`, for ECDSA
+verification's two-point sum, bundles two facts: every point of the curve
+is a multiple of G (the group has prime order n, so any point other than
+inf generates it: Lagrange), and [k]([d]G) = [k d]G (a power of a
+power); it replaces an associativity and commutativity of the law for two
+points. Beside admits, some proofs **assume** a function's behaviour (an
+`llvm_unsafe_assume_spec`): the CPU queries under SHA-256,
+`ct_barrier_u32`, and for RSA's checked private operation what
+`random_below` and `rsa_blind_inverse` return (an r with an inverse ri
+mod n), and libc's `__memmove_chk` under signing. `mulInt` is proved
+since 2026-12-08 (`mul_int`: SBV's z3 relates a zero-extended product to
 integers once `mul128` is unfolded); the proofs that admit it have not
 been changed to cite it yet. (`mont_exp`
 and `mont_exp_rsa` also assume `ct_barrier_u32`, an empty inline asm, to
@@ -160,19 +173,19 @@ arguments, as the ML-KEM top level does of the runtime's `gs_memeq`.)
   moduli), `ct_reduce`, and `mont_modexp_public64` for e other than 65537
   (it branches on e's bits, which a proof fixes).
 - **RSA**: proved for RSA-2048 with e = 65537: the raw public operation,
-  PKCS #1 v1.5 verification over a SHA-256 digest, and the private
-  operation through the CRT (three admits). Not yet the checked private
-  operation `rsa_private_checked` (its blinding draws random numbers in a
-  loop and inverts through BigInt: a proof would assume `random_below`
-  returns some 1 <= r < n and `rsa_blind_inverse` returns true with r rinv
-  = 1 mod n, the first draw invertible, and would need (x^e)^d = x and
-  (a b)^d = a^d b^d mod n admitted), hence signing; PSS, OAEP, PKCS #1 v1.5
-  encryption; keys without their cached Montgomery constants; other sizes.
-- **Finite-field DH**: `ffdh_modexp` proved for a 2048-bit prime with a
-  32-byte exponent; not the peer value's range check (`ffdh_value_ok`, on
-  BigInt), groups 15 and 16, or a 256-byte exponent (whose kernel's C,
-  proved for `build/mont.bc` in 9 hours, is not proved again for
-  `build/rsa.bc`).
+  PKCS #1 v1.5 verification and signing over a SHA-256 digest, the private
+  operation through the CRT (three admits) and checked with its blinding
+  (one more admit; the draws assumed), PSS verification and signing (salt
+  32, given for signing) and OAEP encryption (the empty label, the seed
+  given; messages of 0, 32 and 190 bytes) over MGF1-SHA-256. Not yet OAEP
+  decryption (the message's length depends on the decrypted block),
+  PKCS #1 v1.5 encryption, other hashes, salt lengths and labels, keys
+  without their cached Montgomery constants, other sizes.
+- **Finite-field DH**: `ffdh_modexp` proved for a 2048-bit prime with 32-
+  and 256-byte exponents; not the peer value's range check
+  (`ffdh_value_ok`, on BigInt), or groups 15 and 16 (their multiplication
+  is proved; the exponentiation kernel at 48 and 64 limbs would take
+  several times the 2048-bit one's 9 hours).
 - **SHA-256 over four blocks at once** (`sha256_blocks4`), **ChaCha20's
   SIMD kernels** and the other **C-shim kernels** (AES, GCM, CLMUL, the
   SHA instructions): not proved; the scalar paths they replace are.
@@ -187,8 +200,8 @@ the Linux box as they are written):
 | Ed25519 | `ed25519` | the point formulas, the scalar multiplications as [k] B and [k] p, encoding and decoding against RFC 8032, the scalar arithmetic mod L, and signing (the C of `ed25519_public` and `ed25519_sign` at 21 message lengths, their Cryptol forms against RFC 8032 for messages of up to 447 bytes) are proved (above). Of verification, the key's decoding and the refusals before the double multiplication are proved (above), not what it returns past them: `ed25519_verify` and `ed25519_verify_strict` both take their scalars' NAFs from `ed_naf_vartime`, whose loop (a digit, then w positions on, by the window's value; its form is `Ed25519Naf.cry`'s `nafL`) SAW did not finish executing (25 min, then a runaway solver timeout on a path condition, 2026-12-08); next a proof of it in pieces (a position at a time, outside SAW's simulator) or a rewrite in goose-crypto with a fixed loop, then the Straus loops (`ed_double_mul_tab_vartime`, `ed_check_halves_vartime`: with every callee assumed and returning fresh values, SAW executed 42 of `ed_double_mul_tab_vartime`'s up to 256 iterations in an hour, each digit's sign a branch it keeps apart, so these need a form SAW can take a step at a time too) to the group, which needs the group law for distinct points and its order 8L (to admit, named), and the lattice reduction treated through the check the C makes of its result (c₀ = c₁ k mod L, c₁ ≠ 0) |
 | P-256 (ECDSA) | `ec`, `p256_table` | verification is proved, C to FIPS 186-5 (above); signing: FIPS 186-5 with RFC 6979's k is stated (`P256EcdsaSign.cry`) and checked on RFC 6979 A.2.5, and HMAC-SHA-256 is proved in C at the DRBG's lengths; next `ecdsa_sign_digest_into` in C (the DRBG's growable arrays on goose's data stacks, the `hmac` dispatcher's SHA-256 inside `p256.bc`, `ec_mul_base`, `nadd`, the retry loop cut at its head: one try's step and a returned signature, its termination not proved) |
 | P-384 | `ec`, `mont` | the generic Montgomery field paths (`fx_mont`, `fx_sqr` at 6 limbs) are proved (`mont`); next P-384's point formulas and scalar multiplications, as P-256's |
-| RSA | `rsa`, `mont` | RSA-2048's public operation, PKCS #1 v1.5 verification and the CRT are proved (above); next `rsa_private_checked` (blinding, the check against e) and signing, PSS and OAEP over MGF1 and the proved SHA-256, keys loaded without cached constants, RSA-3072/4096 |
-| Finite-field DH | `ffdh` | `ffdh_modexp` at group 14's length with a 32-byte exponent is proved (above); next `ffdh_value_ok` (BigInt), groups 15 and 16, full-length exponents |
+| RSA | `rsa`, `mont` | RSA-2048's public operation, the CRT, the checked private operation, PKCS #1 v1.5 verification and signing, PSS verification and signing, OAEP encryption are proved (above); next OAEP decryption, `rsa_blind_inverse` (BigInt), keys loaded without cached constants, RSA-3072/4096 |
+| Finite-field DH | `ffdh` | `ffdh_modexp` at group 14's length with 32- and 256-byte exponents is proved (above); next `ffdh_value_ok` (BigInt), groups 15 and 16 |
 | P-521, secp256k1, X448, Ed448 | `ec`, `x448`, `ed448` | after P-256 and Curve25519 |
 | AES, AES-GCM, CTR, CBC | `aes`, `gcm`, `modes` | cryptol-specs has AES; GCM to write |
 | SHA-3 and SHAKE at every length | `sha3` | proved today at ML-KEM's lengths only |

@@ -1,0 +1,121 @@
+// goose-crypto's RSASSA-PSS signing (bignum/rsa.goose's
+// rsa_sign_pss_digest_with_salt with SHA-256, MGF1-SHA-256 and a 32-byte
+// salt given, the message's digest given) for RSA-2048 keys with their
+// primes (e = 65537; r2, r2p, r2q cached):
+//
+//   1. the C computes specs/PSSSign.cry's signPssC: pss_hash's H, DB and
+//      its mask (mgf1), EM, its limbs, the checked private operation
+//      (rsa_private_checked, its C proved again here at the stack index
+//      this signing gives it, with rsa_crt and the dispatchers under it),
+//      the result's bytes on the caller's data stack, for the draws r and
+//      ri as proofs/rsa_private.saw assumes them, when the check passes (it
+//      does: below); SHA-256 as proofs/rsa_sha256.saw proves its C here (the
+//      CPU queries ASSUMED as in proofs/sha256_hash.saw);
+//   2. signPssC is RFC 8017 §8.1.1 RSASSA-PSS-SIGN with §9.1.1's
+//      EMSA-PSS-ENCODE and §B.2.1's MGF1 over cryptol-specs' SHA-256, the
+//      salt given: I2OSP (OS2IP (EM)^d mod n, 256), and the check passes
+//      (PSSSign.cry's signPssI), from rsa_private.saw's privI (cited) and
+//      hashI being cryptol-specs' SHA-256 at 36 and 72 bytes (from
+//      proofs/sha256_hash_fips.saw's two compression theorems, cited).
+//
+// Build: GOOSE_FLAGS="--no-inline-fns -O0" scripts/bitcode.sh rsa
+
+include "rsa_private_defs.saw";
+include "rsa_sha256.saw";
+import "../specs/RSAOps.cry";
+import "../specs/PSSSign.cry";
+
+/* -- part 1: the C ------------------------------------------------------------------- */
+
+// rsa_sign_pss_digest_with_salt(key, digest, salt, 256) at gs_sp 0: stacks
+// 0 (H), 1 (the mask's blocks, then the signature: the private operation's
+// result), 2 (mgf1's hash2; the private operation's out), 3 and 4 (its c
+// and m), 5 .. 24 (rsa_private_checked's and rsa_crt's); the result on
+// gs_dst (EM there first, then the signature moved over it).
+let sign_pss_spec = do {
+    soft <- globals_pre;
+    st <- stacks_at 0 25 648;
+    (kp, (n, d, r2, p, q, dp, dq, qinv, r2p, r2q)) <- priv_key_e;
+    llvm_precond {{ n ! 0 @ 0 }};
+    (r0, ri0) <- draws n;
+    (h, hp) <- slice_in 32 i8 "digest";
+    (salt, saltp) <- slice_in 32 i8 "salt";
+    dst <- llvm_alloc (llvm_alias "struct.gs_stack");
+    buf <- llvm_alloc (llvm_array 512 i8);
+    llvm_points_to (llvm_elem dst 0) (llvm_elem buf 0);
+    rl <- llvm_alloc_aligned 1 i64;
+    llvm_precond {{ signPssCheck n r2 p q dp dq qinv r2p r2q h salt r0 ri0 == 1 }};
+    llvm_precond {{ ctLt (limbsFromBe`{64} (emsaPssEncodeC h salt)) n == 1 }};
+    llvm_execute_func [kp, hp, len 32, saltp, len 32, llvm_term {{ 256 : [64] }}, dst, rl, llvm_term {{ 0 : [64] }}];
+    llvm_points_to_at_type (llvm_elem buf 0) (llvm_array 256 i8) (llvm_term {{ signPssC n r2 p q dp dq qinv r2p r2q h salt r0 ri0 }});
+    llvm_points_to (llvm_elem dst 0) (llvm_elem buf 256);
+    llvm_points_to rl (llvm_term {{ 256 : [64] }});
+    llvm_return (llvm_term {{ 1 : [8] }});
+    stacks_at_post 0 25 st;
+    draws_post (r0, ri0);
+    globals_post soft;
+};
+
+mmv <- llvm_unsafe_assume_spec m "__memmove_chk" memmove_spec;
+sz <- cstep "rsa_size, a 2048-bit private key" (llvm_verify m "bignum_rsa_size_g6_310" [] true size_spec (w4_unint_z3 []));
+bits <- cstep "rsa_bits, a 2048-bit private key" (llvm_verify m "bignum_rsa_bits_g6_311" [] true bits_spec (w4_unint_z3 []));
+lfb <- cstep "limbs_from_be, 256 bytes" (llvm_verify m "bignum_limbs_from_be_g6_121" [] true limbs_spec (w4_unint_z3 []));
+ctl <- cstep "ct_lt, 64 limbs" (llvm_verify m "bignum_ct_lt_g6" [] true ct_lt_spec (w4_unint_z3 []));
+
+hb72 <- hash_bits_c 72 0 2;
+psh <- cstep "pss_hash, SHA-256, a 32-byte salt, at gs_sp 1"
+    (llvm_verify m "bignum_pss_hash_g6_328" [hb72] true (pss_hash_spec 0 1) (w4_unint_z3 ["hashI"]));
+h2m <- hash2_c 32 4 1 2;
+mgf_s <- cstep "mgf1, SHA-256, 223 bytes from a 32-byte seed, at gs_sp 1"
+    (llvm_verify m "bignum_mgf1_g6_521" [h2m] true (mgf1_spec 223 32 1) (w4_unint_z3 ["hashI"]));
+pc5 <- private_checked_c 5;
+sg <- cstep "rsa_sign_pss_digest_with_salt, RSA-2048, e = 65537, SHA-256, salt 32"
+    (llvm_verify m "bignum_rsa_sign_pss_digest_with_salt_g6" [psh, mgf_s, pc5, barrier, mmv, lfb, ctl, sz, bits] false sign_pss_spec
+        (w4_unint_z3 ["privC", "privOut", "hashI", "mgf1C", "ctLt", "limbsFromBe", "val32", "modI", "ti"]));
+
+/* -- part 2: RSASSA-PSS-SIGN ------------------------------------------------------------ */
+
+(impl_is_fips, fips_is_copy) <- sha_fips_cites;
+h36 <- hash_at impl_is_fips fips_is_copy 36;
+h72 <- hash_at impl_is_fips fips_is_copy 72;
+
+// The C's EM is §9.1.1's.
+enc_eq <- step "the C's EMSA-PSS-ENCODE is §9.1.1's" (do {
+    mh <- goal_intro "mHash"; salt <- goal_intro "salt";
+    let mp = {{ (zero : [8][8]) # mh # salt }};
+    goal_insert_and_specialize h72 [mp];
+    for (eval_list {{ [0 .. 6] : [7][8] }}) (\c ->
+        goal_insert_and_specialize h36 [{{ hashI mp # i2osp4 (toInteger c) }}]);
+    unfolding ["emsaPssEncodeC", "emsaPssEncode", "mgf1C", "mgf1", "i2osp4"];
+    w4_unint_z3 ["hashI", "specHash"];
+  }) {{ \mHash salt -> emsaPssEncodeC mHash salt == emsaPssEncode mHash salt }};
+
+priv_i <- cite "proofs/rsa_private.saw: privI" {{ \nn r2 p q dp dq qinv r2p r2q c r ri d -> privI nn r2 p q dp dq qinv r2p r2q c r ri d }};
+vw64 <- val_wide 64;
+lb <- step "the bytes as limbs, one number" (w4_unint_z3 []) {{ \(x : [256][8]) -> limbsBV`{64} x }};
+bb <- step "the limbs as bytes, one number" (w4_unint_z3 []) {{ \(r : [64][32]) -> bytesBV r }};
+ltbv <- step "ct_lt is the comparison, 64 limbs" bwz {{ \(a : [64][32]) b -> ctLtBV a b }};
+below <- step "EM is below a 2048-bit n" (do {
+    unfolding ["emsaPssBelow", "emsaPssEncodeC", "wide"];
+    w4_unint_bitwuzla ["hashI", "mgf1C"];
+  }) {{ \n h salt -> emsaPssBelow n h salt }};
+sign_i <- step "rsa_sign_pss_digest_with_salt is RSASSA-PSS-SIGN, RSA-2048, SHA-256, salt 32" (do {
+    nn <- goal_intro "n"; r2 <- goal_intro "r2"; p <- goal_intro "p"; q <- goal_intro "q"; dp <- goal_intro "dp"; dq <- goal_intro "dq";
+    qinv <- goal_intro "qinv"; r2p <- goal_intro "r2p"; r2q <- goal_intro "r2q"; h <- goal_intro "h"; salt <- goal_intro "salt";
+    r <- goal_intro "r"; ri <- goal_intro "ri"; d <- goal_intro "d";
+    let em = {{ emsaPssEncodeC h salt }};
+    let c = {{ limbsFromBe`{64} (emsaPssEncodeC h salt) }};
+    let out = {{ privOut nn [65537] r2 p q dp dq qinv r2p r2q (limbsFromBe`{64} (emsaPssEncodeC h salt)) r ri }};
+    goal_insert_and_specialize priv_i [nn, r2, p, q, dp, dq, qinv, r2p, r2q, c, r, ri, d];
+    goal_insert_and_specialize below [nn, h, salt];
+    goal_insert_and_specialize ltbv [c, nn];
+    goal_insert_and_specialize lb [em];
+    goal_insert_and_specialize bb [out];
+    goal_insert_and_specialize enc_eq [h, salt];
+    for [c, out] (\v -> goal_insert_and_specialize vw64 [v]);
+    unfolding ["signPssI", "signPssC", "signPssCheck", "pssSignValue", "privI", "privC", "limbsBV", "bytesBV", "valWide", "emsaPssBelow", "ctLtBV"];
+    beta_reduce_goal;
+    w4_unint_z3 ["ti", "val32", "wide", "modI", "powMod", "privOut", "privPre", "emsaPssEncodeC", "emsaPssEncode", "limbsFromBe", "beFromLimbs", "modExpPub64", "ctEqL", "ctLt"];
+  }) {{ \nn r2 p q dp dq qinv r2p r2q h salt r ri d -> signPssI nn r2 p q dp dq qinv r2p r2q h salt r ri d }};
+
+print "Proved: the C of rsa_sign_pss_digest_with_salt for RSA-2048 keys with their primes (e = 65537, constants cached), over a SHA-256 digest and a 32-byte salt, is RFC 8017's RSASSA-PSS-SIGN with EMSA-PSS-ENCODE and MGF1 over cryptol-specs' SHA-256 (signPssI: I2OSP (OS2IP (EM)^d mod n, 256), the check passing), for the draws rsa_private.saw assumes, given its cited privI and what that rests on, sha256_hash_fips.saw's cited compression theorems, the CPU queries and __memmove_chk";

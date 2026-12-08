@@ -35,9 +35,14 @@ fact, the integer value of a 64 x 64 product, which `proofs/mul_int.saw`
 now proves), and over them RSA-2048's public operation (RFC 8017's RSAEP
 on bytes, e = 65537), PKCS #1 v1.5 signature verification over a SHA-256
 digest (RSASSA-PKCS1-V1_5-VERIFY), the private operation through the CRT
-(RSADP, given three admitted facts of number theory), and finite-field
-DH's exponentiation on bytes for a 2048-bit prime: [Status](#status) lists
-what is proved and what is assumed.
+(RSADP, given three admitted facts of number theory), the checked private
+operation with its blinding (given what the random draws return and a
+fourth fact, Fermat's little theorem for RSA's exponents), PKCS #1 v1.5
+and PSS signing (RSASSA-PKCS1-V1_5-SIGN, RSASSA-PSS-SIGN), PSS
+verification (RSASSA-PSS-VERIFY) and OAEP encryption (RSAES-OAEP-ENCRYPT),
+the last three over MGF1 and SHA-256 as proved, and finite-field DH's
+exponentiation on bytes for a 2048-bit prime with 32-byte and 256-byte
+exponents: [Status](#status) lists what is proved and what is assumed.
 
 ## Layout
 
@@ -169,8 +174,19 @@ what is proved and what is assumed.
     of number theory it admits (`fermatPow`, `crtUnique`, `powDiv`).
     `PKCS1.cry`: RFC 8017 §9.2's EMSA-PKCS1-v1_5 for SHA-256 and §8.2.2's
     RSASSA-PKCS1-V1_5-VERIFY, written out from the RFC (cryptol-specs has
-    no RSA padding), and goose-crypto's verification. `FFDH.cry`:
-    `ffdh_modexp` on bytes and base^x mod p.
+    no RSA padding), and goose-crypto's verification. `RSAPriv.cry`:
+    `rsa_private_checked` (`privC`: blinding, the CRT, unblinding, the
+    check against e), powMod's multiplicativity, RSA's (x^e)^d = x mod n
+    (`rsaInverse`) and the statement that the checked operation is c^d mod
+    n with its check passing (`privI`), with the fact it admits
+    (`fermatInverse`). `RSASign.cry`: §8.2.1 RSASSA-PKCS1-V1_5-SIGN and
+    goose-crypto's signing. `PSS.cry`: §B.2.1 MGF1, §9.1 EMSA-PSS and §8.1
+    RSASSA-PSS for SHA-256 and a 32-byte salt, over cryptol-specs'
+    SHA-256, and goose-crypto's forms; `PSSSign.cry` its signing.
+    `OAEP.cry`: §7.1.1 RSAES-OAEP-ENCRYPT, the empty label, and
+    goose-crypto's. `PSSCheck.icry` and `OAEPCheck.icry` check the RFC
+    forms against OpenSSL (a PSS signature it made verifies and its EM is
+    rebuilt; it decrypts OAEP's ciphertexts to the messages). `FFDH.cry`: `ffdh_modexp` on bytes and base^x mod p.
   - `MLKEMPoly.cry`: FIPS 203's encodings and compression, and bit-vector
     forms of them, each proved equal to its FIPS function.
   - `MLKEMNTT.cry`: FIPS 203's NTT, NTT^-1 and MultiplyNTTs, and the i16,
@@ -324,6 +340,12 @@ an override:
 | RSA PKCS #1 v1.5 verification | `rsa_verify_pkcs1_digest` (SHA-256 digest given) for RSA-2048 keys with e = 65537 and r2 cached, with `pkcs1_encode`, `digest_info`, `rsa_public_op_ct` (proved again at the stacks verification gives it), `ct_eq_bytes` (`proofs/rsa_pkcs1.saw`) | `PKCS1.cry`'s `pkcs1VerifyC`, which is RFC 8017 §8.2.2's RSASSA-PKCS1-V1_5-VERIFY with H given, its EMSA-PKCS1-v1_5 encoding for SHA-256 written out from §9.2; `pkcs1_encode` is that encoding at 256 bytes | 6 min (Linux) |
 | RSA private operation through the CRT | `rsa_crt` for RSA-2048 keys (p, q of 1024 bits, r2p and r2q cached), with `mont_reduce`, `ct_mod_add`, `ct_mod_sub`, `ct_mul`, `mont_mul` (cited from `mont32.saw`), the dispatcher and the kernel at 16 64-bit limbs with 32-limb exponents (their C proved here), `mont_m0i` (`proofs/rsa_crt.saw`) | `RSACrt.cry`'s `crtC`; that is Garner's recombination of (c mod p)^dp mod p and (c mod q)^dq mod q (`crtI`: `mont_reduce` is x mod m, `ct_mod_sub` (a - b) mod m, `ct_mul` the exact product, the sum exact), and that is c^d mod n, RFC 8017 §5.1.2's RSADP (`rsaCrtI`), for n = p q with p, q prime, dp = d mod (p - 1), dq = d mod (q - 1), qinv = 1/q mod p, c < n; ADMITTED: `fermatPow`, `crtUnique`, `powDiv` (below) | 54 min (Linux) |
 | Finite-field DH | `ffdh_modexp` for a 2048-bit prime (group 14's length: any odd p with a nonzero top limb), a 32-byte exponent, a base of 1 byte (`ffdh_keygen`'s 2) or 256 (a peer's value), with `limbs_from_be`, `mont_r2` (cited), `mont_m0i`, the dispatcher and kernel at 32 64-bit limbs with an 8-limb exponent (their C proved here), `be_from_limbs` (`proofs/ffdh.saw`) | `FFDH.cry`'s `ffdhC`, and that is base^x mod p as 256 bytes (`ffdhI`, `powMod` by x's bits), for base below p | 15 min (Linux; 20 under load) |
+| RSA checked private operation | `rsa_private_checked` for RSA-2048 keys with their primes (e = 65537; r2, r2p, r2q cached), with `random_below` and `rsa_blind_inverse` ASSUMED (below), the dispatcher (r^e and the check out^e), `mont_mul` (cited from `mont32.saw`), `rsa_crt` (its C proved again at the stack index the operation gives it), `ct_eq` (`proofs/rsa_private.saw`, specs in `proofs/rsa_private_defs.saw`) | `RSAPriv.cry`'s `privC`; its out is c^d mod n and its check passes (`privI`), for a valid key, c < n and the draws r in [1, n), r ri = 1 mod n: powMod is multiplicative and depends on its base mod n only (proved, a bit at a time, then for runs of bits), so the blinding cancels, given (r^e)^d = r mod n (`rsaInverse`, derived from `fermatInverse`, ADMITTED, and the CRT's `powDiv` and `crtUnique`) | 2 min (Linux) |
+| RSA PKCS #1 v1.5 signing | `rsa_sign_pkcs1_digest` (SHA-256 digest given) for RSA-2048 keys as above, with `pkcs1_encode`, `limbs_from_be`, `ct_lt`, `rsa_size`, the checked private operation (proved again at its stack index), `__memmove_chk` ASSUMED (libc) (`proofs/rsa_sign.saw`) | `RSASign.cry`'s `signC`, and that is RFC 8017 §8.2.1's RSASSA-PKCS1-V1_5-SIGN with H given, I2OSP (OS2IP (EM)^d mod n, 256), with the check passing (`signI`, from `privI`, cited) | 4 min (Linux) |
+| RSA PSS verification | `rsa_verify_pss_digest` (SHA-256 digest, salt 32, MGF1-SHA-256) for RSA-2048 keys with e = 65537 and r2 cached, with `mgf1`, `hash2`, `hash_bits`, `pss_hash`, SHA-256's compression and dispatcher (their C again for `build/rsa.bc`, `proofs/rsa_sha256.saw`, the CPU queries ASSUMED as in `sha256_hash.saw`), `rsa_public_op` (over `rsa_public_op_ct`, cited from `rsa_pkcs1.saw`), `ct_eq_bytes` (`proofs/rsa_pss.saw`) | `PSS.cry`'s `pssVerifyC`, and that is RFC 8017 §8.1.2's RSASSA-PSS-VERIFY with §9.1.2's EMSA-PSS-VERIFY and §B.2.1's MGF1 over cryptol-specs' SHA-256 (`pssVerify`), from `rsaPublicI` (cited) and SHA-256 as the C computes it being cryptol-specs' at 36 and 72 bytes (proved here from `sha256_hash_fips.saw`'s compression theorems, cited) | 15 min (Linux) |
+| RSA PSS signing | `rsa_sign_pss_digest_with_salt` (SHA-256 digest, the 32-byte salt given) for RSA-2048 keys with their primes, with `pss_hash`, `mgf1`, the checked private operation (proved again at its stack index) and the pieces above (`proofs/rsa_pss_sign.saw`) | `PSSSign.cry`'s `signPssC`, and that is RSASSA-PSS-SIGN (§8.1.1, §9.1.1 EMSA-PSS-ENCODE) with the check passing (`signPssI`), as above | 5 min (Linux) |
+| RSA OAEP encryption | `rsa_encrypt_oaep_with_seed` (SHA-256, MGF1-SHA-256, the empty label, the seed given) at message lengths 0, 32 and 190 for RSA-2048 keys with e = 65537 and r2 cached, with `hash_bits`, `mgf1` (both directions), `rsa_public_op_ct` (proved again at its stacks, its assertion that EM is below n never failing) (`proofs/rsa_oaep.saw`) | `OAEP.cry`'s `oaepEncryptC`, and that is RFC 8017 §7.1.1's RSAES-OAEP-ENCRYPT over cryptol-specs' SHA-256 (`oaepEncrypt`), from `rsaPublicI` (cited) and SHA-256 at 0, 36 and 227 bytes as above | 2 min (Linux) |
+| Finite-field DH, full-length exponents | `ffdh_modexp` as above with a 256-byte exponent, the dispatcher at 64 limbs and the kernel at 32 64-bit limbs with a 64-limb exponent (its C again for `build/rsa.bc`) (`proofs/ffdh_full.saw`) | as above | about 9 h (Linux; running at writing) |
 | `mulInt` | Poly1305Proof.cry's `mulInt`: a 64 x 64 product's integer value (`proofs/mul_int.saw`) | proved by SBV's z3 with `mul128` unfolded, in well under a second; the proofs that admit it can cite this file instead | 1 s |
 
 Each proof also shows that the function cannot reach the runtime's
@@ -354,6 +376,25 @@ What is checked rather than proved:
   prime is a hypothesis of the theorem (`isPrime`, a predicate no proof
   evaluates); goose-crypto checks a loaded key's other facts (n = p q, the
   exponents, qinv) and refuses keys that fail a test operation.
+- RSA's checked private operation (`proofs/rsa_private.saw`) admits one
+  more fact, `fermatInverse` (`RSAPriv.cry`: for a prime p and exponents
+  whose product is 1 mod p - 1, (x^e1)^e2 = x mod p: Fermat's little
+  theorem), from which, with the CRT's `powDiv` and `crtUnique`, it
+  derives RSA's (x^e)^d = x mod n; (a b)^d = a^d b^d mod n is proved. It
+  ASSUMES what the blinding's draws return: `random_below` writes some r
+  in [1, n) and `rsa_blind_inverse` returns true with ri below n and r ri
+  = 1 mod n (the first draw invertible; it inverts through BigInt's
+  modinv, which no proof covers); r and ri are ghost values the theorems
+  quantify over (the C proofs take ri's facts as `rsa_blind_inverse`'s
+  assumed postcondition, `privI` takes r's range and ri's facts as
+  hypotheses).
+  Signing (`rsa_sign`, `rsa_pss_sign`) rests on these, and ASSUMES libc's
+  `__memmove_chk` (clang's fortified memmove) copies as memmove does.
+- PSS and OAEP (`rsa_pss`, `rsa_pss_sign`, `rsa_oaep`) prove SHA-256's C
+  again for `build/rsa.bc`, assuming the CPU queries as
+  `proofs/sha256_hash.saw` does (no SHA-256 instructions, no AVX2; the FMA
+  test either way), and cite `sha256_hash_fips.saw`'s two compression
+  theorems to relate it to cryptol-specs' SHA-256 at the lengths they hash.
 - The Poly1305 proof admits one fact: that the 128-bit product of two
   64-bit numbers, as an integer, is the product of their integer values
   (`Poly1305Proof.cry`'s `mulInt`). It is the definition of unsigned
@@ -686,15 +727,17 @@ pieces of ChaCha20, SHA-256, the SHA-512 family and SHA-1, and X25519's field ar
   and its verification (`ed_naf_vartime`'s loop, which SAW does not
   finish executing, the variable-time double multiplications, the
   cofactored check's lattice reduction), X448, Ed448, the NIST and brainpool curves (ECDH, ECDSA) but P-256's ECDH, RSA, DSA,
-  ML-DSA, SLH-DSA, HPKE, NaCl. Of RSA: the checked private operation
-  (`rsa_private_checked`: blinding draws random numbers in a loop, and its
-  inversion goes through BigInt), signing, PSS, OAEP, PKCS #1 v1.5
-  encryption, loading and generating keys, keys without cached r2p, r2q
-  for the CRT or r2 for verification, other key sizes and exponents; of
-  finite-field DH: the peer value's range check (`ffdh_value_ok`, BigInt),
-  groups 15 and 16 (48 and 64 64-bit limbs), exponents of other lengths
-  (full-length ones need `mont_exp_rsa_c`'s 9-hour kernel proof again for
-  `build/rsa.bc`). The rest of the bignum arithmetic: `mont_modexp`'s
+  ML-DSA, SLH-DSA, HPKE, NaCl. Of RSA: `random_below` and
+  `rsa_blind_inverse` (assumed, above), OAEP decryption (its message's
+  length depends on the decrypted block), PKCS #1 v1.5 encryption and
+  decryption, PSS and OAEP with other hashes, salt lengths or labels,
+  the hashing wrappers over the `_digest` functions, loading and
+  generating keys, keys without cached r2p, r2q for the CRT or r2 for
+  verification, other key sizes and exponents; of finite-field DH: the
+  peer value's range check (`ffdh_value_ok`, BigInt), groups 15 and 16
+  (48 and 64 64-bit limbs: the multiplication is proved, `mont_rsa4k`,
+  but the exponentiation kernel at those widths would take several times
+  the 2048-bit one's 9 hours), exponents of other lengths. The rest of the bignum arithmetic: `mont_modexp`'s
   32-bit fallback, `ct_reduce` (x wider than 2 n limbs), `mont_r2` for a
   modulus with a zero top limb, inversion.
 - **Constant time.** The proofs are about values, not timing; goose-crypto's

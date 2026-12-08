@@ -40,7 +40,7 @@ dp64 <- cstep "mont_modexp_public, limbs: 64, e = 65537, at gs_sp 3"
 r2_64 <- cite_spec "bignum_mont_r2_g6_1" (r2_spec 32 2);   // proofs/mont_r2.saw
 
 let pub_c cached below = cstep (str_concat (str_concat "rsa_public_op_ct, r2 " (if cached then "cached" else "computed")) (if below then ", x below n" else ", x not below n: refused"))
-    (llvm_verify m "bignum_rsa_public_op_ct_g6" [dp64, r2_64, barrier] true (public_op_spec cached below)
+    (llvm_verify m "bignum_rsa_public_op_ct_g6_115" [dp64, r2_64, barrier] true (public_op_spec cached below)
         (w4_unint_z3 ["modExpPub64", "montR2"]));
 pc_t <- pub_c true true;
 pc_f <- pub_c false true;

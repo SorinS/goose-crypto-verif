@@ -1,0 +1,114 @@
+/*
+ * RFC 8017's RSASSA-PSS for SHA-256 with MGF1-SHA-256 and a 32-byte salt
+ * (§8.1.1 RSASSA-PSS-SIGN, §8.1.2 RSASSA-PSS-VERIFY, §9.1.1
+ * EMSA-PSS-ENCODE, §9.1.2 EMSA-PSS-VERIFY, §B.2.1 MGF1) for a 2048-bit
+ * modulus (modBits 2048: emBits 2047, emLen 256), the message's hash given
+ * (as goose-crypto's rsa_*_pss_digest take it), written out from the RFC
+ * over cryptol-specs' SHA-256 (specHash); and goose-crypto's computation
+ * of them (bignum/rsa.goose, bignum/hmac.goose's mgf1) over SHA-256 as its
+ * C computes it (hashI, SHA256Hash.cry).
+ */
+module PSS where
+
+import Poly1305Proof (ti)
+import MontExpProof (val32, powMod)
+import CtProof (wide)
+import RSAOps (rsaPublicC)
+import RSAPrim (rsaep)
+import SHA256Hash (hashI, specHash)
+
+/* -- RFC 8017 ---------------------------------------------------------------------------- */
+
+// I2OSP (x, 4), a counter's octets.
+i2osp4 : Integer -> [4][8]
+i2osp4 c = split (fromInteger c)
+
+// §B.2.1 MGF1 (mgfSeed, maskLen) over SHA-256: T = Hash (mgfSeed ||
+// C_0) || Hash (mgfSeed || C_1) || ..., its first maskLen octets.
+mgf1 : {maskLen, s} (fin maskLen, maskLen >= 1, fin s, 61 >= width (s + 4)) => [s][8] -> [maskLen][8]
+mgf1 seed = take (join [ specHash (seed # i2osp4 c) | c <- [0 .. (maskLen + 31) / 32 - 1] ] # (zero : [32][8]))
+
+// I2OSP (x, 256).
+i2osp256 : Integer -> [256][8]
+i2osp256 x = split (fromInteger x)
+
+// §9.1.2 EMSA-PSS-VERIFY (M, EM, emBits = 2047) for SHA-256, sLen = 32, with
+// mHash = Hash (M) given: "consistent". Steps 1-3 hold (emLen 256 >= hLen +
+// sLen + 2); 4 the 0xbc; 5 maskedDB, H; 6 the leftmost 8 emLen - emBits = 1
+// bit of maskedDB zero; 7-9 DB = maskedDB xor MGF (H, 223), that bit
+// cleared; 10 PS (emLen - hLen - sLen - 2 = 190 octets) zero, then 0x01;
+// 11-14 salt, M' = 0x00^8 || mHash || salt, H = Hash (M').
+emsaPssVerify : [32][8] -> [256][8] -> Bit
+emsaPssVerify mHash em =
+    em ! 0 == 0xbc
+    /\ maskedDB @ 0 @ 0 == False
+    /\ take`{190} db == zero
+    /\ db @ 190 == 0x01
+    /\ h == specHash ((zero : [8][8]) # mHash # salt)
+  where
+    maskedDB = take`{223} em
+    h = take`{32} (drop`{223} em)
+    dbMask = mgf1`{223} h
+    db0 = maskedDB ^ dbMask
+    db = [db0 @ 0 && 0x7f] # drop`{1} db0
+    salt = drop`{191} db
+
+// §8.1.2 RSASSA-PSS-VERIFY ((n, e), M, S) for k = 256, a 2048-bit n: s =
+// OS2IP (S); RSAVP1 refuses s not below n; m = s^e mod n; EM = I2OSP (m,
+// emLen = 256); EMSA-PSS-VERIFY.
+pssVerify : Integer -> [1][32] -> [256][8] -> [32][8] -> Bit
+pssVerify n e s mHash = ti (join s) < n /\ emsaPssVerify mHash (i2osp256 (rsaep n e (ti (join s))))
+
+// §9.1.1 EMSA-PSS-ENCODE (M, emBits = 2047) for SHA-256 with the salt
+// given (sLen = 32) and mHash = Hash (M): M' = 0x00^8 || mHash || salt, H =
+// Hash (M'), DB = PS (190 zero octets) || 0x01 || salt, maskedDB = DB xor
+// MGF (H, 223) with its leftmost 8 emLen - emBits = 1 bit cleared, EM =
+// maskedDB || H || 0xbc.
+emsaPssEncode : [32][8] -> [32][8] -> [256][8]
+emsaPssEncode mHash salt = maskedDB # h # [0xbc]
+  where
+    h = specHash ((zero : [8][8]) # mHash # salt)
+    db = (zero : [190][8]) # [0x01] # salt
+    m0 = db ^ mgf1`{223} h
+    maskedDB = [m0 @ 0 && 0x7f] # drop`{1} m0
+
+// §8.1.1 RSASSA-PSS-SIGN (K, M) for k = 256 (a 2048-bit n): EM =
+// EMSA-PSS-ENCODE (M, 2047), m = OS2IP (EM), s = RSASP1 (K, m) = m^d mod
+// n, S = I2OSP (s, 256): its value, s.
+pssSignValue : {L} (fin L) => Integer -> [L][32] -> [32][8] -> [32][8] -> Integer
+pssSignValue n d mHash salt = powMod (ti (join (emsaPssEncode mHash salt))) d n
+
+/* -- goose-crypto's computation ----------------------------------------------------------- */
+
+// mgf1(256, out, seed) for 223 octets: out xor the mask, hash2(256, seed,
+// counter) a block at a time.
+mgf1C : {maskLen, s} (fin maskLen, maskLen >= 1, fin s, 61 >= width (s + 4)) => [s][8] -> [maskLen][8]
+mgf1C seed = take (join [ hashI (seed # i2osp4 c) | c <- [0 .. (maskLen + 31) / 32 - 1] ] # (zero : [32][8]))
+
+// rsa_verify_pss_digest's checks on m = s^e mod n's octets, as the C makes
+// them, its mask and hashes hashI.
+emsaPssVerifyC : [32][8] -> [256][8] -> Bit
+emsaPssVerifyC mHash em =
+    em ! 0 == 0xbc
+    /\ (em @ 0 && 0x80) == 0
+    /\ take`{190} db == zero
+    /\ db @ 190 == 0x01
+    /\ hashI ((zero : [8][8]) # mHash # drop`{191} db) == h
+  where
+    h = take`{32} (drop`{223} em)
+    db0 = take`{223} em ^ mgf1C`{223} h
+    db = [db0 @ 0 && 0x7f] # drop`{1} db0
+
+// rsa_verify_pss_digest(key, h, s, 32, 256) for a 2048-bit key with r2
+// cached.
+pssVerifyC : [64][32] -> [1][32] -> [64][32] -> [256][8] -> [32][8] -> Bit
+pssVerifyC n e r2 s mHash = join s < wide n /\ emsaPssVerifyC mHash (rsaPublicC`{32, 1} n e r2 s)
+
+// rsa_sign_pss_digest_with_salt's EM, as the C builds it.
+emsaPssEncodeC : [32][8] -> [32][8] -> [256][8]
+emsaPssEncodeC mHash salt = maskedDB # h # [0xbc]
+  where
+    h = hashI ((zero : [8][8]) # mHash # salt)
+    db = (zero : [190][8]) # [0x01] # salt
+    m0 = db ^ mgf1C`{223} h
+    maskedDB = [m0 @ 0 && 0x7f] # drop`{1} m0

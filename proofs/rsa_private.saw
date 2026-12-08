@@ -1,0 +1,353 @@
+// goose-crypto's checked RSA private operation (bignum/rsa.goose's
+// rsa_private_checked, under rsa_private_op, signing and decryption) for
+// RSA-2048 keys with their primes (e = 65537; r2, r2p, r2q cached):
+//
+//   1. the C computes specs/RSAPriv.cry's privC for the blinding factor r
+//      that random_below draws and the inverse ri that rsa_blind_inverse
+//      returns, over the dispatcher mont_modexp_public (r^e, and the
+//      check out^e), mont_mul (cited from proofs/mont32.saw), rsa_crt (its C
+//      proved again here at the stack index the operation gives it, with
+//      mont_reduce and mont_modexp under it) and ct_eq;
+//   2. privC's out is c^d mod n and its check passes (RSAPriv.cry's privI),
+//      for a valid key, c < n and any r in [1, n) with r ri = 1 mod n: the
+//      blinding cancels because powMod is multiplicative (proved here, a bit
+//      at a time) and (r^e)^d = r mod n (rsaInverse, derived here from
+//      fermatInverse, ADMITTED, and the CRT's powDiv and crtUnique).
+//
+// ASSUMED (the draws): random_below(r, n) writes some r (a ghost value the
+// theorem quantifies over: every r in [1, n) with an inverse), and
+// rsa_blind_inverse(rinv, r, n, ...) returns true and writes ri, the
+// inverse of r mod n (a ghost value with r ri = 1 mod n, below n). That is:
+// the first draw is invertible (the C draws again otherwise; the result does
+// not depend on r), and rsa_blind_inverse computes 1/r (it inverts r s for a
+// random s through BigInt's modinv, which no proof here covers). Neither
+// function's other effects (its own data stack, randomness) reach the
+// result.
+//
+// Build: GOOSE_FLAGS="--no-inline-fns -O0" scripts/bitcode.sh rsa
+
+include "rsa_private_defs.saw";
+
+pc <- private_checked_c 0;
+
+/* -- part 2: powMod's algebra ---------------------------------------------------------- */
+
+mod_mul_cong <- step "equal mod m, products equal mod m" (do {
+    a <- goal_intro "a"; a2 <- goal_intro "a2"; b <- goal_intro "b"; b2 <- goal_intro "b2"; mm <- goal_intro "m";
+    goal_insert_and_specialize mod_cong [a, a2, b, mm];
+    goal_insert_and_specialize mod_cong [b, b2, a2, mm];
+    unfolding ["modCong"];
+    w4_unint_z3 ["modI"];
+  }) {{ \a a2 b b2 mm -> (mm > 0 /\ modI a mm == modI a2 mm /\ modI b mm == modI b2 mm) ==> modI (a * b) mm == modI (a2 * b2) mm }};
+
+// One bit: bitStep is s^2 y mod m, y the bit's factor.
+step_mul <- step "a step of powMod is multiplicative" (do {
+    mm <- goal_intro "m"; x1 <- goal_intro "x1"; x2 <- goal_intro "x2"; x3 <- goal_intro "x3";
+    s1 <- goal_intro "s1"; s2 <- goal_intro "s2"; s3 <- goal_intro "s3"; bs <- goal_intro "bs";
+    let b = {{ bs @ 0 }};
+    let y v = {{ yb v (bs @ 0) }};
+    let A v = {{ modI (v * v) mm }};
+    goal_insert_and_specialize mod_mul_cong [s3, {{ s1 * s2 }}, s3, {{ s1 * s2 }}, mm];
+    for [s1, s2, s3] (\v -> goal_insert_and_specialize mod_idem [{{ v * v }}, mm]);
+    goal_insert_and_specialize mod_mul_cong [{{ modI (s3 * s3) mm }}, {{ (s1 * s2) * (s1 * s2) }}, {{ yb x3 (bs @ 0) }}, {{ yb x1 (bs @ 0) * yb x2 (bs @ 0) }}, mm];
+    goal_insert_and_specialize mod_idem [{{ modI (s3 * s3) mm * yb x3 (bs @ 0) }}, mm];
+    for [(s1, x1), (s2, x2)] (\(v, x) -> do {
+        goal_insert_and_specialize mod_idem [{{ modI (v * v) mm * yb x (bs @ 0) }}, mm];
+        goal_insert_and_specialize mod_mul_cong [{{ modI (v * v) mm }}, {{ v * v }}, {{ yb x (bs @ 0) }}, {{ yb x (bs @ 0) }}, mm];
+    });
+    goal_insert_and_specialize mod_mul_cong [{{ modI (modI (s1 * s1) mm * yb x1 (bs @ 0)) mm }}, {{ s1 * s1 * yb x1 (bs @ 0) }},
+                                             {{ modI (modI (s2 * s2) mm * yb x2 (bs @ 0)) mm }}, {{ s2 * s2 * yb x2 (bs @ 0) }}, mm];
+    goal_insert_and_specialize mod_idem [{{ 1 : Integer }}, mm];
+    unfolding ["powMulRun", "powRun", "bitStep", "modIdem", "yb"];
+    beta_reduce_goal;
+    w4_unint_z3 ["modI"];
+  }) {{ \mm x1 x2 x3 s1 s2 s3 (bs : [1]) -> powMulRun mm x1 x2 x3 s1 s2 s3 bs }};
+step_cong <- step "a step of powMod depends on its base mod m" (do {
+    mm <- goal_intro "m"; x <- goal_intro "x"; x2 <- goal_intro "x'"; s <- goal_intro "s"; s2 <- goal_intro "s'"; bs <- goal_intro "bs";
+    goal_insert_and_specialize mod_mul_cong [s, s2, s, s2, mm];
+    for [s, s2] (\v -> goal_insert_and_specialize mod_idem [{{ v * v }}, mm]);
+    goal_insert_and_specialize mod_mul_cong [{{ modI (s * s) mm }}, {{ s2 * s2 }}, {{ yb x (bs @ 0) }}, {{ yb x2 (bs @ 0) }}, mm];
+    goal_insert_and_specialize mod_mul_cong [{{ modI (s2 * s2) mm }}, {{ s2 * s2 }}, {{ yb x2 (bs @ 0) }}, {{ yb x2 (bs @ 0) }}, mm];
+    for [(s, x), (s2, x2)] (\(v, w) -> goal_insert_and_specialize mod_idem [{{ modI (v * v) mm * yb w (bs @ 0) }}, mm]);
+    unfolding ["powCongRun", "powRun", "bitStep", "modIdem", "yb"];
+    beta_reduce_goal;
+    w4_unint_z3 ["modI"];
+  }) {{ \mm x x2 s s2 (bs : [1]) -> powCongRun mm x x2 s s2 bs }};
+
+// Runs of a + b bits from runs of a and of b.
+let run_split a b = step (str_concat (str_concat "  runs split: " (show a)) (str_concat " " (show b)))
+    (do { unfolding ["runSplit", "powRun"]; w4_unint_z3 ["bitStep"]; }) {{ \x mm s (xs : [a]) (ys : [b]) -> runSplit x mm s xs ys }};
+let mul_comp a b ra rb = do {
+    sp_ <- run_split a b;
+    step (str_concat "powMod multiplicative over runs of bits: " (show (eval_int {{ `a + `b : [64] }}))) (do {
+        mm <- goal_intro "m"; x1 <- goal_intro "x1"; x2 <- goal_intro "x2"; x3 <- goal_intro "x3";
+        s1 <- goal_intro "s1"; s2 <- goal_intro "s2"; s3 <- goal_intro "s3"; bs <- goal_intro "bs";
+        let xs = {{ take`{a} bs }};
+        let ys = {{ drop`{a} bs }};
+        goal_insert_and_specialize ra [mm, x1, x2, x3, s1, s2, s3, xs];
+        goal_insert_and_specialize rb [mm, x1, x2, x3, {{ powRun x1 mm s1 (take`{a} bs) }}, {{ powRun x2 mm s2 (take`{a} bs) }},
+                                       {{ powRun x3 mm s3 (take`{a} bs) }}, ys];
+        for [(x1, s1), (x2, s2), (x3, s3)] (\(x, s) -> goal_insert_and_specialize sp_ [x, mm, s, xs, ys]);
+        unfolding ["powMulRun", "runSplit"];
+        beta_reduce_goal;
+        w4_unint_z3 ["modI", "powRun"];
+      }) {{ \mm x1 x2 x3 s1 s2 s3 (bs : [a + b]) -> powMulRun mm x1 x2 x3 s1 s2 s3 bs }};
+};
+let cong_comp a b ra rb = do {
+    sp_ <- run_split a b;
+    step (str_concat "powMod's base mod m, over runs of bits: " (show (eval_int {{ `a + `b : [64] }}))) (do {
+        mm <- goal_intro "m"; x <- goal_intro "x"; x2 <- goal_intro "x'"; s <- goal_intro "s"; s2 <- goal_intro "s'"; bs <- goal_intro "bs";
+        let xs = {{ take`{a} bs }};
+        let ys = {{ drop`{a} bs }};
+        goal_insert_and_specialize ra [mm, x, x2, s, s2, xs];
+        goal_insert_and_specialize rb [mm, x, x2, {{ powRun x mm s (take`{a} bs) }}, {{ powRun x2 mm s2 (take`{a} bs) }}, ys];
+        for [(x, s), (x2, s2)] (\(v, w) -> goal_insert_and_specialize sp_ [v, mm, w, xs, ys]);
+        unfolding ["powCongRun", "runSplit"];
+        beta_reduce_goal;
+        w4_unint_z3 ["modI", "powRun"];
+      }) {{ \mm x x2 s s2 (bs : [a + b]) -> powCongRun mm x x2 s s2 bs }};
+};
+// Runs of 32 and 2048 bits (e's one limb and d's 64), by doubling.
+rec doublings comp r k target = if eval_bool {{ `k == (`target : Integer) }} then return r
+    else do { r2 <- comp k k r r; doublings comp r2 (eval_int {{ 2 * `k : [64] }}) target; };
+mul32 <- doublings mul_comp step_mul 1 32;
+mul2048 <- doublings mul_comp mul32 32 2048;
+cong32 <- doublings cong_comp step_cong 1 32;
+cong2048 <- doublings cong_comp cong32 32 2048;
+
+// powMod is a run from 1; then the theorems for exponents of l limbs.
+let pow_is_run l = step (str_concat "powMod is a run, exponent limbs: " (show l))
+    (do { unfolding ["powIsRun", "powMod", "powRun"]; w4_unint_z3 ["bitStep", "modI"]; }) {{ \x (e : [l][32]) mm -> powIsRun x e mm }};
+let pow_mul l run prg = do {
+    pr_ <- pow_is_run l;
+    step (str_concat "powMod is multiplicative, exponent limbs: " (show l)) (do {
+        mm <- goal_intro "m"; x1 <- goal_intro "x1"; x2 <- goal_intro "x2"; x3 <- goal_intro "x3"; e <- goal_intro "e";
+        let one = {{ modI 1 mm }};
+        goal_insert_and_specialize run [mm, x1, x2, x3, one, one, one, {{ join (reverse e) }}];
+        for [x1, x2, x3] (\x -> goal_insert_and_specialize pr_ [x, e, mm]);
+        for [x1, x2, x3] (\x -> goal_insert_and_specialize prg [x, e, mm]);
+        goal_insert_and_specialize mod_reduced [{{ 1 : Integer }}, mm];
+        goal_insert_and_specialize mod_reduced [{{ powMod x3 e mm }}, mm];
+        unfolding ["powMul", "powMulRun", "powIsRun", "powRange", "modReduced"];
+        beta_reduce_goal;
+        w4_unint_z3 ["modI", "powMod", "powRun"];
+      }) {{ \mm x1 x2 x3 (e : [l][32]) -> powMul mm x1 x2 x3 e }};
+};
+let pow_cong l run prg = do {
+    pr_ <- pow_is_run l;
+    step (str_concat "powMod depends on its base mod m, exponent limbs: " (show l)) (do {
+        mm <- goal_intro "m"; x <- goal_intro "x"; x2 <- goal_intro "x'"; e <- goal_intro "e";
+        let one = {{ modI 1 mm }};
+        goal_insert_and_specialize run [mm, x, x2, one, one, {{ join (reverse e) }}];
+        for [x, x2] (\v -> goal_insert_and_specialize pr_ [v, e, mm]);
+        for [x, x2] (\v -> goal_insert_and_specialize prg [v, e, mm]);
+        for [x, x2] (\v -> goal_insert_and_specialize mod_reduced [{{ powMod v e mm }}, mm]);
+        unfolding ["powCong", "powCongRun", "powIsRun", "powRange", "modReduced"];
+        beta_reduce_goal;
+        w4_unint_z3 ["modI", "powMod", "powRun"];
+      }) {{ \mm x x2 (e : [l][32]) -> powCong mm x x2 e }};
+};
+
+/* -- part 2: RSA's inverse exponents ---------------------------------------------------- */
+
+mod_divisor <- step "x mod n, mod a divisor p, is x mod p" (do {
+    x <- goal_intro "x"; nn <- goal_intro "n"; p <- goal_intro "p"; q <- goal_intro "q";
+    goal_insert_and_specialize div_mod [x, nn];
+    goal_insert_and_specialize mod_shift [{{ modI x nn }}, {{ q * (x / nn) }}, p];
+    unfolding ["modDivisor", "divMod", "modShift"];
+    w4_unint_z3 ["modI"];
+  }) {{ \x nn p q -> modDivisor x nn p q }};
+
+// The admitted fact, at the exponents' lengths used (e one limb, d 64), and
+// the CRT's powDiv (proofs/rsa_crt.saw's admit) at those lengths.
+let fermat_inverse l1 l2 = prove_print (admit "fermatInverse (RSAPriv.cry): Fermat's little theorem for a prime p, exponents whose product is 1 mod p - 1: ADMITTED")
+    {{ \(p : [1024]) x (e1 : [l1][32]) (e2 : [l2][32]) -> fermatInverse p x e1 e2 }};
+let pow_div l = prove_print (admit "powDiv (RSACrt.cry): x^e mod n reduced mod a divisor p of n is x^e mod p: ADMITTED")
+    {{ \c (e : [l][32]) nn p -> powDiv c e nn p }};
+cu <- prove_print (admit "crtUnique (RSACrt.cry): the Chinese remainder theorem's uniqueness for coprime p, q: ADMITTED")
+    {{ \x y p q qinv -> crtUnique x y p q qinv }};
+
+// (x^e1)^e2 = x mod n = p q, from the same mod p and mod q.
+let rsa_inverse l1 l2 fi pd1 pd2 pc2 prg1 prg2 = step (str_concat (str_concat "RSA's exponents are inverse mod n, limbs: " (show l1)) (str_concat " " (show l2))) (do {
+    p <- goal_intro "p"; q <- goal_intro "q"; qinv <- goal_intro "qinv"; nn <- goal_intro "n"; x <- goal_intro "x";
+    e1 <- goal_intro "e1"; e2 <- goal_intro "e2";
+    let P = {{ ti p }};
+    let Q = {{ ti q }};
+    let y1 = {{ powMod x e1 nn }};
+    let Y = {{ powMod (powMod x e1 nn) e2 nn }};
+    for [(p, P), (q, Q)] (\(f, F) -> do {
+        goal_insert_and_specialize pd2 [y1, e2, nn, F];
+        goal_insert_and_specialize pd1 [x, e1, nn, F];
+        goal_insert_and_specialize prg1 [x, e1, F];
+        goal_insert_and_specialize mod_reduced [{{ powMod x e1 (ti f) }}, F];
+        goal_insert_and_specialize pc2 [F, y1, {{ powMod x e1 (ti f) }}, e2];
+        goal_insert_and_specialize fi [f, x, e1, e2];
+    });
+    goal_insert_and_specialize mod_divisor [x, nn, P, Q];
+    goal_insert_and_specialize mod_divisor [x, nn, Q, P];
+    goal_insert_and_specialize mod_shift [{{ 0 : Integer }}, Q, P];
+    goal_insert_and_specialize mod_shift [{{ 0 : Integer }}, P, Q];
+    goal_insert_and_specialize mod_reduced [{{ 0 : Integer }}, P];
+    goal_insert_and_specialize mod_reduced [{{ 0 : Integer }}, Q];
+    goal_insert_and_specialize prg2 [y1, e2, nn];
+    goal_insert_and_specialize div_mod [x, nn];
+    goal_insert_and_specialize cu [Y, {{ modI x nn }}, P, Q, qinv];
+    unfolding ["rsaInverse", "powDiv", "powRange", "modReduced", "modShift", "powCong", "fermatInverse", "modDivisor", "divMod", "crtUnique"];
+    beta_reduce_goal;
+    w4_unint_z3 ["ti", "val32", "modI", "powMod", "isPrime"];
+  }) {{ \(p : [1024]) q qinv nn x (e1 : [l1][32]) (e2 : [l2][32]) -> rsaInverse p q qinv nn x e1 e2 }};
+
+/* -- part 2: the operation ----------------------------------------------------------------- */
+
+eq_self <- step "ct_eq of equal limbs is 1" (do { unfolding ["ctEqL", "ctIsZeroU32"]; w4_unint_z3 []; }) {{ \(x : [64][32]) -> ctEqL x x == 1 }};
+v65537 <- step "e's value" (do { unfolding ["val32", "ti"]; w4_unint_z3 []; }) {{ val32 ([65537] : [1][32]) == 65537 }};
+wide_inj <- step "limbs are their number" (do { unfolding ["wide"]; w4_unint_z3 []; }) {{ \(x : [64][32]) y -> wide x == wide y ==> x == y }};
+inj2048 <- step "a 2048-bit number is its value" (do { unfolding ["ti"]; w4_unint_z3 []; }) {{ \(x : [2048]) y -> (x == y) == (ti x == ti y) }};
+
+// The operation in four steps, each from the key's facts (privPre).
+let priv_steps crt mp32 mu64 pm64 inv_ed inv_de prg64 vw32 vw64 st64 vo64 vr64 st32 = do {
+    let R = {{ 2 ^^ 2048 : Integer }};
+    let RR = {{ 2 ^^ 2048 * 2 ^^ 2048 : Integer }};
+    let common nn = do {
+        goal_insert_and_specialize m0i32_q [{{ nn @ 0 }}];
+        goal_insert_and_specialize m0i32_same [{{ nn @ 0 }}];
+        goal_insert_and_specialize mulq32_def [{{ m0i32Q (nn @ 0) }}, {{ nn @ 0 }}];
+        goal_insert_and_specialize st64 [nn];
+        goal_insert vo64;
+        goal_insert v65537;
+        goal_insert_and_specialize mu64 [{{ [1] # zero : [64][32] }}, {{ [1] # zero : [64][32] }}, nn, {{ m0i32 (nn @ 0) }}];
+        goal_insert_and_specialize div_mod [RR, {{ val32 nn }}];
+        goal_insert_and_specialize mod_idem [RR, {{ val32 nn }}];
+    };
+    let unints = ["ti", "val32", "wide", "modI", "powMod", "modExpPub64", "montMul32", "crtC", "m0i32", "m0i32Q", "mulq32", "ctEqL", "isPrime"];
+    let intro13 = do {
+        nn <- goal_intro "n"; r2 <- goal_intro "r2"; p <- goal_intro "p"; q <- goal_intro "q"; dp <- goal_intro "dp"; dq <- goal_intro "dq";
+        qinv <- goal_intro "qinv"; r2p <- goal_intro "r2p"; r2q <- goal_intro "r2q"; c <- goal_intro "c"; r <- goal_intro "r";
+        ri <- goal_intro "ri"; d <- goal_intro "d";
+        return (nn, r2, p, q, dp, dq, qinv, r2p, r2q, c, r, ri, d);
+    };
+    // 1. cb = c r^e mod n
+    s1 <- step "  the blinded c: c r^e mod n" (do {
+        (nn, r2, p, q, dp, dq, qinv, r2p, r2q, c, r, ri, d) <- intro13;
+        common nn;
+        let n0i = {{ m0i32 (nn @ 0) }};
+        let re = {{ privRe nn [65537] r2 r }};
+        let t1 = {{ montMul32 c (privRe nn [65537] r2 r) nn (m0i32 (nn @ 0)) }};
+        let vri = {{ val32 (montMul32 ([1] # zero : [64][32]) ([1] # zero) nn (m0i32 (nn @ 0))) }};
+        goal_insert_and_specialize mu64 [c, re, nn, n0i];
+        goal_insert_and_specialize mu64 [t1, r2, nn, n0i];
+        goal_insert_and_specialize mod_cong [{{ val32 r2 }}, RR, {{ val32 (montMul32 c (privRe nn [65537] r2 r) nn (m0i32 (nn @ 0))) }}, {{ val32 nn }}];
+        goal_insert_and_specialize cancel_r [{{ val32 (privCb nn [65537] r2 c r) }},
+            {{ val32 (montMul32 c (privRe nn [65537] r2 r) nn (m0i32 (nn @ 0))) * 2 ^^ 2048 }}, R, vri, {{ val32 nn }}];
+        unfolding ["privPre", "privCb", "montMul32Mod", "startI", "m0i32OK", "m0i32Same", "divMod", "modIdem", "modCong", "cancelR"];
+        beta_reduce_goal;
+        w4_unint_z3 (concat unints ["privRe"]);
+      }) {{ \nn r2 p q dp dq qinv r2p r2q c r ri d -> privPre nn r2 p q dp dq qinv r2p r2q c r ri d ==>
+              (val32 (privCb nn [65537] r2 c r) < val32 nn
+               /\ modI (val32 (privCb nn [65537] r2 c r)) (val32 nn) == modI (val32 c * val32 (privRe nn [65537] r2 r)) (val32 nn)) }};
+    // 2. mb = (c r^e)^d = c^d r mod n
+    s2 <- step "  the CRT's result: c^d r mod n" (do {
+        (nn, r2, p, q, dp, dq, qinv, r2p, r2q, c, r, ri, d) <- intro13;
+        common nn;
+        let N = {{ val32 nn }};
+        let cb = {{ privCb nn [65537] r2 c r }};
+        goal_insert_and_specialize s1 [nn, r2, p, q, dp, dq, qinv, r2p, r2q, c, r, ri, d];
+        goal_insert_and_specialize st32 [p];
+        goal_insert_and_specialize st32 [q];
+        for [p, q] (\v -> goal_insert_and_specialize vw32 [v]);
+        goal_insert_and_specialize crt [p, q, dp, dq, qinv, r2p, r2q, cb, nn, d];
+        goal_insert_and_specialize mp32 [r, nn, r2];
+        goal_insert_and_specialize pm64 [N, {{ val32 c }}, {{ val32 (privRe nn [65537] r2 r) }}, {{ val32 cb }}, d];
+        goal_insert_and_specialize inv_ed [{{ wide p }}, {{ wide q }}, {{ val32 qinv }}, N, {{ val32 r }}, {{ [65537] : [1][32] }}, d];
+        goal_insert_and_specialize mod_reduced [{{ val32 r }}, N];
+        goal_insert_and_specialize vr64 [r];
+        unfolding ["privPre", "privMb", "privRe", "rsaCrtI", "crtPre", "modExpPubI", "modExpPre", "powMul", "rsaInverse", "valWide",
+                   "startI", "modReduced", "val32Range"];
+        beta_reduce_goal;
+        w4_unint_z3 (concat unints ["privCb"]);
+      }) {{ \nn r2 p q dp dq qinv r2p r2q c r ri d -> privPre nn r2 p q dp dq qinv r2p r2q c r ri d ==>
+              val32 (privMb nn [65537] r2 p q dp dq qinv r2p r2q c r) == modI (powMod (val32 c) d (val32 nn) * val32 r) (val32 nn) }};
+    // 3. out = mb ri = c^d
+    s3 <- step "  the unblinded result: c^d mod n" (do {
+        (nn, r2, p, q, dp, dq, qinv, r2p, r2q, c, r, ri, d) <- intro13;
+        common nn;
+        let N = {{ val32 nn }};
+        let n0i = {{ m0i32 (nn @ 0) }};
+        let mb = {{ privMb nn [65537] r2 p q dp dq qinv r2p r2q c r }};
+        let t2 = {{ montMul32 (privMb nn [65537] r2 p q dp dq qinv r2p r2q c r) ri nn (m0i32 (nn @ 0)) }};
+        let out = {{ privOut nn [65537] r2 p q dp dq qinv r2p r2q c r ri }};
+        let cd = {{ powMod (val32 c) d (val32 nn) }};
+        let vri = {{ val32 (montMul32 ([1] # zero : [64][32]) ([1] # zero) nn (m0i32 (nn @ 0))) }};
+        goal_insert_and_specialize s2 [nn, r2, p, q, dp, dq, qinv, r2p, r2q, c, r, ri, d];
+        goal_insert_and_specialize mu64 [mb, ri, nn, n0i];
+        goal_insert_and_specialize mu64 [t2, r2, nn, n0i];
+        goal_insert_and_specialize mod_cong [{{ val32 r2 }}, RR, {{ val32 (montMul32 (privMb nn [65537] r2 p q dp dq qinv r2p r2q c r) ri nn (m0i32 (nn @ 0))) }}, N];
+        goal_insert_and_specialize cancel_r [{{ val32 (privOut nn [65537] r2 p q dp dq qinv r2p r2q c r ri) }},
+            {{ val32 (montMul32 (privMb nn [65537] r2 p q dp dq qinv r2p r2q c r) ri nn (m0i32 (nn @ 0))) * 2 ^^ 2048 }}, R, vri, N];
+        goal_insert_and_specialize mod_idem [{{ powMod (val32 c) d (val32 nn) * val32 r }}, N];
+        goal_insert_and_specialize mod_mul_cong [{{ val32 (privMb nn [65537] r2 p q dp dq qinv r2p r2q c r) }}, {{ powMod (val32 c) d (val32 nn) * val32 r }},
+                                                 {{ val32 ri }}, {{ val32 ri }}, N];
+        goal_insert_and_specialize mod_mul_cong [cd, cd, {{ val32 r * val32 ri }}, {{ 1 : Integer }}, N];
+        goal_insert_and_specialize mod_reduced [{{ 1 : Integer }}, N];
+        goal_insert_and_specialize prg64 [{{ val32 c }}, d, N];
+        goal_insert_and_specialize mod_reduced [cd, N];
+        goal_insert_and_specialize mod_reduced [{{ val32 (privOut nn [65537] r2 p q dp dq qinv r2p r2q c r ri) }}, N];
+        for [out, ri] (\v -> goal_insert_and_specialize vr64 [v]);
+        unfolding ["privPre", "privOut", "montMul32Mod", "startI", "m0i32OK", "m0i32Same", "divMod", "modIdem", "modCong", "cancelR",
+                   "modReduced", "powRange", "val32Range"];
+        beta_reduce_goal;
+        w4_unint_z3 (concat unints ["privMb"]);
+      }) {{ \nn r2 p q dp dq qinv r2p r2q c r ri d -> privPre nn r2 p q dp dq qinv r2p r2q c r ri d ==>
+              val32 (privOut nn [65537] r2 p q dp dq qinv r2p r2q c r ri) == powMod (val32 c) d (val32 nn) }};
+    // 4. the check: out^e = (c^d)^e = c
+    step "rsa_private_checked is c^d mod n and its check passes, RSA-2048" (do {
+        (nn, r2, p, q, dp, dq, qinv, r2p, r2q, c, r, ri, d) <- intro13;
+        common nn;
+        let N = {{ val32 nn }};
+        let out = {{ privOut nn [65537] r2 p q dp dq qinv r2p r2q c r ri }};
+        let check = {{ modExpPub64`{32, 1} (privOut nn [65537] r2 p q dp dq qinv r2p r2q c r ri) [65537] nn r2 }};
+        goal_insert_and_specialize s3 [nn, r2, p, q, dp, dq, qinv, r2p, r2q, c, r, ri, d];
+        goal_insert_and_specialize st32 [p];
+        goal_insert_and_specialize st32 [q];
+        for [p, q] (\v -> goal_insert_and_specialize vw32 [v]);
+        goal_insert_and_specialize prg64 [{{ val32 c }}, d, N];
+        goal_insert_and_specialize mp32 [out, nn, r2];
+        goal_insert_and_specialize inv_de [{{ wide p }}, {{ wide q }}, {{ val32 qinv }}, N, {{ val32 c }}, d, {{ [65537] : [1][32] }}];
+        goal_insert_and_specialize mod_reduced [{{ val32 c }}, N];
+        for [check, c] (\v -> goal_insert_and_specialize vw64 [v]);
+        goal_insert_and_specialize inj2048 [{{ wide (modExpPub64`{32, 1} (privOut nn [65537] r2 p q dp dq qinv r2p r2q c r ri) [65537] nn r2) }}, {{ wide c }}];
+        goal_insert_and_specialize wide_inj [check, c];
+        goal_insert_and_specialize eq_self [c];
+        goal_insert_and_specialize vr64 [c];
+        unfolding ["privI", "privC", "privPre", "modExpPubI", "modExpPre", "rsaInverse", "valWide", "startI", "modReduced", "powRange", "val32Range"];
+        beta_reduce_goal;
+        w4_unint_z3 (concat unints ["privOut"]);
+      }) {{ \nn r2 p q dp dq qinv r2p r2q c r ri d -> privI nn r2 p q dp dq qinv r2p r2q c r ri d }};
+};
+
+// cited
+mp32 <- cite "proofs/mont_exp_pub.saw: modExpPubI at 32 limbs, e = 65537" {{ \(x : [64][32]) m r2 -> modExpPubI`{32, 1} x [65537] m r2 }};
+mu64 <- cite "proofs/mont32.saw: montMul32Mod at 64 limbs" {{ \(a : [64][32]) b mm m0i -> montMul32Mod a b mm m0i }};
+crt <- cite "proofs/rsa_crt.saw: rsaCrtI at 16 limbs" {{ \p q dp dq qinv r2p r2q cb nn d -> rsaCrtI`{16} p q dp dq qinv r2p r2q cb nn d }};
+prg1 <- pow_range 1;
+prg64 <- pow_range 64;
+pm64 <- pow_mul 64 mul2048 prg64;
+pc1 <- pow_cong 1 cong32 prg1;
+pc64 <- pow_cong 64 cong2048 prg64;
+pd1 <- pow_div 1;
+pd64 <- pow_div 64;
+fi_ed <- fermat_inverse 1 64;
+fi_de <- fermat_inverse 64 1;
+inv_ed <- rsa_inverse 1 64 fi_ed pd1 pd64 pc64 prg1 prg64;
+inv_de <- rsa_inverse 64 1 fi_de pd64 pd1 pc1 prg64 prg1;
+vw32 <- val_wide 32;
+vw64 <- val_wide 64;
+sb64 <- start_bv 64;
+st64 <- start_i 64 sb64 vw64;
+vo64 <- val_one32 64;
+vr64 <- val_range32 64;
+sb32 <- start_bv 32;
+st32 <- start_i 32 sb32 vw32;
+pi <- priv_steps crt mp32 mu64 pm64 inv_ed inv_de prg64 vw32 vw64 st64 vo64 vr64 st32;
+
+print "Proved: the C of rsa_private_checked for RSA-2048 keys with their primes (e = 65537, r2, r2p, r2q cached) computes RSAPriv.cry's privC for the blinding factor r and its inverse the ASSUMED random_below and rsa_blind_inverse return, and privC's out is c^d mod n with its check passing (privI) for every r in [1, n) with an inverse, given the cited theorems (montMul32Mod, modExpPubI, rsaCrtI and theirs), ct_barrier_u32, and the ADMITTED fermatInverse with rsa_crt's fermatPow, crtUnique, powDiv";
