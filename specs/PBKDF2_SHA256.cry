@@ -1,0 +1,27 @@
+/*
+ * PBKDF2 (RFC 8018 §5.2) with HMAC-SHA-256 as its PRF, cryptol-specs'
+ * (HMACAny.cry's specHmac256Any: cryptol-specs' HMAC_SHA256 `hmac`, for a
+ * password of any length), written from the RFC:
+ *
+ *   DK = T_1 || T_2 || ... || T_l<0..r-1>,  l = CEIL (dkLen / hLen),
+ *   T_i = F (P, S, c, i),
+ *   F (P, S, c, i) = U_1 \xor U_2 \xor ... \xor U_c,
+ *   U_1 = PRF (P, S || INT (i)),  U_j = PRF (P, U_{j-1}),
+ *
+ * INT (i) the four-octet big-endian encoding of i. U_2 ^ ... ^ U_c is
+ * PBKDF2Loop.cry's loop32 from U_1 at j = 1. c is a 64-bit count
+ * (positive, as RFC 8018 requires; below 2^63, as goose-crypto's i64).
+ * PBKDF2Check.cry evaluates it on RFC 7914 §11's vectors.
+ */
+module PBKDF2_SHA256 where
+
+import HMACAny (specHmac256Any)
+import PBKDF2Loop
+
+pbkdf2F : {p, s} (fin p, 32 >= width p, fin s, 31 >= width s) => [p][8] -> [s][8] -> [64] -> [32] -> [32][8]
+pbkdf2F P S c i = u1 ^ loop32 (\u -> specHmac256Any P u) u1 1 c
+  where u1 = specHmac256Any P (S # split i)
+
+pbkdf2 : {dkLen, p, s} (fin dkLen, dkLen >= 1, 32 >= width (dkLen /^ 32), fin p, 32 >= width p, fin s, 31 >= width s) =>
+         [p][8] -> [s][8] -> [64] -> [dkLen][8]
+pbkdf2 P S c = take (join [ pbkdf2F P S c i | i <- [1 .. dkLen /^ 32] ])
