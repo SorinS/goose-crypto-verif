@@ -161,7 +161,9 @@ exponents: [Status](#status) lists what is proved and what is assumed.
     RSASSA-PSS for SHA-256 and a 32-byte salt, over cryptol-specs'
     SHA-256, and goose-crypto's forms; `PSSSign.cry` its signing.
     `OAEP.cry`: §7.1.1 RSAES-OAEP-ENCRYPT, the empty label, and
-    goose-crypto's. `FFDH.cry`: `ffdh_modexp` on bytes and base^x mod p.
+    goose-crypto's. `PSSCheck.icry` and `OAEPCheck.icry` check the RFC
+    forms against OpenSSL (a PSS signature it made verifies and its EM is
+    rebuilt; it decrypts OAEP's ciphertexts to the messages). `FFDH.cry`: `ffdh_modexp` on bytes and base^x mod p.
   - `MLKEMPoly.cry`: FIPS 203's encodings and compression, and bit-vector
     forms of them, each proved equal to its FIPS function.
   - `MLKEMNTT.cry`: FIPS 203's NTT, NTT^-1 and MultiplyNTTs, and the i16,
@@ -305,7 +307,7 @@ an override:
 | RSA PSS verification | `rsa_verify_pss_digest` (SHA-256 digest, salt 32, MGF1-SHA-256) for RSA-2048 keys with e = 65537 and r2 cached, with `mgf1`, `hash2`, `hash_bits`, `pss_hash`, SHA-256's compression and dispatcher (their C again for `build/rsa.bc`, `proofs/rsa_sha256.saw`, the CPU queries ASSUMED as in `sha256_hash.saw`), `rsa_public_op` (over `rsa_public_op_ct`, cited from `rsa_pkcs1.saw`), `ct_eq_bytes` (`proofs/rsa_pss.saw`) | `PSS.cry`'s `pssVerifyC`, and that is RFC 8017 §8.1.2's RSASSA-PSS-VERIFY with §9.1.2's EMSA-PSS-VERIFY and §B.2.1's MGF1 over cryptol-specs' SHA-256 (`pssVerify`), from `rsaPublicI` (cited) and SHA-256 as the C computes it being cryptol-specs' at 36 and 72 bytes (proved here from `sha256_hash_fips.saw`'s compression theorems, cited) | 15 min (Linux) |
 | RSA PSS signing | `rsa_sign_pss_digest_with_salt` (SHA-256 digest, the 32-byte salt given) for RSA-2048 keys with their primes, with `pss_hash`, `mgf1`, the checked private operation (proved again at its stack index) and the pieces above (`proofs/rsa_pss_sign.saw`) | `PSSSign.cry`'s `signPssC`, and that is RSASSA-PSS-SIGN (§8.1.1, §9.1.1 EMSA-PSS-ENCODE) with the check passing (`signPssI`), as above | 5 min (Linux) |
 | RSA OAEP encryption | `rsa_encrypt_oaep_with_seed` (SHA-256, MGF1-SHA-256, the empty label, the seed given) at message lengths 0, 32 and 190 for RSA-2048 keys with e = 65537 and r2 cached, with `hash_bits`, `mgf1` (both directions), `rsa_public_op_ct` (proved again at its stacks, its assertion that EM is below n never failing) (`proofs/rsa_oaep.saw`) | `OAEP.cry`'s `oaepEncryptC`, and that is RFC 8017 §7.1.1's RSAES-OAEP-ENCRYPT over cryptol-specs' SHA-256 (`oaepEncrypt`), from `rsaPublicI` (cited) and SHA-256 at 0, 36 and 227 bytes as above | 2 min (Linux) |
-| Finite-field DH, full-length exponents | `ffdh_modexp` as above with a 256-byte exponent, the dispatcher at 64 limbs and the kernel at 32 64-bit limbs with a 64-limb exponent (its C again for `build/rsa.bc`) (`proofs/ffdh_full.saw`) | as above | 9 h (Linux) |
+| Finite-field DH, full-length exponents | `ffdh_modexp` as above with a 256-byte exponent, the dispatcher at 64 limbs and the kernel at 32 64-bit limbs with a 64-limb exponent (its C again for `build/rsa.bc`) (`proofs/ffdh_full.saw`) | as above | about 9 h (Linux; running at writing) |
 | `mulInt` | Poly1305Proof.cry's `mulInt`: a 64 x 64 product's integer value (`proofs/mul_int.saw`) | proved by SBV's z3 with `mul128` unfolded, in well under a second; the proofs that admit it can cite this file instead | 1 s |
 
 Each proof also shows that the function cannot reach the runtime's
@@ -342,9 +344,12 @@ What is checked rather than proved:
   theorem), from which, with the CRT's `powDiv` and `crtUnique`, it
   derives RSA's (x^e)^d = x mod n; (a b)^d = a^d b^d mod n is proved. It
   ASSUMES what the blinding's draws return: `random_below` writes some r
-  and `rsa_blind_inverse` returns true with ri below n and r ri = 1 mod n
-  (the first draw invertible; it inverts through BigInt's modinv, which no
-  proof covers); r and ri are ghost values the theorems quantify over.
+  in [1, n) and `rsa_blind_inverse` returns true with ri below n and r ri
+  = 1 mod n (the first draw invertible; it inverts through BigInt's
+  modinv, which no proof covers); r and ri are ghost values the theorems
+  quantify over (the C proofs take ri's facts as `rsa_blind_inverse`'s
+  assumed postcondition, `privI` takes r's range and ri's facts as
+  hypotheses).
   Signing (`rsa_sign`, `rsa_pss_sign`) rests on these, and ASSUMES libc's
   `__memmove_chk` (clang's fortified memmove) copies as memmove does.
 - PSS and OAEP (`rsa_pss`, `rsa_pss_sign`, `rsa_oaep`) prove SHA-256's C
