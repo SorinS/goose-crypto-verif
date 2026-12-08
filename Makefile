@@ -138,12 +138,12 @@ list:
 	row rsa_crt          $(call group,rsa_crt)          "1 h"      "RSA-2048's private operation through the CRT (C) against c^d mod n, given fermatPow, crtUnique, powDiv"; \
 	row rsa_pkcs1        $(call group,rsa_pkcs1)        "10 min"   "RSA-2048 PKCS #1 v1.5 verification over a SHA-256 digest (C) against RFC 8017's RSASSA-PKCS1-V1_5-VERIFY"; \
 	row mul_int          $(call group,mul_int)          "1 s"      "mulInt, the integer value of a 64 x 64 product (the proofs that admit it can cite this)"; \
-	row rsa_private      $(call group,rsa_private)      "15 min"   "RSA-2048's checked private operation with blinding (C) against c^d mod n and its check, given the draws and fermatInverse"; \
+	row rsa_private      $(call group,rsa_private)      "2 min"    "RSA-2048's checked private operation with blinding (C) against c^d mod n and its check, given the draws and fermatInverse"; \
 	row ffdh_full        $(call group,ffdh_full)        "9 h"      "FFDH's base^x mod p on bytes, 2048-bit p, 2048-bit x (C), against x's power mod p"; \
-	row rsa_sign         $(call group,rsa_sign)         "10 min"   "RSA-2048 PKCS #1 v1.5 signing over a SHA-256 digest (C) against RSASSA-PKCS1-V1_5-SIGN, given the draws"; \
-	row rsa_pss          $(call group,rsa_pss)          "30 min"   "RSA-2048 PSS verification, SHA-256, salt 32 (C) against RSASSA-PSS-VERIFY with MGF1 over cryptol-specs' SHA-256"; \
-	row rsa_pss_sign     $(call group,rsa_pss_sign)     "30 min"   "RSA-2048 PSS signing, SHA-256, salt given (C) against RSASSA-PSS-SIGN with MGF1 over cryptol-specs' SHA-256, given the draws"; \
-	row rsa_oaep         $(call group,rsa_oaep)         "10 min"   "RSA-2048 OAEP encryption, SHA-256, empty label, seed given, messages of 0, 32, 190 bytes (C) against RSAES-OAEP-ENCRYPT"; \
+	row rsa_sign         $(call group,rsa_sign)         "4 min"    "RSA-2048 PKCS #1 v1.5 signing over a SHA-256 digest (C) against RSASSA-PKCS1-V1_5-SIGN, given the draws"; \
+	row rsa_pss          $(call group,rsa_pss)          "15 min"   "RSA-2048 PSS verification, SHA-256, salt 32 (C) against RSASSA-PSS-VERIFY with MGF1 over cryptol-specs' SHA-256"; \
+	row rsa_pss_sign     $(call group,rsa_pss_sign)     "5 min"    "RSA-2048 PSS signing, SHA-256, salt given (C) against RSASSA-PSS-SIGN with MGF1 over cryptol-specs' SHA-256, given the draws"; \
+	row rsa_oaep         $(call group,rsa_oaep)         "2 min"    "RSA-2048 OAEP encryption, SHA-256, empty label, seed given, messages of 0, 32, 190 bytes (C) against RSAES-OAEP-ENCRYPT"; \
 	row mont_rsa4k       $(call group,mont_rsa4k)       "1 h 40 min" "Montgomery multiplication and squaring on 48 and 64 64-bit limbs (C) against a b / R mod m, given mulInt"
 
 status:
