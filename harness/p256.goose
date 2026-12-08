@@ -86,3 +86,21 @@ export "verif_mul2" fn mul2(k: const bignum::FCurve<u64[4]>&, tab: const bignum:
 export "verif_ecdh" fn ecdh(c: const bignum::Curve&, sk: const u8[:], peer: const u8[:], out: u8[:]) -> bool {
     return bignum::ecdh_shared_into(c, sk, peer, out);
 }
+
+// ECDSA (FIPS 186-5 §6.4) on a curve c with RFC 6979's deterministic
+// nonces: signing a digest h made by the hash hash_id into out (r || s),
+// and verifying an r || s signature on a digest with a public key.
+export "verif_ecdsa_sign" fn ecdsa_sign(c: const bignum::Curve&, sk: const u8[:], h: const u8[:], hash_id: i64, out: u8[:]) -> bool {
+    return bignum::ecdsa_sign_digest_into(c, sk, h, hash_id, out);
+}
+export "verif_ecdsa_verify" fn ecdsa_verify(c: const bignum::Curve&, pk: const u8[:], digest: const u8[:], sig: const u8[:]) -> bool {
+    return bignum::ecdsa_verify_digest(c, pk, digest, sig);
+}
+
+// The same on a message, hashed with the curve's hash (SHA-256 on P-256).
+export "verif_ecdsa_sign_msg" fn ecdsa_sign_msg(c: const bignum::Curve&, sk: const u8[:], msg: const u8[:], out: u8[:]) -> bool {
+    return bignum::ecdsa_sign_into(c, sk, msg, out);
+}
+export "verif_ecdsa_verify_msg" fn ecdsa_verify_msg(c: const bignum::Curve&, pk: const u8[:], msg: const u8[:], sig: const u8[:]) -> bool {
+    return bignum::ecdsa_verify(c, pk, msg, sig);
+}

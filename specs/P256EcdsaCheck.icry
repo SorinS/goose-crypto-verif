@@ -1,0 +1,5 @@
+:l P256EcdsaCheck.cry
+:set prover-stats=off
+:prove combOK
+:prove vectorsOK
+:prove signOK

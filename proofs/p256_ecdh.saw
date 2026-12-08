@@ -9,8 +9,8 @@
 // unchanged when it refuses). The functions it calls run in the proof,
 // but for the overrides: fmul and fadd (proved here over fx_mont, load64
 // and store64), ct_lt, ct_eq and ct_is_zero on eight limbs (proved here),
-// fx_mul_jac at u64[4] (ec_mul's copy, proved here as proofs/p256_mul.saw
-// proves the harness's), fx_pow at p - 2, limbs_from_be and
+// fx_mul_jac at u64[4] (the instance ec_mul calls, which is the
+// harness's that proofs/p256_mul.saw proves), fx_pow at p - 2, limbs_from_be and
 // be_from_limbs (proofs/p256_field.saw, through p256_mul.saw, included).
 // specs/P256Ecdh.cry states the primitive ecdhC is meant to be (SEC 1's
 // ECDH and SP 800-56A's ECC CDH with the key checks); proofs/
@@ -73,7 +73,7 @@ let ct1_spec f = do {
     llvm_return (llvm_term {{ f a }});
 };
 ctlt <- cstep "ct_lt" (llvm_verify m "bignum_ct_lt_g6" [barrier] true (ct2_spec "lt" {{ ltC }}) (w4_unint_bitwuzla []));
-cteq8 <- cstep "ct_eq" (llvm_verify m "bignum_ct_eq_g6" [iszero] true (ct2_spec "eq" {{ eqC }}) (w4_unint_bitwuzla []));
+cteq8 <- cstep "ct_eq" (llvm_verify m "bignum_ct_eq_g6_367" [iszero] true (ct2_spec "eq" {{ eqC }}) (w4_unint_bitwuzla []));
 ctzero8 <- cstep "ct_is_zero" (llvm_verify m "bignum_ct_is_zero_g6" [iszero] true (ct1_spec {{ isZeroC }}) (w4_unint_bitwuzla []));
 
 // fmul(c, a, b) and fadd(c, a, b) on P-256's curve: eight limbs and zeros.
@@ -87,11 +87,6 @@ let fop_spec f = do {
 };
 fmul <- cstep "fmul" (llvm_verify m "bignum_fmul_g6_83" [fxmont, ld85, st95] true (fop_spec {{ fmulC }}) (w4_unint_z3 ["p256Mul", "load64", "store64"]));
 fadd8 <- cstep "fadd" (llvm_verify m "bignum_fadd_g6_117" [barrier] true (fop_spec {{ faddC }}) (w4_unint_bitwuzla []));
-
-/* -- fx_mul_jac, ec_mul's copy ------------------------------------------------------ */
-
-booth433 <- cstep "ec_booth (ec_mul's)" (llvm_verify m "bignum_ec_booth_g6_433" [] true (booth_spec {{ boothL }} {{ 51 : [64] }}) (w4_unint_z3 []));
-muljac381 <- cstep "fx_mul_jac (ec_mul's)" (llvm_verify m "bignum_fx_mul_jac_g6_381" [tojac, jinf, jdbl, jadd, jcomp, booth433, cteq, mask, fselect, fsel, fxs, fromjac] true mul_jac_spec (w4_unint_z3 mul_unint));
 
 /* -- ecdh_shared_into --------------------------------------------------------------- */
 
@@ -111,6 +106,6 @@ let ecdh_spec = do {
     llvm_return (llvm_term {{ if (ecdhC sk peer out0).0 then 1 else 0 : [8] }});
 };
 let ecdh_unint = ["fmulC", "faddC", "mulJacL", "powWin", "p256Mul"];
-ecdh <- cstep "ecdh_shared_into" (llvm_verify m "bignum_ecdh_shared_into_g6" [fmul, fadd8, ctlt, cteq8, ctzero8, fbe, tbe, muljac381, fpow_inv, ld85, st95, barrier] true ecdh_spec (w4_unint_z3 ecdh_unint));
+ecdh <- cstep "ecdh_shared_into" (llvm_verify m "bignum_ecdh_shared_into_g6" [fmul, fadd8, ctlt, cteq8, ctzero8, fbe, tbe, muljac, fpow_inv, ld85, st95, barrier] true ecdh_spec (w4_unint_z3 ecdh_unint));
 
 print "Proved: on P-256's curve, ecdh_shared_into with a 32-byte key, a 65-byte peer key and a 32-byte out computes P256Ecdh.cry's ecdhC, over fmul, fadd, ct_lt, ct_eq, ct_is_zero, fx_mul_jac and fx_pow; given mulInt and ct_barrier_u32";

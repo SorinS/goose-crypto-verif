@@ -1,0 +1,113 @@
+// The width-5 NAF goose-crypto's ec_wnaf_vartime makes (bignum/ec.goose),
+// at the Cryptol level: P256Mul2.cry's wnafSt (the scan by its states,
+// which proofs/p256_mul2.saw proves the C computes) ends with digits 0 or
+// odd in [-15, 15], 0 from position 257 on, whose weighted sum is the
+// scalar (wnafSum), and the digits index fx_mul2_jac_vartime's odd
+// multiples in range (wnafRange).
+//
+// A position at a time: each step of the scan keeps sumInv (the carry 0
+// or 1, the digits 0 from the next position on, and the digits with the
+// carry making the scalar's bits below the next position), with the sums
+// kept opaque and two identities of their definition instantiated
+// (sumNext1, sumNext5: a digit more in the sum). The scalar is symbolic
+// and the position concrete in each step, so the solvers see small bit-
+// vector goals.
+
+enable_experimental;
+import "../specs/P256Limbs.cry";
+import "../specs/P256Point.cry";
+import "../specs/P256Mul.cry";
+import "../specs/P256Mul2.cry";
+
+let step name tac goal = do { print (str_concat "-- " name); time (prove_print tac goal); };
+
+// wnafSt at j + 1 is the step from wnafSt at j (past 257 the same state):
+// a rewrite rule for each j, the index a literal as the goals have it.
+let wnaf_rule j = do {
+    let j1 = eval_int {{ `j + 1 : [64] }};
+    prove_print (do { unfolding ["wnafSt", "wnafSts"]; w4_unint_z3 ["wnafStep"]; })
+        (rewrite (cryptol_ss ()) {{ \s -> wnafSt s (`j1 : [64]) == (if (`j : [64]) <= 256 then wnafStep s (wnafSt s `j) `j else wnafSt s `j) }});
+};
+print "-- the scan's states, a step at a time";
+wnaf_rules <- for (eval_list {{ [0 .. 260] : [261][16] }}) (\j -> wnaf_rule (eval_int j));
+
+/* -- the digits ---------------------------------------------------------------------- */
+
+digits_0 <- step "the digits: the start" (do { unfolding ["digitsInv", "wnafSt", "wnafSts", "digitOK"]; w4_unint_z3 ["wnafStep"]; })
+    (rewrite (cryptol_ss ()) {{ \s -> digitsInv (wnafSt s 0) }});
+// Each step as an implication, both states' indices normalized alike
+// (Cryptol's literals and the rules' differ in form, which the solvers'
+// opaque wnafSt does not see through), then chained.
+let digits_step j prev = do {
+    let j1 = eval_int {{ `j + 1 : [64] }};
+    impl <- step (str_concat "the digits: position " (show j)) (do {
+            simplify (addsimps [nth wnaf_rules j] empty_ss);
+            unfolding ["digitsInv", "wnafStep", "digitOK"];
+            w4_unint_bitwuzla ["wnafSt"];
+        }) (rewrite (cryptol_ss ()) {{ \s -> digitsInv (wnafSt s `j) ==> digitsInv (wnafSt s `j1) }});
+    prove_print (do { s <- goal_intro "s"; goal_insert_and_specialize prev [s]; goal_insert_and_specialize impl [s]; w4_unint_z3 ["wnafSt", "digitsInv"]; })
+        (rewrite (cryptol_ss ()) {{ \s -> digitsInv (wnafSt s `j1) }});
+};
+rec digits_chain js prev = if null js then return prev else do {
+    th <- digits_step (eval_int (head js)) prev;
+    digits_chain (tail js) th;
+};
+digits_257 <- digits_chain (eval_list {{ [0 .. 256] : [257][16] }}) digits_0;
+wnaf_range <- step "the digits index the odd multiples in range" (do {
+        s <- goal_intro "s";
+        goal_insert_and_specialize digits_257 [s];
+        unfolding ["nafRange", "digitsInv", "digitOK"];
+        w4_unint_bitwuzla ["wnafSt"];
+    }) (rewrite (cryptol_ss ()) {{ \s -> nafRange (wnafSt s 257).2 }});
+
+/* -- the value ----------------------------------------------------------------------- */
+
+let sum_next1 j = step (str_concat "a digit more in the sum, position " (show j)) (do { unfolding ["sumNext1", "sumBelow"]; w4_unint_z3 []; })
+    {{ \naf -> sumNext1 naf `j }};
+let sum_next5 j = step (str_concat "a digit written and four more in the sum, position " (show j)) (do { unfolding ["sumNext5", "sumBelow"]; w4_unint_z3 []; })
+    {{ \naf d -> sumNext5 naf `j d }};
+
+sum_0 <- step "the value: the start" (do { unfolding ["sumAt", "sumInv", "wnafSt", "wnafSts", "sumBelow", "lowBits"]; w4_unint_z3 ["wnafStep"]; })
+    (rewrite (cryptol_ss ()) {{ \s -> sumAt s 0 }});
+// As the digits: each step an implication (the sums' identities at the
+// state its premises), the terms normalized alike, then chained.
+let norm t = rewrite (cryptol_ss ()) t;
+let sum_step j prev = do {
+    let j1 = eval_int {{ `j + 1 : [64] }};
+    n1 <- sum_next1 j;
+    n5 <- sum_next5 j;
+    impl <- step (str_concat "the value: position " (show j)) (do {
+            unfolding ["sumAt"];
+            beta_reduce_goal;
+            simplify (addsimps [nth wnaf_rules j] empty_ss);
+            unfolding ["sumInv", "wnafStep", "lowBits", "wnafDigit", "sumNext1", "sumNext5"];
+            w4_unint_bitwuzla ["wnafSt", "sumBelow"];
+        }) (norm {{ \s -> sumNext1 (wnafSt s `j).2 `j ==> sumNext5 (wnafSt s `j).2 `j (wnafDigit s `j (wnafSt s `j).1) ==> sumAt s `j ==> sumAt s `j1 }});
+    prove_print (do {
+            s <- goal_intro "s";
+            goal_insert_and_specialize prev [s];
+            goal_insert_and_specialize impl [s];
+            goal_insert_and_specialize n1 [norm {{ (wnafSt s `j).2 }}];
+            goal_insert_and_specialize n5 [norm {{ (wnafSt s `j).2 }}, norm {{ wnafDigit s `j (wnafSt s `j).1 }}];
+            w4_unint_z3 ["sumNext1", "sumNext5", "sumAt", "wnafSt", "wnafDigit"];
+        }) (norm {{ \s -> sumAt s `j1 }});
+};
+rec sum_chain js prev = if null js then return prev else do {
+    th <- sum_step (eval_int (head js)) prev;
+    sum_chain (tail js) th;
+};
+sum_257 <- sum_chain (eval_list {{ [0 .. 256] : [257][16] }}) sum_0;
+
+sum_tos <- for (eval_list {{ [257 .. 261] : [5][16] }}) (\k ->
+    step (str_concat "the sum to 261 when the digits from there are 0: " (show (eval_int k))) (do { unfolding ["sumTo", "sumBelow"]; w4_unint_bitwuzla []; })
+        {{ \naf -> sumTo naf (zext k) }});
+wnaf_sum <- step "the scan's digits sum to the scalar" (do {
+        s <- goal_intro "s";
+        goal_insert_and_specialize sum_257 [s];
+        goal_insert_and_specialize digits_257 [s];
+        for sum_tos (\t -> goal_insert_and_specialize t [rewrite (cryptol_ss ()) {{ (wnafSt s 257).2 }}]);
+        unfolding ["wnafOK", "sumAt", "sumInv", "digitsInv", "sumTo", "lowBits"];
+        w4_unint_bitwuzla ["wnafSt", "sumBelow", "digitOK"];
+    }) (rewrite (cryptol_ss ()) {{ \s -> wnafOK s (wnafSt s 257).2 }});
+
+print "Proved: wnafL (ec_wnaf_vartime's scan, P256Mul2.cry's wnafSt) makes digits 0 or odd in [-15, 15], 0 from position 257 on, whose weighted sum is the scalar; no admits";

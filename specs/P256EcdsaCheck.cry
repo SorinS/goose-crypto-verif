@@ -1,0 +1,104 @@
+/*
+ * Checks by evaluation (cryptol -b P256EcdsaCheck.icry, from specs/ with
+ * CRYPTOLPATH=.:cryptol-specs), not proofs:
+ *
+ *   - the comb's fifteen points in the curve structure (as the source
+ *     writes them out) are the sums of G, 2^64 G, 2^128 G and 2^192 G by
+ *     the bits of 1 .. 15 (P256Ec.cry's law);
+ *   - verifyC (the C's computation, P256Ecdsa.cry) and verifySpec (FIPS
+ *     186-5 §6.4.2) agree on RFC 6979 A.2.5's P-256 / SHA-256 signatures
+ *     and on signatures to refuse, and with cryptol-specs' ECDSA (its
+ *     verify on the message; ours on the message's SHA-256 digest);
+ *   - signSpec (FIPS 186-5 §6.4.1 with RFC 6979's k, P256EcdsaSign.cry)
+ *     makes RFC 6979 A.2.5's P-256 / SHA-256 signatures, with its k, and
+ *     they verify.
+ */
+module P256EcdsaCheck where
+
+import P256Ecdsa
+import P256EcdsaSign (signSpec, nonceFrom)
+import P256Ecdh (decodePoint, os2i)
+import P256Ec
+import Primitive::Asymmetric::Signature::ECDSA::Instantiations::ECDSA_P256_SHA256 as CS
+
+/* -- the comb's points ------------------------------------------------------------------ */
+
+combVal : [4] -> Integer
+combVal t = sum [ if t @ (3 - b) then 2 ^^ (64 * toInteger b) else 0 | b <- [0 .. 3 : [2]] ]
+
+combOK : Bit
+combOK = and [ mulA (combVal t) gA == (False, fromInteger (toInteger x), fromInteger (toInteger y))
+             | t <- [1 .. 15 : [4]] | x <- combX | y <- combY ]
+
+/* -- RFC 6979 A.2.5: P-256, SHA-256 ----------------------------------------------------- */
+
+d : Integer
+d = toInteger 0xC9AFA9D845BA75166B5C215767B1D6934E50C3DB36E89B127B8A622B120F6721
+
+pk : [65][8]
+pk = split (0x04 # 0x60FED4BA255A9D31C961EB74C6356D68C049B8923B61FA6CE669622E60F29FB6
+                 # 0x7903FE1008B8BC99A41AE9E95628BC64F2F1B20C2D7E9F5177A3C294D4462299)
+
+// "sample" and "test", their SHA-256 digests and RFC 6979's signatures.
+msgSample : [6][8]
+msgSample = "sample"
+
+dgSample : [32][8]
+dgSample = split 0xaf2bdbe1aa9b6ec1e2ade1d694f41fc71a831d0268e9891562113d8a62add1bf
+
+sigSample : [64][8]
+sigSample = split (0xEFD48B2AACB6A8FD1140DD9CD45E81D69D2C877B56AAF991C34D0EA84EAF3716
+                 # 0xF7CB1C942D657C41D436C7A1B6E29F65F3E900DBB9AFF4064DC4AB2F843ACDA8)
+
+msgTest : [4][8]
+msgTest = "test"
+
+dgTest : [32][8]
+dgTest = split 0x9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08
+
+sigTest : [64][8]
+sigTest = split (0xF1ABB023518351CD71D881567B1EA663ED3EFCF6C5132B354F28D3B0B7D38367
+               # 0x019F4113742A2B14BD25926B49C649155F267E60D3814B4C0CC84250E46F0083)
+
+// The same verdict from the C's form and the standard's.
+agree : [65][8] -> [32][8] -> [64][8] -> Bit
+agree k h s = verifyC k h s == verifySpec k h s
+
+// cryptol-specs' verify on the message, the public key d G.
+csVerify : {m} (fin m, width (8 * m) < 64) => [m][8] -> [64][8] -> Bit
+csVerify msg s = CS::verify (join msg) (fromInteger (os2i (take`{32} s)), fromInteger (os2i (drop`{32} s))) (CS::publicKey (fromInteger d))
+
+flipLast : [64][8] -> [64][8]
+flipLast s = take`{63} s # [last s ^ 1]
+
+zeroR : [64][8] -> [64][8]
+zeroR s = zero # drop`{32} s
+
+bigS : [64][8] -> [64][8]
+bigS s = take`{32} s # split (`N : [256])
+
+// The accepted signatures, the refusals (a changed s, r = 0, s = n, the
+// other message's digest, a key not on the curve, a compressed key).
+vectorsOK : Bit
+vectorsOK = verifyC pk dgSample sigSample /\ verifyC pk dgTest sigTest
+    /\ csVerify msgSample sigSample /\ csVerify msgTest sigTest
+    /\ ~ verifyC pk dgSample (flipLast sigSample) /\ ~ csVerify msgSample (flipLast sigSample)
+    /\ ~ verifyC pk dgSample (zeroR sigSample) /\ ~ verifyC pk dgSample (bigS sigSample)
+    /\ ~ verifyC pk dgTest sigSample /\ ~ csVerify msgTest sigSample
+    /\ ~ verifyC (take`{64} pk # [last pk ^ 1]) dgSample sigSample
+    /\ ~ verifyC ([3] # drop`{1} pk) dgSample sigSample
+    /\ agree pk dgSample sigSample /\ agree pk dgTest sigTest /\ agree pk dgSample (flipLast sigSample)
+    /\ agree pk dgSample (zeroR sigSample) /\ agree pk dgSample (bigS sigSample) /\ agree pk dgTest sigSample
+
+/* -- signing: RFC 6979 A.2.5 ------------------------------------------------------------- */
+
+kSample : Integer
+kSample = toInteger 0xA6E3C57DD01ABE90086538398355DD4C3B17AA873382B0F24D6129493D8AAD60
+
+kTest : Integer
+kTest = toInteger 0xD16B6AE827F17175E040871A1C7EC3500192C4C92677336EC2537ACAEE0008E0
+
+signOK : Bit
+signOK = nonceFrom d dgSample 0 == kSample /\ signSpec d dgSample == sigSample
+    /\ nonceFrom d dgTest 0 == kTest /\ signSpec d dgTest == sigTest
+    /\ verifySpec pk dgSample (signSpec d dgSample) /\ verifySpec pk dgTest (signSpec d dgTest)

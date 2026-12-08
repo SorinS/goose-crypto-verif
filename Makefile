@@ -3,7 +3,7 @@
 #   make                  this list of targets
 #   make list             the proofs: what each proves, how long it takes, whether it holds
 #   make quick            the quick proofs (about 1 h)
-#   make all              every proof (about 30 h; mont_exp_rsa_c alone is 9 h 30 min, Ed25519 signing 6 h in four parts, ML-KEM's K-PKE 3 h 30 min)
+#   make all              every proof (about 36 h; mont_exp_rsa_c alone is 9 h 30 min, Ed25519 signing 6 h in four parts, P-256's double multiplication 6 h, ML-KEM's K-PKE 3 h 30 min)
 #   make poly1305_fips    one proof, by its name in proofs/ (make list names them)
 #   make status           which proofs hold, failed or were not run
 #   make bitcode          the bitcode, from harness/ (built as needed by the proofs)
@@ -25,8 +25,8 @@ export PATH := $(abspath $(SAW_HOME))/bin:$(PATH)
 endif
 SAW ?= saw
 
-QUICK := chacha20 sha256 sha256_hash sha256_hash_fips sha512 sha512_hash sha512_hash_fips sha1 sha1_hash sha1_hash_fips poly1305_fips keccak mlkem mlkem_cbd mlkem_rej x25519_field p256_field p256_point p256_pow p256_scalar p256_mul x25519_inv ed25519_point p256_prime p256_ecdh_fips mont mont_exp_pub mont_modexp mul_int ed25519_codec ed25519_codec_rfc ed25519_scalar
-SLOW := sha512_hash_lengths chacha20_aead sha3 mlkem_hash mlkem_ntt mlkem_basemul mlkem_kpke mlkem_kpke_fips mlkem_kem mlkem_kem_fips x25519 ed25519_mul ed25519_group p256_smul p256_ecdh mont_rsa mont_exp mont_exp_rsa mont_exp_rsa_c mont_r2 rsa_public ffdh mont32 rsa_crt rsa_pkcs1 mont_rsa4k ed25519_sign_rfc ed25519_sign_rfc2 ed25519_sign_rfc3 ed25519_sign_rfc4 ed25519_sign ed25519_verify
+QUICK := chacha20 sha256 sha256_hash sha256_hash_fips sha512 sha512_hash sha512_hash_fips sha1 sha1_hash sha1_hash_fips poly1305_fips keccak mlkem mlkem_cbd mlkem_rej x25519_field p256_field p256_point p256_pow p256_scalar p256_mul x25519_inv ed25519_point p256_prime p256_ecdh_fips mont mont_exp_pub mont_modexp mul_int ed25519_codec ed25519_codec_rfc ed25519_scalar p256_ninv p256_curve
+SLOW := sha512_hash_lengths chacha20_aead sha3 mlkem_hash mlkem_ntt mlkem_basemul mlkem_kpke mlkem_kpke_fips mlkem_kem mlkem_kem_fips x25519 ed25519_mul ed25519_group p256_smul p256_ecdh mont_rsa mont_exp mont_exp_rsa mont_exp_rsa_c mont_r2 rsa_public ffdh mont32 rsa_crt rsa_pkcs1 mont_rsa4k ed25519_sign_rfc ed25519_sign_rfc2 ed25519_sign_rfc3 ed25519_sign_rfc4 ed25519_sign ed25519_verify p256_wnaf p256_mul2 p256_ecdsa p256_wnaf_value p256_ecdsa_fips
 PROOFS := $(QUICK) $(SLOW)
 
 # The harnesses whose proofs need every function kept a function: built at
@@ -63,7 +63,8 @@ build/proofs/%.ok:
 
 bitcode: $(patsubst harness/%.goose,build/%.bc,$(wildcard harness/*.goose))
 
-build/%.bc: harness/%.goose scripts/bitcode.sh
+.SECONDEXPANSION:
+build/%.bc: harness/%.goose scripts/bitcode.sh $$(wildcard harness/$$*.cuts) $$(if $$(wildcard harness/$$*.cuts),scripts/cutpoint.py)
 	GOOSE_FLAGS="--no-inline-fns$(if $(filter $*,$(O0_HARNESSES)), -O0)" scripts/bitcode.sh $*
 
 build/deps.mk: scripts/deps.sh $(wildcard proofs/*.saw specs/*.cry)
@@ -88,8 +89,8 @@ list:
 	row chacha20_aead    $(call group,chacha20_aead)    "29 min"   "ChaCha20 encryption, Poly1305, ChaCha20-Poly1305 (C) against their Cryptol forms"; \
 	row poly1305_fips    $(call group,poly1305_fips)    "1 min"    "Poly1305 and ChaCha20-Poly1305 encryption (Cryptol) against RFC 8439"; \
 	row sha256           $(call group,sha256)           "7 s"      "SHA-256's compression (C) against FIPS 180-4"; \
-	row sha256_hash      $(call group,sha256_hash)      "20 s"     "SHA-256 and HMAC-SHA-256 whole (C) against their Cryptol forms"; \
-	row sha256_hash_fips $(call group,sha256_hash_fips) "35 s"     "SHA-256 and HMAC-SHA-256 (Cryptol) against cryptol-specs"; \
+	row sha256_hash      $(call group,sha256_hash)      "35 s"     "SHA-256 and HMAC-SHA-256 whole (C) against their Cryptol forms"; \
+	row sha256_hash_fips $(call group,sha256_hash_fips) "2 min"    "SHA-256 and HMAC-SHA-256 (Cryptol) against cryptol-specs"; \
 	row sha512           $(call group,sha512)           "30 s"     "SHA-512's compression (C) against FIPS 180-4 (SHA-384 and SHA-512/t's too)"; \
 	row sha512_hash      $(call group,sha512_hash)      "2 min"    "SHA-512, -384, -512/224, -512/256, HMAC-SHA-512/384 whole (C) against their Cryptol forms"; \
 	row sha512_hash_fips $(call group,sha512_hash_fips) "4 min"    "SHA-512, -384, -512/224, -512/256, HMAC-SHA-512/384 (Cryptol) against cryptol-specs"; \
@@ -147,7 +148,14 @@ list:
 	row rsa_crt          $(call group,rsa_crt)          "1 h"      "RSA-2048's private operation through the CRT (C) against c^d mod n, given fermatPow, crtUnique, powDiv"; \
 	row rsa_pkcs1        $(call group,rsa_pkcs1)        "10 min"   "RSA-2048 PKCS #1 v1.5 verification over a SHA-256 digest (C) against RFC 8017's RSASSA-PKCS1-V1_5-VERIFY"; \
 	row mul_int          $(call group,mul_int)          "1 s"      "mulInt, the integer value of a 64 x 64 product (the proofs that admit it can cite this)"; \
-	row mont_rsa4k       $(call group,mont_rsa4k)       "1 h 40 min" "Montgomery multiplication and squaring on 48 and 64 64-bit limbs (C) against a b / R mod m, given mulInt"
+	row mont_rsa4k       $(call group,mont_rsa4k)       "1 h 40 min" "Montgomery multiplication and squaring on 48 and 64 64-bit limbs (C) against a b / R mod m, given mulInt"; \
+	row p256_curve       $(call group,p256_curve)       "35 s"     "P-256's ec_build_p256 (C) makes the curve structure the ECDH and ECDSA proofs take, given ct_barrier_u32"; \
+	row p256_ninv        $(call group,p256_ninv)        "2 min"    "P-256's arithmetic mod n for ECDSA (Cryptol): fx_pow at n - 2 is x^(n - 2) mod n, nmul a b mod n"; \
+	row p256_wnaf        $(call group,p256_wnaf)        "1 h"         "P-256's width-5 NAF (Cryptol): digits 0 or odd in [-15, 15], summing to the scalar"; \
+	row p256_mul2        $(call group,p256_mul2)        "4 h"         "P-256's ec_wnaf_vartime and fx_mul2_jac_vartime (C), a loop pass at a time, against their Cryptol forms"; \
+	row p256_ecdsa       $(call group,p256_ecdsa)       "9 min"    "P-256's ecdsa_verify_digest (C) against its Cryptol form, given mulInt and ct_barrier_u32"; \
+	row p256_wnaf_value  $(call group,p256_wnaf_value)  "35 min"     "P-256's width-5 NAF (Cryptol): the digits weighted are the scalar, in Integer"; \
+	row p256_ecdsa_fips  $(call group,p256_ecdsa_fips)  "13 min"      "P-256 ECDSA verification (Cryptol) against FIPS 186-5, given multiples, orderN and cyclic (the group cyclic of order n)"
 
 status:
 	@for p in $(PROOFS); do \

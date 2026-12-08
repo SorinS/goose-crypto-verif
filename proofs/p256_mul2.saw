@@ -1,0 +1,295 @@
+// P-256's variable-time double multiplication u1 G + u2 q (goose-crypto's
+// bignum/ec.goose, fx_mul2_jac_vartime at u64[4], ECDSA verification's),
+// with the width-5 NAF of u2 it runs on (ec_wnaf_vartime): the C against
+// specs/P256Mul2.cry, its two loops a pass at a time.
+//
+// Both loops branch on data at every pass (the accumulator, the comb's
+// column, the NAF's digit; the scalar's bits), which made the loops
+// whole too much for SAW: ec_wnaf_vartime did not finish in 15 min,
+// fx_mul2_jac_vartime's loop did not finish simulating in 50 min. Here
+// each loop is cut at its head (a SAW cutpoint, put there in the IR by
+// scripts/cutpoint.py from harness/p256.cuts: the rest of the function
+// from the head becomes a function of its own, the loop a recursion
+// through it), and the cut is proved once for each value of the loop's
+// counter, from the last down, each proof using the ones for the counter's
+// next values as overrides. Each is one pass of the loop on any state
+// that satisfies the pass's invariant; together they cover every run.
+// No assumption is involved: the cuts are proved, not assumed, and the
+// counters are concrete in each, so no proof is by induction over an
+// unbounded loop.
+//
+//   - ec_wnaf_vartime(naf, s, 256), at each position i = 0 .. 261 of its
+//     scan: from wnafL's state there (P256Mul2.cry's wnafSt: the scan by
+//     its states) the C ends with wnafL's digits. From i = 0 with a zero
+//     array: the whole function. The digits are in range for the
+//     double multiplication's indices (wnafRange, proved here at the
+//     Cryptol level a position at a time; their value: p256_wnaf.saw).
+//   - fx_mul2_jac_vartime's loop, at each count k = 0 .. 257 of passes
+//     done: from an accumulator equal to mul2AccsG's entry k (P256Mul.cry's
+//     mul2Step over the odd multiples and the NAF digits the C holds) to
+//     mul2P's result. From k = 0: the whole function, over fx_to_jac,
+//     fx_jdbl, fx_jadd_vartime (the odd multiples q, 3q, .., 15q),
+//     ec_wnaf_vartime and fx_jinf.
+//
+// The pass from k to k + 1 is matched by a rewrite: entry k + 1 of the
+// accumulators is mul2Step of entry k (mul2RecP2, proved over the list
+// with mul2Step opaque), instantiated at each k; the scan's step by
+// rules for each position. The rules and the goals have their literal
+// indices normalized alike (cryptol_ss): the solvers take two opaque
+// applications of a function returning a tuple as equal only when their
+// terms are, so 0 written as Cryptol's literal and as bvNat differ.
+//
+// ASSUMED, as in p256_point.saw: ct_barrier_u32 returns its input (under
+// the point formulas' selections).
+//
+// Build: GOOSE_FLAGS="--no-inline-fns -O0" scripts/bitcode.sh p256 (with
+// harness/p256.cuts)
+
+include "p256_mul.saw";
+import "../specs/P256Mul2.cry";
+
+let scratch t = do { p <- llvm_alloc_aligned 1 t; return p; };
+let ptr_t = llvm_pointer i8;
+let sl32_t = llvm_alias "struct.sl_u32";
+let sl8_t = llvm_alias "struct.sl_i8";
+
+/* -- ec_bit ------------------------------------------------------------------------- */
+
+// ec_bit(s, i) on eight limbs, i below 256.
+let ec_bit_spec = do {
+    (s, sp) <- u32s_in "s";
+    i <- llvm_fresh_var "i" i64;
+    llvm_precond {{ i < 256 }};
+    llvm_execute_func [sp, llvm_term {{ 8 : [64] }}, llvm_term i];
+    llvm_return (llvm_term {{ ecBit s i }});
+};
+ecbit <- cstep "ec_bit" (llvm_verify m "bignum_ec_bit_g6_280" [] true ec_bit_spec (w4_unint_z3 []));
+
+/* -- ec_wnaf_vartime, a position at a time -------------------------------------------- */
+
+// The cut at the scan's head at position i: its arguments are the
+// function's allocas (build/p256.cut-wnaf.txt), the scan's state among
+// them (the digits, the carry, i); the others are scratch the pass
+// writes before it reads (those clang aligns to 8 allocated so). The
+// state is wnafL's at i (wnafAt: P256Mul2.cry's wnafSt, the scan by its
+// states); from there the C ends with wnafL's digits.
+let scratch8 t = llvm_alloc t;
+let wnaf_cut_spec i = do {
+    s6 <- scratch8 ptr_t; s7 <- scratch8 i64; s8 <- scratch8 ptr_t; s9 <- scratch8 i64;
+    bitsp <- llvm_alloc_aligned 1 i64;                              // %10 bits
+    llvm_points_to bitsp (llvm_term {{ 256 : [64] }});
+    naf <- llvm_fresh_var "naf" (llvm_array 577 i8);
+    nafp <- llvm_alloc_aligned 1 (llvm_array 577 i8);
+    llvm_points_to nafp (llvm_term naf);
+    nafs <- llvm_alloc_aligned 1 sl8_t;                             // %11 naf_g
+    llvm_points_to nafs (llvm_packed_struct_value [nafp, llvm_term {{ 577 : [64] }}]);
+    (s, sp) <- u32s_in "s";
+    ss <- llvm_alloc_aligned 1 sl32_t;                              // %12 s_g
+    llvm_points_to ss (llvm_packed_struct_value [sp, llvm_term {{ 8 : [64] }}]);
+    s13 <- scratch ptr_t;
+    widthp <- llvm_alloc_aligned 1 i64;                             // %14 width
+    llvm_points_to widthp (llvm_term {{ 256 : [64] }});
+    c <- llvm_fresh_var "carry" i32;                                // %15 carry
+    cp <- llvm_alloc_aligned 1 i32;
+    llvm_points_to cp (llvm_term c);
+    ip <- llvm_alloc_aligned 1 i64;                                 // %16 i
+    llvm_points_to ip (llvm_term {{ `i : [64] }});
+    rest <- for [i32, i32, i32, i64, i32, i32, i64, i64] scratch;    // %17 .. %24
+    s25 <- scratch8 i64; s26 <- scratch i64; s27 <- scratch8 ptr_t; s28 <- scratch8 ptr_t;
+    llvm_precond {{ wnafAt s `i c naf }};
+    llvm_execute_func (concat [s6, s7, s8, s9, bitsp, nafs, ss, s13, widthp, cp, ip] (concat rest [s25, s26, s27, s28]));
+    llvm_points_to nafp (llvm_term {{ (wnafSt s 257).2 }});
+};
+let wnaf_cut = "__cutpoint__wnaf#bignum_ec_wnaf_vartime_g6_320";
+
+// wnafSt at j + 1 is the step from wnafSt at j (past 257, the same
+// state): a rewrite rule for each j, the index a literal as the goals
+// have it.
+let wnaf_rule j = do {
+    let j1 = eval_int {{ `j + 1 : [64] }};
+    prove_print (do { unfolding ["wnafSt", "wnafSts"]; w4_unint_z3 ["wnafStep"]; })
+        (rewrite (cryptol_ss ()) {{ \s -> wnafSt s (`j1 : [64]) == (if (`j : [64]) <= 256 then wnafStep s (wnafSt s `j) `j else wnafSt s `j) }});
+};
+wnaf_rules <- for (eval_list {{ [0 .. 260] : [261][16] }}) (\j -> wnaf_rule (eval_int j));
+
+// Position i's pass goes on to i + 1 or i + 5; its goals take wnafSt
+// there back to i by the rules for i .. i + 4. Past 256 the scan ends:
+// the rules take wnafSt at i back to 257.
+let wnaf_tac rules = do {
+    unfolding ["wnafAt"];
+    beta_reduce_goal;
+    simplify (cryptol_ss ());
+    simplify (addsimps rules empty_ss);
+    unfolding ["wnafStep"];
+    w4_unint_z3 ["wnafSt"];
+};
+let rules_from a b = for (eval_list {{ [a .. b] : [b - a + 1][16] }}) (\j -> return (nth wnaf_rules (eval_int j)));
+rec wnaf_chain is done = if null is then return done else do {
+    let i = eval_int (head is);
+    let inner = eval_bool {{ (`i : [64]) <= 256 }};
+    rules <- if inner then rules_from i (eval_int {{ `i + 4 : [64] }}) else (if eval_bool {{ (`i : [64]) == 257 }} then return [] else rules_from 257 (eval_int {{ `i - 1 : [64] }}));
+    let ovs = concat [ecbit] (if inner then [nth done 0, nth done 4] else []);
+    th <- cstep (str_concat "ec_wnaf_vartime, position " (show i)) (llvm_verify m wnaf_cut ovs true (wnaf_cut_spec i) (wnaf_tac rules));
+    wnaf_chain (tail is) (concat [th] done);
+};
+wnaf_cuts <- wnaf_chain (eval_list {{ reverse [0 .. 261] : [262][16] }}) [];
+
+// The whole function: naf of 577 entries (any contents), s of eight
+// limbs, bits = 256; the scan from position 0, carry 0, the array zeroed:
+// wnafL's digits (wnafSt at 0 is (0, 0, zero)).
+let wnaf_spec = do {
+    naf <- llvm_fresh_var "naf" (llvm_array 577 i8);
+    nafp <- llvm_alloc_aligned 1 (llvm_array 577 i8);
+    llvm_points_to nafp (llvm_term naf);
+    (s, sp) <- u32s_in "s";
+    llvm_execute_func [nafp, llvm_term {{ 577 : [64] }}, sp, llvm_term {{ 8 : [64] }}, llvm_term {{ 256 : [64] }}];
+    llvm_points_to nafp (llvm_term {{ (wnafSt s 257).2 }});
+};
+wnaf <- cstep "ec_wnaf_vartime" (llvm_verify m "bignum_ec_wnaf_vartime_g6_320" [ecbit, head wnaf_cuts] true wnaf_spec
+    (do { unfolding ["wnafAt", "wnafSt", "wnafSts"]; w4_unint_z3 ["wnafStep"]; }));
+
+// The digits are in range, a position at a time at the Cryptol level:
+// each step keeps the carry 0 or 1 and writes a digit word - 32 carry',
+// word odd and at most 31 (the bit at i differs from the carry).
+digits_0 <- step "the digits: the start" (do { unfolding ["digitsInv", "wnafSt", "wnafSts", "digitOK"]; w4_unint_z3 ["wnafStep"]; })
+    (rewrite (cryptol_ss ()) {{ \s -> digitsInv (wnafSt s 0) }});
+// Each step as an implication, both states' indices normalized alike
+// (Cryptol's literals and the rules' differ in form, which the solvers'
+// opaque wnafSt does not see through), then chained.
+let digits_step j prev = do {
+    let j1 = eval_int {{ `j + 1 : [64] }};
+    impl <- step (str_concat "the digits: position " (show j)) (do {
+            simplify (addsimps [nth wnaf_rules j] empty_ss);
+            unfolding ["digitsInv", "wnafStep", "digitOK"];
+            w4_unint_bitwuzla ["wnafSt"];
+        }) (rewrite (cryptol_ss ()) {{ \s -> digitsInv (wnafSt s `j) ==> digitsInv (wnafSt s `j1) }});
+    prove_print (do { s <- goal_intro "s"; goal_insert_and_specialize prev [s]; goal_insert_and_specialize impl [s]; w4_unint_z3 ["wnafSt", "digitsInv"]; })
+        (rewrite (cryptol_ss ()) {{ \s -> digitsInv (wnafSt s `j1) }});
+};
+rec digits_chain js prev = if null js then return prev else do {
+    th <- digits_step (eval_int (head js)) prev;
+    digits_chain (tail js) th;
+};
+digits_257 <- digits_chain (eval_list {{ [0 .. 256] : [257][16] }}) digits_0;
+wnaf_range <- step "the scan's digits index the odd multiples in range" (do {
+        s <- goal_intro "s";
+        goal_insert_and_specialize digits_257 [s];
+        unfolding ["nafRange", "digitsInv", "digitOK"];
+        w4_unint_bitwuzla ["wnafSt"];
+    }) (rewrite (cryptol_ss ()) {{ \s -> nafRange (wnafSt s 257).2 }});
+wnaf_range_rw <- prove_print (do { s <- goal_intro "s"; goal_insert_and_specialize wnaf_range [s]; w4_unint_z3 ["nafRange", "wnafSt"]; })
+    (rewrite (cryptol_ss ()) {{ \s -> nafRange (wnafSt s 257).2 == True }});
+
+/* -- fx_mul2_jac_vartime's loop, a pass at a time ----------------------------------- */
+
+// The cut at the loop's head after k passes: the result (sret), then the
+// function's allocas (build/p256.cut-mul2.txt). At the head the C's i
+// is p = 257 - k (the position last done) and t21 is k.
+let mul2_cut_spec k = do {
+    out <- llvm_alloc_aligned 1 fpoint_t;                           // %0, the result
+    kp <- llvm_alloc_aligned 1 ptr_t;                               // %9 k_g
+    (kk, one) <- k_curve bits_256;
+    llvm_points_to kp kk;
+    tabpp <- llvm_alloc_aligned 1 ptr_t;                            // %10 tab_g
+    tabw <- llvm_fresh_var "tab" (llvm_array 192 i64);
+    tabp <- llvm_alloc_readonly_aligned 1 (llvm_array 192 i64);
+    llvm_points_to tabp (llvm_term tabw);
+    llvm_points_to tabpp tabp;
+    s11 <- scratch ptr_t; s12 <- scratch i64; s13 <- scratch ptr_t; s14 <- scratch ptr_t; s15 <- scratch i64;
+    u1s <- llvm_alloc_aligned 1 sl32_t;                             // %16 u1_g
+    (u1, u1p) <- u32s_in "u1";
+    llvm_points_to u1s (llvm_packed_struct_value [u1p, llvm_term {{ 8 : [64] }}]);
+    s17 <- scratch sl32_t; s18 <- scratch fpoint_t; s19 <- scratch fpoint_t;
+    s20 <- scratch (llvm_alias "struct.a8_bignum_FPoint_g6_a4_u64"); s21 <- scratch fpoint_t;
+    oddw <- llvm_fresh_var "odd" (llvm_array 96 i64);              // %22 odd_g
+    oddp <- llvm_alloc_readonly_aligned 1 (llvm_array 96 i64);
+    llvm_points_to oddp (llvm_term oddw);
+    s23 <- scratch fpoint_t; s24 <- scratch fpoint_t; s25 <- scratch i64; s26 <- scratch i64; s27 <- scratch i64; s28 <- scratch i64;
+    s29 <- scratch fpoint_t; s30 <- scratch (llvm_alias "struct.a577_i8");
+    naf <- llvm_fresh_var "naf" (llvm_array 577 i8);               // %31 naf_g
+    nafp <- llvm_alloc_readonly_aligned 1 (llvm_array 577 i8);
+    llvm_points_to nafp (llvm_term naf);
+    llvm_precond {{ nafRange naf }};
+    s32 <- scratch sl8_t; s33 <- scratch i64;
+    dp <- llvm_alloc_aligned 1 i64;                                 // %34 d_g
+    llvm_points_to dp (llvm_term {{ 64 : [64] }});
+    ax <- llvm_fresh_var "acc.x" (llvm_array 4 i64);                // %35 acc_g
+    ay <- llvm_fresh_var "acc.y" (llvm_array 4 i64);
+    az <- llvm_fresh_var "acc.z" (llvm_array 4 i64);
+    accp <- llvm_alloc_aligned 1 fpoint_t;
+    llvm_points_to accp (llvm_struct_value [arr_val ax, arr_val ay, arr_val az]);
+    s36 <- scratch fpoint_t;
+    let p = {{ 257 - (`k : [64]) }};
+    pp <- llvm_alloc_aligned 1 i64;                                 // %37 i_g_2
+    llvm_points_to pp (llvm_term p);
+    t20p <- llvm_alloc_aligned 1 i64;                               // %38 t20
+    llvm_points_to t20p (llvm_term {{ 257 : [64] }});
+    ss <- for [i32, fpoint_t, fpoint_t, i32, i32, fpoint_t, i32, fpoint_t, i64, fpoint_t, i64, fpoint_t, fpoint_t, i64, i64,
+               fpoint_t, fpoint_t, fpoint_t, fpoint_t, fpoint_t, fpoint_t, fpoint_t, i64, fpoint_t, i64, fpoint_t, ptr_t, i64, i64, i64, fpoint_t] scratch;   // %39 .. %69
+    tp <- llvm_alloc_aligned 1 i64;                                 // %70 t21
+    llvm_points_to tp (llvm_term {{ `k : [64] }});
+    llvm_precond {{ (ax, ay, az) == accsP one (ptsOf tabw) u1 (ptsOf oddw) naf p }};
+    ss2 <- for [fpoint_t, fpoint_t, fpoint_t, fpoint_t, fpoint_t, fpoint_t] scratch;   // %71 .. %76
+    llvm_execute_func (concat [out, kp, tabpp, s11, s12, s13, s14, s15, u1s, s17, s18, s19, s20, s21, oddp, s23, s24, s25, s26, s27, s28, s29, s30, nafp, s32, s33, dp, accp, s36, pp, t20p] (concat ss (concat [tp] ss2)));
+    llvm_points_to out (pt_val {{ mul2P one (ptsOf tabw) u1 (ptsOf oddw) naf }});
+};
+let mul2_cut = "__cutpoint__mul2#bignum_fx_mul2_jac_vartime_g6_318";
+
+// Entry k + 1 of the accumulators is mul2Step of entry k: for every k
+// (mul2Rec at the head's p), with mul2Step opaque; then at each k, in the
+// form the pass's goal has it: the next count a literal as the cut's spec
+// writes it (k1, not k + 1), Cryptol's numbers normalized.
+rec_p <- step "the accumulators' recurrence" (do { unfolding ["mul2RecP2", "accsP", "mul2AccsG", "stepP"]; w4_unint_z3 ["mul2Step", "jinfL"]; })
+    {{ \one tab u1 odd naf p p1 -> mul2RecP2 one tab u1 odd naf p p1 }};
+let rule_at k = do {
+    let k1 = eval_int {{ `k + 1 : [64] }};
+    let p = rewrite (cryptol_ss ()) {{ 257 - (`k : [64]) }};
+    let p1 = rewrite (cryptol_ss ()) {{ 257 - (`k1 : [64]) }};
+    prove_print (do {
+        one <- goal_intro "one"; tab <- goal_intro "tab"; u1 <- goal_intro "u1"; odd <- goal_intro "odd"; naf <- goal_intro "naf";
+        goal_insert_and_specialize rec_p [one, tab, u1, odd, naf, p, p1];
+        unfolding ["mul2RecP2"];
+        w4_unint_z3 ["accsP", "stepP"];
+    }) (rewrite (cryptol_ss ()) {{ \one tab u1 odd naf -> accsP one tab u1 odd naf (257 - (`k1 : [64])) == stepP one tab u1 odd naf (accsP one tab u1 odd naf (257 - (`k : [64]))) (257 - (`k : [64])) }});
+};
+
+let mul2_ovs = [jdbl, fromjac, fneg, jaddv, jmaddv, fiszero, comb];
+let mul2_unint = ["jdblL", "fromJacL", "negL", "jaddVL", "jmaddVL", "isZeroL", "combL", "jinfL", "accsP"];
+let mul2_tac rule = do {
+    simplify (cryptol_ss ());
+    simplify (addsimps [rule] empty_ss);
+    unfolding ["stepP", "mul2Step", "mul2P"];
+    w4_unint_z3 mul2_unint;
+};
+// k = 257: the loop ends at once.
+mul2_last <- cstep "fx_mul2_jac_vartime's loop, after 257 passes" (llvm_verify m mul2_cut mul2_ovs true (mul2_cut_spec 257)
+    (do { unfolding ["mul2P"]; w4_unint_z3 mul2_unint; }));
+rec mul2_chain ks next = if null ks then return next else do {
+    let k = head ks;
+    rule <- rule_at k;
+    th <- cstep (str_concat "fx_mul2_jac_vartime's loop, after passes: " (show k)) (llvm_verify m mul2_cut (concat [next] mul2_ovs) true (mul2_cut_spec k) (mul2_tac rule));
+    mul2_chain (tail ks) th;
+};
+mul2_first <- mul2_chain [256, 255, 254, 253, 252, 251, 250, 249, 248, 247, 246, 245, 244, 243, 242, 241, 240, 239, 238, 237, 236, 235, 234, 233, 232, 231, 230, 229, 228, 227, 226, 225, 224, 223, 222, 221, 220, 219, 218, 217, 216, 215, 214, 213, 212, 211, 210, 209, 208, 207, 206, 205, 204, 203, 202, 201, 200, 199, 198, 197, 196, 195, 194, 193, 192, 191, 190, 189, 188, 187, 186, 185, 184, 183, 182, 181, 180, 179, 178, 177, 176, 175, 174, 173, 172, 171, 170, 169, 168, 167, 166, 165, 164, 163, 162, 161, 160, 159, 158, 157, 156, 155, 154, 153, 152, 151, 150, 149, 148, 147, 146, 145, 144, 143, 142, 141, 140, 139, 138, 137, 136, 135, 134, 133, 132, 131, 130, 129, 128, 127, 126, 125, 124, 123, 122, 121, 120, 119, 118, 117, 116, 115, 114, 113, 112, 111, 110, 109, 108, 107, 106, 105, 104, 103, 102, 101, 100, 99, 98, 97, 96, 95, 94, 93, 92, 91, 90, 89, 88, 87, 86, 85, 84, 83, 82, 81, 80, 79, 78, 77, 76, 75, 74, 73, 72, 71, 70, 69, 68, 67, 66, 65, 64, 63, 62, 61, 60, 59, 58, 57, 56, 55, 54, 53, 52, 51, 50, 49, 48, 47, 46, 45, 44, 43, 42, 41, 40, 39, 38, 37, 36, 35, 34, 33, 32, 31, 30, 29, 28, 27, 26, 25, 24, 23, 22, 21, 20, 19, 18, 17, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0] mul2_last;
+
+/* -- fx_mul2_jac_vartime ------------------------------------------------------------- */
+
+// The whole function, k's bits 256: the odd multiples of q, the NAF of u2
+// (wnafL's), the accumulator at infinity, then the loop (the cut at k =
+// 0): mul2P over those.
+let mul2_spec = do {
+    out <- llvm_alloc_aligned 1 fpoint_t;
+    (kk, one) <- k_curve bits_256;
+    tabw <- llvm_fresh_var "tab" (llvm_array 192 i64);
+    tabp <- llvm_alloc_readonly_aligned 1 (llvm_array 192 i64);
+    llvm_points_to tabp (llvm_term tabw);
+    (u1, u1p) <- u32s_in "u1";
+    (q, qp) <- pt_in "q";
+    (u2, u2p) <- u32s_in "u2";
+    llvm_execute_func [out, kk, tabp, u1p, llvm_term {{ 8 : [64] }}, qp, u2p, llvm_term {{ 8 : [64] }}];
+    llvm_points_to out (pt_val {{ mul2P one (ptsOf tabw) u1 (mul2Odd one (toJacL q)) (wnafSt u2 257).2 }});
+};
+mul2 <- cstep "fx_mul2_jac_vartime" (llvm_verify m "bignum_fx_mul2_jac_vartime_g6_318" [tojac, jdbl, jaddv, wnaf, jinf, mul2_first] true mul2_spec
+    (do { simplify (cryptol_ss ()); simplify (addsimps [wnaf_range_rw] empty_ss); unfolding ["accsP", "mul2AccsG", "mul2Odd"]; w4_unint_z3 ["jdblL", "jaddVL", "toJacL", "jinfL", "mul2P", "mul2Step", "wnafSt", "fromJacL"]; }));
+
+print "Proved: the C of ec_wnaf_vartime computes wnafL (the scan by its states), whose digits are 0 or odd in [-15, 15], and fx_mul2_jac_vartime computes P256Mul2.cry's mul2P over the odd multiples of q and that NAF, each loop a pass at a time; given mulInt and ct_barrier_u32";

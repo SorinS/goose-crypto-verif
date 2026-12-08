@@ -19,6 +19,12 @@ Copyright Galois Inc., BSD 3-Clause (LICENSE, beside this file).
   it imports were added for proofs/x25519.saw, from the same source.
   Its X25519 reduces the clamped scalar mod p, which RFC 7748 does not
   (`specs/X25519Rfc.cry` says where that matters); it is copied as it is.
+- FIPS 186-5's ECDSA (`Primitive/Asymmetric/Signature/ECDSA/`: the
+  specification, its unconstrained form, the P-256 / SHA-256
+  instantiation) with the interfaces it imports (`Common/EC/ECInterface.cry`,
+  `Primitive/Keyless/Hash/HashInterface.cry`) were added for
+  `specs/P256EcdsaCheck.cry`, which tests P-256 ECDSA verification
+  against it, from the same source.
 - To update: copy the same paths from a newer cryptol-specs, rerun the
   proofs, and refresh the hashes below (`shasum -a 256`).
 
@@ -55,4 +61,9 @@ c5994bcf01c4de9e1dc1d852c200cd0fc34e86c9f84ce50d8380f6b7b36b9721  Primitive/Symm
 70f2bc1a0c673923745670f213651f95aeda4c84c09ea169f48d472e62b69ad0  Common/EC/PrimeField/Instantiations/P256.cry
 488355254941d1453a27e44d62ca5e2b7ad792a1762cb5c0c6a174078a5fab74  Common/EC/PrimeField/PFEC.cry
 f0cce5030aab00944a67dfde02e187bae692ee091bd334c7378813acba36d7b2  Common/utils.cry
+912a843bf6fa1b5a657d9ac1c6d9cd9708099ed74d1e9df50a5a756f6d0cb3a3  Primitive/Asymmetric/Signature/ECDSA/Specification.cry
+75e80be1392ad649ac2ef9f2d407c3abce77eb365e8c0354f332098394b84931  Primitive/Asymmetric/Signature/ECDSA/UnconstrainedSpec.cry
+68fef469afe24b84c965db7f844dd3b5a67e7059080089afa81b76e87bd3652a  Primitive/Asymmetric/Signature/ECDSA/Instantiations/ECDSA_P256_SHA256.cry
+3f1aa6e8f0a8fd0e12a1868556f5a378fd622d56b594d7365cf74e774d524f14  Common/EC/ECInterface.cry
+9096d9f835b83fae4d00942f77face2c44ca6ab1d2fdb31676b1e955c5437ad8  Primitive/Keyless/Hash/HashInterface.cry
 ```

@@ -1,0 +1,140 @@
+/*
+ * Arithmetic mod P-256's group order n, as ECDSA runs it in goose-crypto
+ * (bignum/ec.goose): ninv (fx_inv at u64[4] with the special flag clear:
+ * fx_pow over mont.goose's mont_mul64, its squarings mont_mul64 of a
+ * value by itself) and nmul (two mont_mul64, a b / R then times R^2 mod n
+ * / R). Each function here is the C's steps over MontLimbs.cry's
+ * montMul64, so that proofs/p256_ecdsa.saw only matches them; and what
+ * they compute, mod n, through the Montgomery theorem montMulMod
+ * (proofs/mont.saw, at 4 limbs) and MontExpProof.cry's representatives:
+ * fx_pow at e = n - 2 is x^(n - 2) mod n (MontExpProof.cry's powMod, by
+ * e's bits from the top), nmul is a b mod n.
+ *
+ * n's constants are P-256's (FIPS 186-5): n, n - 2, R^2 mod n with R =
+ * 2^256, and -1/n mod 2^64 (mont_m0i64's, by evaluation).
+ */
+module P256Ninv where
+
+import Poly1305Proof (ti)
+import MontLimbs (montMul64)
+import MontProof (valN, modI, montMulMod, montPre, valRange)
+import MontExpProof (rep, inv, spec4, specV, powMod, bitStep, yb, xpw, windowVals, tabOK, stepA, divMod, modCong, modIdem, modReduced)
+import P256Limbs (expWindow)
+
+type Fe = [4][64]
+
+/* -- n ------------------------------------------------------------------------------------ */
+
+type N = 115792089210356248762697446949407573529996955224135760342422259061068512044369
+
+// n as four 64-bit limbs and eight 32-bit ones (least significant first),
+// n - 2 (ninv's exponent), R^2 mod n (the curve's r2n), -1/n mod 2^64.
+nL : Fe
+nL = reverse (split (`N : [256]))
+
+n32 : [8][32]
+n32 = reverse (split (`N : [256]))
+
+nm2 : [8][32]
+nm2 = reverse (split (`N - 2 : [256]))
+
+r2n : Fe
+r2n = reverse (split (fromInteger ((2 ^^ 512) % `N) : [256]))
+
+r2n32 : [8][32]
+r2n32 = reverse (split (fromInteger ((2 ^^ 512) % `N) : [256]))
+
+n0i : [64]
+n0i = 0xccd1c8aaee00bc4f
+
+// R^-1 mod n.
+ri : Integer
+ri = 43790243014242295660885426880012836369732278457577312309071968676491870960761
+
+/* -- fx_pow with the flag clear, as the C computes it ---------------------------------- */
+
+oneL : Fe
+oneL = [1, 0, 0, 0]
+
+// The table: entry 0 is 1 in Montgomery form (1 times r2), entry i the
+// one before times x in Montgomery form (x times r2).
+nTab : Fe -> Fe -> Fe -> [64] -> [16]Fe
+nTab x r2 m k = tab
+  where
+    xm = montMul64 x r2 m k
+    rm = montMul64 oneL r2 m k
+    tab = [rm] # [ montMul64 t xm m k | t <- take`{15} tab ] : [16]Fe
+
+// A window: four squarings (mont_mul64 of a value by itself), then the
+// product with the table's entry for the window's value.
+nWin : [16]Fe -> Fe -> [64] -> Fe -> [4] -> Fe
+nWin tab m k acc d = montMul64 a4 (tab @ d) m k
+  where
+    a1 = montMul64 acc acc m k
+    a2 = montMul64 a1 a1 m k
+    a3 = montMul64 a2 a2 m k
+    a4 = montMul64 a3 a3 m k
+
+// The accumulator before each window (from the top) and after the last.
+// The C skips leading zero windows; e's top window is nonzero for the
+// exponent here (n - 2), so there are none.
+nAccs : Fe -> [8][32] -> Fe -> Fe -> [64] -> [65]Fe
+nAccs x e r2 m k = accs
+  where
+    tab = nTab x r2 m k
+    accs = [tab @ 0] # [ nWin tab m k a (expWindow e w) | a <- accs | w <- reverse [0 .. 63] ] : [65]Fe
+
+// fx_pow(x, e, m, k, r2, false): out of Montgomery form at the end.
+nPow : Fe -> [8][32] -> Fe -> Fe -> [64] -> Fe
+nPow x e r2 m k = montMul64 (nAccs x e r2 m k @ 64) oneL m k
+
+// nmul_at: a b / R, then times R^2 / R.
+nMulC : Fe -> Fe -> Fe -> Fe -> [64] -> Fe
+nMulC a b r2 m k = montMul64 (montMul64 a b m k) r2 m k
+
+/* -- what they compute ------------------------------------------------------------------ */
+
+type R = 2 ^^ 256
+
+// The constants: n's limbs, -1/n, R ri = 1 mod n, R^2 mod n.
+nConsts : Bit
+nConsts = valN nL == `N /\ n0i * (nL @ 0) == 0 - 1 /\ modI (`R * ri) `N == modI 1 `N
+          /\ valN r2n == modI (`R * `R) `N /\ valN oneL == 1
+
+// The table's entries are below n and represent x^i.
+nTabI : Fe -> Bit
+nTabI x = valN x < `N ==> tabOK (nTab x r2n nL n0i) (valN x) `N `R
+
+// A window keeps the invariant, with the specification's four steps.
+nWinI : [16]Fe -> Integer -> Fe -> Integer -> [4] -> Bit
+nWinI tab x acc s d = (tabOK tab x `N `R /\ inv acc s `N `R)
+    ==> inv (nWin tab nL n0i acc d) (spec4 x `N s (zext d)) `N `R
+
+// The entry a window selects.
+nTabSel : [16]Fe -> Integer -> [4] -> Bit
+nTabSel tab x d = tabOK tab x `N `R ==> (valN (tab @ d) < `N /\ rep (valN (tab @ d)) (xpw x d) `N `R)
+
+// The accumulator before window w, by the windows' values.
+nSpecs : Integer -> [8][32] -> [65]Integer
+nSpecs x e = ss
+  where ss = [modI 1 `N] # [ spec4 x `N s (zext (expWindow e w)) | s <- ss | w <- reverse [0 .. 63] ] : [65]Integer
+
+nAccI : Fe -> [8][32] -> [7] -> Bit
+nAccI x e w = valN x < `N ==> inv (nAccs x e r2n nL n0i @ w) (nSpecs (valN x) e @ w) `N `R
+
+// The windows from the top are e's bits: x^e mod n.
+nSpecsPow : Integer -> Bit
+nSpecsPow x = nSpecs x nm2 @ 64 == powMod x nm2 `N
+
+// The theorem: fx_pow at n - 2 on x < n with r2 = R^2 mod n is x^(n - 2)
+// mod n.
+nPowI : Fe -> Bit
+nPowI x = valN x < `N ==> valN (nPow x nm2 r2n nL n0i) == powMod (valN x) nm2 `N
+
+// nmul on a, b < n is a b mod n.
+nMulI : Fe -> Fe -> Bit
+nMulI a b = (valN a < `N /\ valN b < `N) ==> valN (nMulC a b r2n nL n0i) == modI (valN a * valN b) `N
+
+// The value of window w from the top (the C's window 63 - w) of e.
+nDigit : [8][32] -> [7] -> [4]
+nDigit e w = expWindow e (63 - drop`{1} w)
