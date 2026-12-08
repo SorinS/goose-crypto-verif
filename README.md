@@ -19,7 +19,10 @@ and constant-time scalar multiplications, the latter as [s]P and [s]G in
 the group, given three admitted facts about it (Fermat's little theorem,
 the group law's associativity, the group's prime order n, with p's and
 n's primality checked), and P-256 ECDH against SEC 1's and SP
-800-56A's primitive with the key checks, and the Montgomery
+800-56A's primitive with the key checks; P-256 ECDSA verification in C
+down to its Cryptol form, with its variable-time double multiplication,
+NAF and arithmetic mod n (the form tested against FIPS 186-5's, not yet
+proved equal); and the Montgomery
 multiplication, squaring and modular exponentiation under RSA,
 finite-field DH and the NIST curves' generic field paths (Poly1305,
 X25519, P-256's field and the Montgomery arithmetic given one admitted
@@ -32,7 +35,8 @@ what is assumed.
   proof (`export fn`), importing goose-crypto v0.9.8 as a package.
 - `Makefile`: runs the proofs (see [Tools](#tools)).
 - `scripts/bitcode.sh`: harness → C (goose `--standalone`) → LLVM 20
-  bitcode in `build/`. `scripts/deps.sh`: the files each proof reads, for
+  bitcode in `build/`; with `harness/NAME.cuts`, SAW cutpoints at the
+  heads of the loops it lists (`scripts/cutpoint.py`). `scripts/deps.sh`: the files each proof reads, for
   the Makefile.
 - `specs/`: every specification and model a proof depends on, kept in
   this repository rather than fetched from elsewhere.
@@ -113,6 +117,20 @@ what is assumed.
     (`ecdhC`), and SEC 1's / SP 800-56A's ECDH primitive with the key
     checks (`ecdhSpec`); `P256EcdhCheck.cry` evaluates both on RFC 5903's
     exchange and on keys to refuse.
+  - `P256Mul2.cry`: ECDSA verification's double multiplication
+    (`fx_mul2_jac_vartime`) and its NAF (`ec_wnaf_vartime`) by their
+    loops' states: `mul2AccsG` (the accumulator after k positions over
+    given odd multiples and digits), `accsP`, `mul2P`; `wnafSt` (the
+    scan by its states, wnafL's), and the NAF's invariants (`digitsInv`,
+    `sumInv`) and value (`wnafSum`).
+  - `P256Ninv.cry`: arithmetic mod n (ninv: `fx_pow` with the special
+    flag clear, over `mont_mul64`; nmul) as the C computes it, and what
+    it computes mod n through `MontExpProof.cry`'s representatives.
+  - `P256Ecdsa.cry`: `ecdsa_verify_digest` on P-256 as its C computes it
+    (`verifyC`), and FIPS 186-5 §6.4.2's verification (`verifySpec`);
+    `P256EcdsaCheck.cry` checks the comb's fifteen points against the
+    law and evaluates both forms, and cryptol-specs' ECDSA (vendored), on
+    RFC 6979's P-256 / SHA-256 signatures and on signatures to refuse.
   - `MontLimbs.cry`: Montgomery multiplication (CIOS), squaring and the
     conditional subtraction as goose-crypto computes them on 64-bit limbs.
     `MontProof.cry`: what they compute (a b / R mod m, as `montMulMod` and
@@ -251,6 +269,12 @@ an override:
 | P-256 scalar multiplications in the group | `P256Mul.cry`'s `mulJacL` (`fx_mul_jac`) and `mulBaseL` (`fx_mul_base_p256`), whose C `p256_mul` proves | `P256Ec.cry`'s [s]P and [s]G (SEC 1's law, [k]P by double-and-add): on a point P of the curve but infinity in EcPoint's projective coordinates, k's one canonical, `fx_mul_jac` returns [s]P for every 256-bit s, in projective coordinates; `fx_mul_base_p256` [s]G for every 256-bit s, for any table whose rows hold [(j + 1) 64^w]G, which P256_G_TABLE's do (checked by evaluation, `P256BaseCheck.cry`). Through: the formulas against the law by polynomial identities with u = 1/d as a variable (cvc5) and fermat, a coordinate at a time; `fx_jdbl` doubles every point, `fx_jadd` and `fx_jmadd` add every two points but equal ones, `fx_jadd_complete` every two; the windows' multiples in integers, no p = q, the table's entries. ADMITS `fermat`, `multiples`, `orderN` (`P256Ec.cry`; their numbers checked by `p256_prime`); cites `p256_point`'s theorems (`proofs/p256_smul.saw`) | 15 min |
 | P-256 ECDH (C) | `ecdh_shared_into` on P-256's curve structure with a 32-byte key, a 65-byte peer key and a 32-byte out, with `ec_decode`, `ec_rhs`, `ec_scalar`, `ec_mul`, `ec_mul_at`, `fx_curve`, `fx_point`, `fx_store`, `fx_mul`, `ec_affine`, `finv`, `fx_inv`, `fx_inv_at`, `to_mont`, `from_mont`, `ec_infinity`, `ec_zero`, `ec_special`, `mont_m0i64` executed, and `fmul`, `fadd`, `ct_lt`, `ct_eq`, `ct_is_zero` (eight limbs), `load64`, `store64` (their instances), ec_mul's copy of `fx_mul_jac` proved here, `fx_mont`, `fx_pow`, `limbs_from_be`, `be_from_limbs` from `p256_mul.saw` (included) as overrides | `P256Ecdh.cry`'s `ecdhC`: the peer key decoded and checked (04, x and y below p, y^2 = x^3 - 3x + b in Montgomery form), the private key checked (1 <= k < n), `mulJacL`, the affine x by `fx_pow`'s inverse, out written only on success. ASSUMES `ct_barrier_u32`; `mulInt` (`proofs/p256_ecdh.saw`, which includes `p256_mul.saw`) | 6 min (Linux) |
 | P-256 ECDH (Cryptol level) | `P256Ecdh.cry`'s `ecdhC` (the row above's), every 32-byte key and 65-byte peer key | SEC 1's ECDH primitive and SP 800-56A's ECC CDH with the peer key's partial validation and the key's range check (`ecdhSpec`, `ecdhOK`): the same verdict, the same shared secret, out untouched on refusal. ADMITS `fermat`; cites `p256_field`, `p256_point`, `p256_pow` and `p256_smul` (whose admits it rests on) (`proofs/p256_ecdh_fips.saw`) | 1 min 50 s (Linux) |
+| P-256's curve structure (C) | `ec_build_p256` (the program's start makes `EC_P256` with it): the hex constants parsed (bignum's `parse` on goose's data stacks), `mont_r2` and the doublings, `ec_sub2`, `to_mont`, `fsub`, `fadd`, all executed (its inputs are constants) | the fields `P256Ecdh.cry` and `P256Ecdsa.cry` state and the ECDH and ECDSA proofs take as given: 8 limbs, 32 bytes, 256 bits, p, R² mod p, p − 2, n, R² mod n, n − 2, a = −3, b and 3b in Montgomery form, the comb's 15 points, a = −3's flag. ASSUMES `ct_barrier_u32` (`proofs/p256_curve.saw`) | 34 s |
+| P-256 arithmetic mod n (Cryptol level) | `P256Ninv.cry`'s `nPow` at e = n − 2 (ninv: `fx_pow` with the special flag clear, over `mont_mul64`) and `nMulC` (nmul) | x^(n − 2) mod n (`MontExpProof.cry`'s `powMod`, by e's bits from the top) on x < n with r2 = R² mod n, and a b mod n for a, b < n: representatives as `mont_exp`'s, the table, a window, the 64 windows a window at a time (the exponent a constant), the product by 1. Cites `proofs/mont.saw`'s `montMulMod` at 4 limbs, which rests on `mulInt` (`proofs/p256_ninv.saw`) | 1 min 52 s |
+| P-256 double multiplication and its NAF (C) | `ec_wnaf_vartime`, `fx_mul2_jac_vartime`'s loop, and the whole `fx_mul2_jac_vartime` (`fx_to_jac`, `fx_jdbl`, the odd multiples by `fx_jadd_vartime`, the NAF, `fx_jinf`, the loop over `fx_jdbl`, `fx_jmadd_vartime`, `fx_jadd_vartime`, `fx_neg`, `comb_digit`, `fx_is_zero`, `fx_from_jac`), with `ec_bit` proved here and the rest from `p256_mul.saw` (included) | `P256Mul2.cry`: at each position of its scan the NAF's state is `wnafL`'s (`wnafSt`), and from there the C ends with `wnafL`'s digits; after each pass of the double multiplication the accumulator is `mul2AccsG`'s, and from there the C ends with `mul2P`'s result; so `fx_mul2_jac_vartime` returns `mul2P` over q's odd multiples and u2's NAF. Each loop is cut at its head (SAW cutpoints, `scripts/cutpoint.py`) and the cut proved for each value of the loop's counter (262 positions, 258 counts), each proof using the next ones as overrides: no induction and no assumed spec; the pass from k to k + 1 matched by a rewrite with the recurrence of `mul2AccsG` (proved once, with `mul2Step` opaque). ASSUMES `ct_barrier_u32`; `mulInt` (`proofs/p256_mul2.saw`) | about 4 h (estimate; first full run on Linux in progress) |
+| P-256's NAF (Cryptol level) | `P256Mul2.cry`'s `wnafSt` (`ec_wnaf_vartime`'s scan, the row above) | its digits are 0 or odd in [−15, 15], 0 from position 257, and their weighted sum is the scalar (`wnafSum`), so the double multiplication's indices into the odd multiples are in range (`wnafRange`): a position at a time, the scalar symbolic, the sums opaque with two identities of their definition instantiated. No admits (`proofs/p256_wnaf.saw`) | about 40 min |
+| P-256 ECDSA verification (C) | `ecdsa_verify_digest` on P-256's curve structure (with R² mod n, n − 2 and the comb's 15 points), a 65-byte key, a 32-byte digest, a 64-byte r ‖ s: `ec_decode`, `ec_scalar`, `ec_bits2int`, `nreduce`, `ninv`, `fx_inv`, `nmul`, `mont_m0i64`, `ec_mul2_vartime` (`fx_curve`, `fx_comb_table`, `fx_point`, `fx_store`), `ec_x_is` executed; `mont_mul64` at 4 limbs, `fx_mont` and `fx_sqr` with the flag clear and `fx_pow` at n − 2 proved here; the field's operations from `p256_ecdh.saw` (included); `fx_mul2_jac_vartime` cited from `p256_mul2.saw` | `P256Ecdsa.cry`'s `verifyC`, which `P256EcdsaCheck.cry` evaluates (it accepts RFC 6979's P-256 signatures and refuses changed ones, as FIPS 186-5's `verifySpec` and cryptol-specs' ECDSA do). Not yet proved: `verifyC` = `verifySpec` for every input (the double multiplication in the group, the x-coordinate test, the arithmetic mod n taken to integers). ASSUMES `ct_barrier_u32`; `mulInt` (`proofs/p256_ecdsa.saw`) | 9 min 25 s (Linux) |
+| P-256 ECDSA's constants and vectors (evaluation) | `P256EcdsaCheck.cry` (`CRYPTOLPATH=.:cryptol-specs cryptol -b P256EcdsaCheck.icry` in `specs/`) | the comb's points are [Σ t_b 2^(64 b)] G (`P256Ec.cry`'s law); `verifyC`, `verifySpec` and cryptol-specs' ECDSA on RFC 6979 A.2.5's "sample" and "test" signatures and on refusals (a changed s, r = 0, s = n, the other digest, a key off the curve, a compressed key) | 4 min 35 s |
 | Montgomery multiplication and squaring | `mont_mul64` (with `cond_sub64`, `cpu::mul_wide`, `cpu::add_carry`, `cpu::sub_borrow`) at 4, 6 and 9 limbs, `mont_sqr64` at 6 and 9 (P-256's, P-384's and P-521's generic field paths) | `MontLimbs.cry`'s `montMul64` and `montSqr64`, each proved (`MontProof.cry`) to be below m and a b / R mod m (`montMulMod`: r < m and r R mod m = a b mod m, R = 2^(64 n)) for m0i m_0 = -1 mod 2^64 and a or b below m (the square: a below m), and with the multiple of m named (`montMulW`, `montSqrW`): a row is its 64 x 64 steps' integer identities chained, the loop its passes', the products kept opaque; a 64 x 64 product's integer value ADMITTED (`mulInt`) (`proofs/mont.saw`, pieces in `proofs/mont_common.saw`) | 2 min |
 | The same at RSA's widths | `mont_mul64` and `mont_sqr64` at 8, 16 and 32 limbs (512, 1024, 2048 bits) | as above (`proofs/mont_rsa.saw`) | 9 min |
 | Modular exponentiation | `mont_modexp64` (the kernel `mont_modexp` runs for moduli of 2N 32-bit limbs) at 8 limbs with 32- and 512-bit exponents (`proofs/mont_exp.saw`), at 16 limbs with 1024-bit and 32 limbs with 256- and 2048-bit exponents (`proofs/mont_exp_rsa.saw`), over the cited `mont_mul64` and `mont_sqr64`; `mont_modexp_public64` (RSA's public operation, branching on e's bits) at 8 and 32 limbs with e = 65537 (`proofs/mont_exp.saw`, `proofs/mont_exp_pub.saw`) | `MontExp.cry`'s `modExp64` and `modExpPub64`, proved (`MontExpProof.cry`'s `modExpI`) to be `powMod`, x^e mod m by e's bits from the top, for odd m > 1, x < m and r2 = R^2 mod m: the table holds x^k R, each window's four squarings and product are four of the specification's steps, runs of windows compose, `mont_m0i64` is -1/m mod 2^64; the public exponent a bit at a time (`modExpPubI`); `powMod` is cryptol-specs' RSAEP and RSADP on its 2048-bit test key (`proofs/rsa_spec.icry`, evaluation) | 11 min; 1 min (`mont_exp_pub`); hours (`mont_exp_rsa`) |
@@ -387,16 +411,57 @@ What is checked rather than proved:
   not proved), 32-byte key and out, and the curve structure's fields as
   `ec_build_p256` makes them (stated in `P256Ecdh.cry`: P-256's
   constants, in Montgomery form where the engine keeps them, zeros past
-  8 limbs; not proved of `ec_build_p256`, which runs at the program's
-  start).
-- `fx_mul2_jac_vartime`'s own loop and its NAF (`ec_wnaf_vartime`) are
-  not proved, nor ECDSA. Tried: `ec_wnaf_vartime` against its Cryptol form (`wnafL`,
-  tested exact with digits 0 or odd in [-15, 15]) simulates, but its
-  goal (a loop whose step, 1 or 5, depends on the scalar's bits, writing
-  at positions that do) did not finish in 15 min, with or without SMT
-  array memory; `fx_mul2_jac_vartime`'s loop (257 positions, each
-  branching on the accumulator, the comb's column and the NAF digit),
-  with the NAF taken as given, did not finish simulating in 50 min.
+  8 limbs; `proofs/p256_curve.saw` proves that `ec_build_p256`, which
+  runs at the program's start, makes them).
+- ECDSA verification's double multiplication and its NAF are proved in
+  C a loop pass at a time (`proofs/p256_mul2.saw`). Whole, neither loop
+  went through: `ec_wnaf_vartime` against `wnafL` did not finish in 15
+  min, `fx_mul2_jac_vartime`'s loop (257 positions, each branching on
+  the accumulator, the comb's column and the NAF's digit) did not finish
+  simulating in 50 min. Each loop is now cut at its head: a call to an
+  undefined `__cutpoint__NAME` is put into the IR there
+  (`scripts/cutpoint.py`, listed in `harness/p256.cuts`, applied by
+  `scripts/bitcode.sh`), which SAW's cut feature takes out again, making
+  the rest of the function from the head a function of its own whose
+  arguments are the function's allocas. Its specification at a given
+  value of the loop's counter says the state there is the Cryptol
+  form's (`wnafSt` at the position, `mul2AccsG`'s entry after k passes);
+  it is proved for each value from the last down, each proof using the
+  ones at the next values as overrides (the scan moves on by 1 or 5), so
+  that every run of the loop is covered and nothing is assumed. With the
+  counter symbolic instead, SAW's memory model fails to load the NAF's
+  digit at the index 256 − t the C computes (an offset of the form c −
+  x; x − c loads), and with SMT array memory the recursive call's goal,
+  its arguments read back as array lookups, did not finish in 40 min. The pass's goal relates entry k + 1 of the
+  accumulators to entry k by a rewrite (`mul2RecP`, the recurrence,
+  proved once with `mul2Step` opaque, instantiated at each k in the
+  normal form of the goal's literals); the scan's by rules for each
+  position. That the NAF's digits are of the C's kind and sum to the
+  scalar is proved at the Cryptol level (`proofs/p256_wnaf.saw`), a
+  position at a time, the 264-bit sums kept opaque (with them open, a
+  single step did not finish in 10 min) and two identities of their
+  definition instantiated.
+- ECDSA verification (`ecdsa_verify_digest` on P-256) is proved in C
+  against `P256Ecdsa.cry`'s `verifyC` (`proofs/p256_ecdsa.saw`), and
+  `verifyC` is evaluated against FIPS 186-5's `verifySpec` and
+  cryptol-specs' ECDSA on RFC 6979's vectors (`P256EcdsaCheck.cry`).
+  Not proved yet: `verifyC` = `verifySpec` for all inputs. What it needs:
+  `mul2P` in the group, [u1]G + [u2]Q (the comb's points, the odd
+  multiples, the NAF's value, `fx_jadd_vartime` and `fx_jmadd_vartime`
+  complete, and the group's associativity and commutativity, which
+  `multiples` does not give for two points: a new admit or Q = [d]G);
+  the x-coordinate test by multiplication (`ec_x_is`: X = r Z or (r +
+  n) Z); `nPow`'s and `nMulC`'s values (`proofs/p256_ninv.saw`) taken to
+  the octet strings' integers; the decoding and range checks as for
+  ECDH. Signing (`ecdsa_sign_digest_into`: RFC 6979's HMAC-DRBG over
+  goose's data stacks, an unbounded retry loop) is not proved.
+- The curve structure's fields the ECDH and ECDSA proofs take (stated in
+  `P256Ecdh.cry` and `P256Ecdsa.cry`) are proved to be what
+  `ec_build_p256` makes (`proofs/p256_curve.saw`: its inputs are
+  constants, so SAW executes the parsing and the Montgomery constants
+  whole). SAW reads the comb's points back only when they are written
+  one entry at a time (an array of the packed 73-byte limb structures
+  written whole is not read back at the packed offsets).
 - The Montgomery proofs admit the same fact, `mulInt`, for each 64 x 64
   product, and nothing else. They hold at the widths proved (4, 6, 9 limbs
   in `mont`; 8, 16, 32 in `mont_rsa`): SAW proves at fixed sizes. The

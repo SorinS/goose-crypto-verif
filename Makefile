@@ -3,7 +3,7 @@
 #   make                  this list of targets
 #   make list             the proofs: what each proves, how long it takes, whether it holds
 #   make quick            the quick proofs (about 50 min)
-#   make all              every proof (about 19 h; mont_exp_rsa_c alone is 9 h 30 min, ML-KEM's K-PKE 3 h 30 min)
+#   make all              every proof (about 24 h; mont_exp_rsa_c alone is 9 h 30 min, ML-KEM's K-PKE 3 h 30 min)
 #   make poly1305_fips    one proof, by its name in proofs/ (make list names them)
 #   make status           which proofs hold, failed or were not run
 #   make bitcode          the bitcode, from harness/ (built as needed by the proofs)
@@ -25,8 +25,8 @@ export PATH := $(abspath $(SAW_HOME))/bin:$(PATH)
 endif
 SAW ?= saw
 
-QUICK := chacha20 sha256 sha256_hash sha256_hash_fips sha512 sha512_hash sha512_hash_fips sha1 sha1_hash sha1_hash_fips poly1305_fips keccak mlkem mlkem_cbd mlkem_rej x25519_field p256_field p256_point p256_pow p256_scalar p256_mul x25519_inv ed25519_point p256_prime p256_ecdh_fips mont mont_exp_pub p256_ninv p256_wnaf
-SLOW := sha512_hash_lengths chacha20_aead sha3 mlkem_hash mlkem_ntt mlkem_basemul mlkem_kpke mlkem_kpke_fips mlkem_kem mlkem_kem_fips x25519 ed25519_mul ed25519_group p256_smul p256_ecdh mont_rsa mont_exp mont_exp_rsa mont_exp_rsa_c p256_mul2 p256_ecdsa
+QUICK := chacha20 sha256 sha256_hash sha256_hash_fips sha512 sha512_hash sha512_hash_fips sha1 sha1_hash sha1_hash_fips poly1305_fips keccak mlkem mlkem_cbd mlkem_rej x25519_field p256_field p256_point p256_pow p256_scalar p256_mul x25519_inv ed25519_point p256_prime p256_ecdh_fips mont mont_exp_pub p256_ninv p256_curve
+SLOW := sha512_hash_lengths chacha20_aead sha3 mlkem_hash mlkem_ntt mlkem_basemul mlkem_kpke mlkem_kpke_fips mlkem_kem mlkem_kem_fips x25519 ed25519_mul ed25519_group p256_smul p256_ecdh mont_rsa mont_exp mont_exp_rsa mont_exp_rsa_c p256_wnaf p256_mul2 p256_ecdsa
 PROOFS := $(QUICK) $(SLOW)
 
 # The harnesses whose proofs need every function kept a function: built at
@@ -63,7 +63,8 @@ build/proofs/%.ok:
 
 bitcode: $(patsubst harness/%.goose,build/%.bc,$(wildcard harness/*.goose))
 
-build/%.bc: harness/%.goose scripts/bitcode.sh scripts/cutpoint.py $(wildcard harness/*.cuts)
+.SECONDEXPANSION:
+build/%.bc: harness/%.goose scripts/bitcode.sh $$(wildcard harness/$$*.cuts) $$(if $$(wildcard harness/$$*.cuts),scripts/cutpoint.py)
 	GOOSE_FLAGS="--no-inline-fns$(if $(filter $*,$(O0_HARNESSES)), -O0)" scripts/bitcode.sh $*
 
 build/deps.mk: scripts/deps.sh $(wildcard proofs/*.saw specs/*.cry)
@@ -129,7 +130,12 @@ list:
 	row mont_exp         $(call group,mont_exp)         "11 min"   "Modular exponentiation, 512-bit modulus, 32- and 512-bit exponents, and e = 65537 (C) against x^e mod m"; \
 	row mont_exp_rsa     $(call group,mont_exp_rsa)     "1 h 30 min" "Modular exponentiation at RSA-2048's widths (1024/1024, 2048/256, 2048/2048 bits) (Cryptol) against x^e mod m"; \
 	row mont_exp_rsa_c   $(call group,mont_exp_rsa_c)   "hours"    "Modular exponentiation at RSA-2048's widths (C) against its Cryptol form"; \
-	row mont_exp_pub     $(call group,mont_exp_pub)     "1 min"    "Public-exponent exponentiation at 2048 bits, e = 65537 (C) against x^e mod m"
+	row mont_exp_pub     $(call group,mont_exp_pub)     "1 min"    "Public-exponent exponentiation at 2048 bits, e = 65537 (C) against x^e mod m"; \
+	row p256_curve       $(call group,p256_curve)       "35 s"     "P-256's ec_build_p256 (C) makes the curve structure the ECDH and ECDSA proofs take, given ct_barrier_u32"; \
+	row p256_ninv        $(call group,p256_ninv)        "2 min"    "P-256's arithmetic mod n for ECDSA (Cryptol): fx_pow at n - 2 is x^(n - 2) mod n, nmul a b mod n"; \
+	row p256_wnaf        $(call group,p256_wnaf)        "40 min"      "P-256's width-5 NAF (Cryptol): digits 0 or odd in [-15, 15], summing to the scalar"; \
+	row p256_mul2        $(call group,p256_mul2)        "4 h"         "P-256's ec_wnaf_vartime and fx_mul2_jac_vartime (C), a loop pass at a time, against their Cryptol forms"; \
+	row p256_ecdsa       $(call group,p256_ecdsa)       "9 min"    "P-256's ecdsa_verify_digest (C) against its Cryptol form, given mulInt and ct_barrier_u32"
 
 status:
 	@for p in $(PROOFS); do \
