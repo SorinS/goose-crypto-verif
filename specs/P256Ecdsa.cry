@@ -1,0 +1,160 @@
+/*
+ * P-256 ECDSA verification: goose-crypto's ecdsa_verify_digest
+ * (bignum/ec.goose) on P-256 as its C computes it (verifyC, over the
+ * proved field operations, the arithmetic mod n of P256Ninv.cry and the
+ * double multiplication of P256Mul2.cry), and what it is meant to be:
+ * FIPS 186-5 §6.4.2's signature verification on a digest (P256EcdsaFips,
+ * not yet proved equal).
+ *
+ * The curve structure the C reads is P-256's as ec_build_p256 makes it:
+ * P256Ecdh.cry's fields, and R^2 mod n, n - 2, and the comb's fifteen
+ * points (the sums of G, 2^64 G, 2^128 G and 2^192 G by the bits of 1 ..
+ * 15, affine, in Montgomery form), as the source writes them out
+ * (P256EcdsaCheck.cry checks each against P256Ec.cry's law).
+ */
+module P256Ecdsa where
+
+import P256Limbs
+import P256Point
+import P256Mul
+import P256Mul2
+import P256Ninv (nPow, nMulC, nL, n0i)
+import MontExpProof (powMod)
+import P256Ec
+import P256Ecdh
+
+/* -- the curve as the C has it ------------------------------------------------------ */
+
+r2nC : L8
+r2nC = limbs32 ((2 ^^ 512) % `N)
+
+nm2C : L8
+nm2C = limbs32 (`N - 2)
+
+combX : [15][256]
+combX = [ 0x6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296,
+      0x0fa822bc2811aaa58492592e326e25de29493baaad651f7e90e75cb48e14db63,
+      0x300a4bbc89d6726fb257c0de95e02789e96c98fd0d35f1fa93391ce2097992af,
+      0x447d739beedb5e67fb982fd588c6766efc35ff7dc297eac357c84fc9d789bd85,
+      0xef9519328a9c72ffddc6068bb91dfc60ef7fbd2b1a0a11b713949c932a1d367f,
+      0x550663797b51f5d87dea6482e11238bf2936df5ec6c9bc36cae2b1920b57f4bc,
+      0xeb5d7745b21141eaa2e8f483f43e43917ccd84e70d715f26e48ecafffc5cde01,
+      0xa6d39677a78492762736ff8344315fc596439591a3c6b94a6cf20ffb313728be,
+      0x4e769e7672c9ddad31855f7db8c7fedb74e02f080203a56b2df48c04677c8a3e,
+      0x78878ef61c6ce04d7fdc1ca008a1c478d1f89e799c0ce1316ef95150dda868b9,
+      0x0c88bc4d716b1287595c5220812ffcae5b82dd5bd54fb4967f991ed2c31a3573,
+      0x68f344af6b317466efe0a423083e49f343a0a28c42ba792fe96a79fb3e72ad0c,
+      0x4052bf4b6f461db9663c62c3edbad7a00d1a10144ec39c28d36b4789a2582e7f,
+      0x1eddbae2c802e41a123202a8f62bff7aafdf5cc08526a7a474346c10a1d4cfac,
+      0xb48e26b484f7a21c0a4a46fb6aaf363a66b0de3225c4744b9615b5110d1d78e5 ]
+
+combY : [15][256]
+combY = [ 0x4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5,
+      0xbff44ae8f5dba80d6f4ad4bcb3df188b34b1a65050fe82f5e41124545f462ee7,
+      0x72aac7e0d09b46447f1ddb25ff1e3c6f5bb1eeada9d806a5aa54a291c08127a0,
+      0x2d4825ab834131eee12e9d953a4aaff73d349b95a7fae5000c7e33c972e25b32,
+      0x611e9fc37dbb2c9bc1ee9807022c219c23183b0895ca1740196035a77376d8a8,
+      0x157164848aecb8510afa40018d9d50e59fb3d576dbdefbe144ffe216348a964c,
+      0xeafd72ebdbecc17b0990e6a158006cee85f22cfe2844b645cac917e2731a3479,
+      0x674f84749b0b881666b8babd2d27ecdf824a920c2284059bf2bab833c357f5f4,
+      0x42b99082de8306631ec0057206947281fb9ae16f3b9122a5a4c36165b824bbb0,
+      0xb6cb3f5d7b72c321de53142c12309def6ace570ebde08d4f9c62b9121fe0d976,
+      0xdd5ddea3f3901dc618d1b5b39c04e6aa7c8181f4df2564f33a57bf635f48aca8,
+      0x31b9c405f8540a20604ed93c24d67ff3668bfc2271f5c626cdfe17db3fb24d4a,
+      0xfecf4d5190b0fc61862be6bd71d70cc8e724f33999bfcc5b235a27c3188d25eb,
+      0x43104d86560ebcfc0c45f45273db33a036e06b7e4c7019178fa0af2dd603f844,
+      0xfac015404d4d3dab64131bcdfed6f668c004e4048b7b0f9806ebb0f621a01b2d ]
+
+// The comb's points in Montgomery form, as ec_curve stores them (tx, ty).
+txC : [15]L8
+txC = [ limbs32 (montI (toInteger x)) | x <- combX ]
+
+tyC : [15]L8
+tyC = [ limbs32 (montI (toInteger y)) | y <- combY ]
+
+/* -- the C's computation ------------------------------------------------------------ */
+
+// ec_bits2int on a 32-byte digest: its big-endian limbs (no shift: P-256's
+// n has 256 bits). nreduce: less n once when at least n.
+bits2intC : [32][8] -> L8
+bits2intC h = fromBe h
+
+nreduceC : L8 -> L8
+nreduceC x = condSubN x nC
+
+// ninv (fx_inv_at at u64[4], the flag clear): x^(n - 2) by fx_pow over
+// mont_mul64; nmul (nmul_at): a b / R, times R^2 mod n / R.
+ninvC : L8 -> L8
+ninvC x = store64 (nPow (load64 x) nm2C (load64 r2nC) (load64 nC) n0i)
+
+nmulC : L8 -> L8 -> L8
+nmulC a b = store64 (nMulC (load64 a) (load64 b) (load64 r2nC) (load64 nC) n0i)
+
+// The comb's table in the engine (fx_comb_table): entry 0 at infinity
+// (0 : one : 0), entry t the affine point (tx[t - 1], ty[t - 1], one).
+combTab : Fe -> [16]Pt
+combTab one = [(zero, one, zero)] # [ (load64 x, load64 y, one) | x <- txC | y <- tyC ]
+
+// ec_mul2_vartime on P-256 (ec_mul2_at_vartime at u64[4]): the curve's
+// one is R mod p (ec_infinity's y), q into the engine's limbs, out again.
+mul2C : L8 -> PtC -> L8 -> PtC
+mul2C u1 (x, y, z) u2 = (store64 r.0, store64 r.1, store64 r.2)
+  where
+    one = load64 oneM
+    r = mul2P one (combTab one) u1 (mul2Odd one (toJacL (load64 x, load64 y, load64 z))) (wnafSt u2 257).2
+
+// ct_add on eight limbs: the sum and the carry out.
+addC : L8 -> L8 -> (L8, [32])
+addC a b = (reverse (split (drop`{1} s)), zext (take`{1} s))
+  where s = zext (val32 a) + zext (val32 b) : [257]
+
+// ec_x_is: x(p) mod n = r for a projective p, false at infinity: X = r Z,
+// or X = (r + n) Z when r + n < p.
+xIsC : PtC -> L8 -> Bit
+xIsC (px, py, pz) r =
+    if isZeroC pz == 1 then False
+    else if eqC (fmulC (toMontC r) pz) px == 1 then True
+    else if rn.1 != 0 \/ ltC rn.0 pC == 0 then False
+    else eqC (fmulC (toMontC rn.0) pz) px == 1
+  where rn = addC r nC
+
+// ecdsa_verify_digest with a 65-byte public key, a 32-byte digest and a
+// 64-byte r || s.
+verifyC : [65][8] -> [32][8] -> [64][8] -> Bit
+verifyC pk dg sig = if ~ okq \/ ~ okr \/ ~ oks then False else xIsC pt r
+  where
+    (q, okq) = decodeC pk
+    (r, okr) = scalarC (take`{32} sig)
+    (s, oks) = scalarC (drop`{32} sig)
+    e = nreduceC (bits2intC dg)
+    w = ninvC s
+    u1 = nmulC e w
+    u2 = nmulC r w
+    pt = mul2C u1 q u2
+
+/* -- the standard ---------------------------------------------------------------------- */
+
+// FIPS 186-5 §6.4.2's ECDSA signature verification on P-256 for a 32-byte
+// digest H (SHA-256's): the public key Q decoded as SEC 1 §2.3.4's
+// uncompressed point (on the curve, coordinates below p; P256Ecdh.cry's
+// decodePoint), r and s as 32-byte big-endian integers; reject unless 1
+// <= r, s <= n - 1; e the digest's integer (bits2int: n has 256 bits);
+// w = s^-1 mod n, computed as s^(n - 2) mod n (MontExpProof.cry's powMod;
+// for n prime, which p256_prime checks, it is the inverse: Fermat); u1 = e
+// w, u2 = r w mod n; R = [u1]G + [u2]Q (P256Ec.cry's law); reject at
+// infinity; accept exactly when x_R mod n = r.
+verifySpec : [65][8] -> [32][8] -> [64][8] -> Bit
+verifySpec pk dg sig = okq /\ inRange r /\ inRange s /\ ~ rr.0 /\ fromZ rr.1 % `N == r
+  where
+    (okq, q) = decodePoint pk
+    r = os2i (take`{32} sig)
+    s = os2i (drop`{32} sig)
+    inRange v = 1 <= v /\ v < `N
+    e = os2i dg
+    w = powModN s
+    u1 = (e * w) % `N
+    u2 = (r * w) % `N
+    rr = addA (mulA u1 gA) (mulA u2 q)
+
+powModN : Integer -> Integer
+powModN s = powMod s nm2C `N
