@@ -16,7 +16,7 @@
 module P256EcdsaCheck where
 
 import P256Ecdsa
-import P256EcdsaSign (signSpec, nonceFrom)
+import P256EcdsaSign (signSpec, nonceSpec)
 import P256Ecdh (decodePoint, os2i)
 import P256Ec
 import Primitive::Asymmetric::Signature::ECDSA::Instantiations::ECDSA_P256_SHA256 as CS
@@ -99,6 +99,6 @@ kTest : Integer
 kTest = toInteger 0xD16B6AE827F17175E040871A1C7EC3500192C4C92677336EC2537ACAEE0008E0
 
 signOK : Bit
-signOK = nonceFrom d dgSample 0 == kSample /\ signSpec d dgSample == sigSample
-    /\ nonceFrom d dgTest 0 == kTest /\ signSpec d dgTest == sigTest
+signOK = nonceSpec d dgSample == kSample /\ signSpec d dgSample == sigSample
+    /\ nonceSpec d dgTest == kTest /\ signSpec d dgTest == sigTest
     /\ verifySpec pk dgSample (signSpec d dgSample) /\ verifySpec pk dgTest (signSpec d dgTest)
