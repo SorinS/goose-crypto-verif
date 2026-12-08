@@ -73,9 +73,12 @@ recoverXL y xsign =
     else (True, if feIsOdd x1 != xsign then feNeg x1 else x1)
   where
     u = decUL y
-    x = candidateL y
-    vx2 = feMul (decVL y) (feSq x)
-    x1 = if feEq vx2 u then x else feMul x edSqrtM1
+    vx2 = feMul (decVL y) (feSq (candidateL y))
+    x1 = rootXL y
+
+rootXL : Fe -> Fe
+rootXL y = if feEq (feMul (decVL y) (feSq x)) (decUL y) then x else feMul x edSqrtM1
+  where x = candidateL y
 
 // ed_decode of 32 bytes: whether they decode, and the point (the neutral
 // element when they do not).

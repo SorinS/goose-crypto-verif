@@ -1,0 +1,145 @@
+/*
+ * Ed25519 signing as goose-crypto computes it (bignum/ed25519.goose's
+ * ed25519_public and ed25519_sign, through ed25519_key, ed_expand,
+ * ed_sign_key_dom and ed_hram), over the forms of the functions under
+ * them that the proofs here prove the C computes: SHA-512 (SHA512Hash.cry's
+ * hash512I), ed_mul_base (Ed25519Mul.cry's edMulBaseL, for the table
+ * ED_BTAB), ed_encode (Ed25519Codec.cry's edEncodeL), ed_reduce and
+ * ed_muladd (Ed25519Scalar.cry's edReduceL, edMulAddL); and the statements
+ * that take them to RFC 8032 §5.1.5 and §5.1.6 (Ed25519Rfc.cry's
+ * publicKey and sign).
+ */
+module Ed25519Sign where
+
+import X25519Proof (P)
+import Ed25519Point (Ext, ExtZ, fzExt, redExt)
+import Ed25519Mul (edMulBaseL)
+import Ed25519MulProof (leInt, tableOK)
+import Ed25519Group (Aff, bAff, affOf, mulAff)
+import SHA512Hash (hash512I, specHash512)
+import Ed25519Rfc
+import Ed25519Codec (edEncodeL)
+import Ed25519Scalar (edReduceL, edMulAddL, leI)
+
+/* -- the forms ---------------------------------------------------------------------------- */
+
+// ed_expand: the seed's digest; its first half with ed_expand's two masks
+// (the secret scalar), its second the nonce prefix.
+clampL : [32][8] -> [32][8]
+clampL a = update (update a 0 (a @ 0 && 248)) 31 ((a @ 31 && 127) || 64)
+
+expandL : [32][8] -> ([32][8], [32][8])
+expandL seed = (clampL (take`{32} h), drop`{32} h)
+  where h = hash512I seed
+
+// ed25519_public: the secret scalar times B, encoded.
+publicL : [3840][64] -> [32][8] -> [32][8]
+publicL tab seed = edEncodeL (edMulBaseL tab (expandL seed).0)
+
+// ed25519_sign: ed_hram(dom = "", ...) is SHA-512 of its parts, reduced;
+// r from prefix || M, k from R || A || M, S = (r + k a) mod L with a
+// reduced first.
+signL : {n} (fin n, 61 >= width (64 + n)) => [3840][64] -> [32][8] -> [n][8] -> [64][8]
+signL tab seed msg = rs # s
+  where
+    (a, prefix) = expandL seed
+    pk = edEncodeL (edMulBaseL tab a)
+    r = edReduceL (hash512I (prefix # msg))
+    rs = edEncodeL (edMulBaseL tab r)
+    k = edReduceL (hash512I (rs # pk # msg))
+    s = edMulAddL r k (edReduceL a)
+
+/* -- the statements ------------------------------------------------------------------------ */
+
+// For a table holding the multiples of B (ED_BTAB does: Ed25519GroupCheck.cry),
+// the public key and the signature are RFC 8032's.
+publicOK : [3840][64] -> [32][8] -> Bit
+publicOK tab seed = tableOK tab ==> publicL tab seed == publicKey seed
+
+signOK : {n} (fin n, 61 >= width (64 + n)) => [3840][64] -> [32][8] -> [n][8] -> Bit
+signOK tab seed msg = tableOK tab ==> signL tab seed msg == sign seed msg
+
+// The steps.
+
+// ed_expand's masks are §5.1.5's pruning.
+clampPrune : [32][8] -> Bit
+clampPrune a = clampL a == prune a
+
+// ed_mul_base then ed_encode: [k] B encoded (point_compress of point_mul),
+// for k below 2^255.
+encMulB : [3840][64] -> [32][8] -> Bit
+encMulB tab b = (tableOK tab /\ b @ 31 < 128) ==> edEncodeL (edMulBaseL tab b) == compress (mulB (leI b))
+
+// The bytes' integer, written as a sum (Ed25519MulProof.cry's leInt) and
+// as a number (leI, decodeInt).
+leIntI : [32][8] -> Bit
+leIntI b = leInt b == leI b /\ leI b == decodeInt b /\ leI b >= 0
+
+// Below 2^255: the top byte's top bit is clear.
+topClear : [32][8] -> Bit
+topClear b = leI b < 2 ^^ 255 ==> b @ 31 < 128
+
+// 32 bytes are their integer's encoding.
+encLe : [32][8] -> Bit
+encLe b = encodeInt (leI b) == b
+
+// k (a mod L) and k a are equal mod L.
+modMulL : Integer -> Integer -> Integer -> Integer -> Bit
+modMulL r k a a' = a' == a % `L ==> (r + k * a') % `L == (r + k * a) % `L
+
+modPlus : Integer -> Integer -> Bit
+modPlus x y = (x + `L * y) % `L == x % `L
+
+distribL : Integer -> Integer -> Integer -> Integer -> Bit
+distribL k a a' q = a == a' + `L * q ==> k * a == k * a' + `L * (k * q)
+
+// The clamped scalar is below 2^255.
+clampTop : [32][8] -> Bit
+clampTop a = clampL a @ 31 < 128
+
+/* -- signing's values, named ---------------------------------------------------------------- */
+
+// signL with SHA-512 as cryptol-specs computes it (which hash512I is at
+// the lengths proofs/sha512_hash_lengths.saw proves), value by value.
+sA : [32][8] -> [32][8]
+sA seed = clampL (take`{32} (specHash512 seed))
+
+sPre : [32][8] -> [32][8]
+sPre seed = drop`{32} (specHash512 seed)
+
+sPk : [3840][64] -> [32][8] -> [32][8]
+sPk tab seed = edEncodeL (edMulBaseL tab (sA seed))
+
+sR : {n} (fin n, 61 >= width (32 + n)) => [32][8] -> [n][8] -> [32][8]
+sR seed msg = edReduceL (specHash512 (sPre seed # msg))
+
+sRs : {n} (fin n, 61 >= width (32 + n)) => [3840][64] -> [32][8] -> [n][8] -> [32][8]
+sRs tab seed msg = edEncodeL (edMulBaseL tab (sR seed msg))
+
+sK : {n} (fin n, 61 >= width (64 + n)) => [3840][64] -> [32][8] -> [n][8] -> [32][8]
+sK tab seed msg = edReduceL (specHash512 (sRs tab seed msg # sPk tab seed # msg))
+
+sS : {n} (fin n, 61 >= width (64 + n)) => [3840][64] -> [32][8] -> [n][8] -> [32][8]
+sS tab seed msg = edMulAddL (sR seed msg) (sK tab seed msg) (edReduceL (sA seed))
+
+signS : {n} (fin n, 61 >= width (64 + n)) => [3840][64] -> [32][8] -> [n][8] -> [64][8]
+signS tab seed msg = sRs tab seed msg # sS tab seed msg
+
+// RFC 8032's sign, value by value.
+rA : [32][8] -> Integer
+rA seed = (expand seed).0
+
+rPk : [32][8] -> [32][8]
+rPk seed = compress (mulB (rA seed))
+
+rR : {n} (fin n, 61 >= width (32 + n)) => [32][8] -> [n][8] -> Integer
+rR seed msg = hashModL ((expand seed).1 # msg)
+
+rRs : {n} (fin n, 61 >= width (32 + n)) => [32][8] -> [n][8] -> [32][8]
+rRs seed msg = compress (mulB (rR seed msg))
+
+rK : {n} (fin n, 61 >= width (64 + n)) => [32][8] -> [n][8] -> Integer
+rK seed msg = hashModL (rRs seed msg # rPk seed # msg)
+
+signR : {n} (fin n, 61 >= width (64 + n)) => [32][8] -> [n][8] -> [64][8]
+signR seed msg = rRs seed msg # encodeInt ((rR seed msg + rK seed msg * rA seed) % `L)
