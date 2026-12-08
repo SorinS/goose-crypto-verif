@@ -395,9 +395,8 @@ What is checked rather than proved:
   in [1, n) and `rsa_blind_inverse` returns true with ri below n and r ri
   = 1 mod n (the first draw invertible; it inverts through BigInt's
   modinv, which no proof covers); r and ri are ghost values the theorems
-  quantify over (the C proofs take ri's facts as `rsa_blind_inverse`'s
-  assumed postcondition, `privI` takes r's range and ri's facts as
-  hypotheses).
+  quantify over (the C proofs take these as the two functions' assumed
+  postconditions; `privI` takes them as hypotheses).
   Signing (`rsa_sign`, `rsa_pss_sign`) rests on these, and ASSUMES libc's
   `__memmove_chk` (clang's fortified memmove) copies as memmove does.
 - PSS and OAEP (`rsa_pss`, `rsa_pss_sign`, `rsa_oaep`) prove SHA-256's C
