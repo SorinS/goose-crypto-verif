@@ -1,0 +1,82 @@
+/*
+ * Ed25519Rfc.cry against RFC 8032 §7.1's test vectors, by evaluation (not
+ * a SAW proof; Cryptol computes each Bit). Run:
+ *
+ *   cd specs && CRYPTOLPATH=.:cryptol-specs cryptol -b Ed25519RfcCheck.icry
+ *
+ *   - TEST 1, 2 and 3 of RFC 8032 §7.1 (messages of 0, 1 and 2 octets),
+ *     and three more (messages of 32, 64 and 200 octets) from
+ *     goose-crypto's bignum/test/vectors/ed25519.txt, which its
+ *     scripts/crypto_vectors.py checks against OpenSSL: the public key,
+ *     the signature, both verifications, and their refusals of the
+ *     message, R and S changed (and of S + L);
+ *   - decoding: §5.1.3's text and §6's recover_x agree on the keys and on
+ *     the R of each signature; it refuses y = p (not canonical), x = 0 with
+ *     the sign bit set, and a y with no x; it inverts encoding.
+ */
+module Ed25519RfcCheck where
+
+import X25519Proof (P)
+import Ed25519Group (powBits)
+import Ed25519Rfc
+
+rfcTest1 : ([32][8], [0][8], [32][8], [64][8])
+rfcTest1 = (split 0x9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60, [], split 0xd75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a, split 0xe5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b)
+
+rfcTest2 : ([32][8], [1][8], [32][8], [64][8])
+rfcTest2 = (split 0x4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb, split 0x72, split 0x3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c, split 0x92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00)
+
+rfcTest3 : ([32][8], [2][8], [32][8], [64][8])
+rfcTest3 = (split 0xc5aa8df43f9f837bedb7442f31dcb7b166d38535076f094b85ce3a2e0b4458f7, split 0xaf82, split 0xfc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025, split 0x6291d657deec24024827e69c3abe01a30ce548a284743a445e3680d7db5ac3ac18ff9b538d16f290ae67f760984dc6594a7c15e9716ed28dc027beceea1ec40a)
+
+vec32 : ([32][8], [32][8], [32][8], [64][8])
+vec32 = (split 0xfb063ac7c1c86d52b84b03e12cc47f10125e942c305fefc41b9ed2679c9686c4, split 0x4be07a3077666449addfd8b7f6138f25f07bae71a9ac40a21321b3ad9e30bf02, split 0xab9b807643b48b51c8892a6c3689f7c70e836162fd549f432cd819930bb6c1fa, split 0xa5fe46b332b4a9b5d3d4a270cd534dc21c5a40d1997411b6506027a965d28331c869953dd36be9adea1d3aa80c92da8b88c4d55fe495e8530efeac5a60cd0209)
+
+vec64 : ([32][8], [64][8], [32][8], [64][8])
+vec64 = (split 0x71a7a00960f847357a7959f18123d961c9ea82e0dbe25d3eb49d696fe76b32d9, split 0x9e281031e79035625808f17de5cee08b90a3411bb8553f4f2b1fc2db8c7fa5e94278f67851e1bec364f72652a9b613a4a919396443f2354aef4fb9456500b8d2, split 0x80a53512ff846495437a03ae961e87fca3ed2583d5d1de8ce6b42e4a4e1478e5, split 0x327e479302978f6282bf1eca691db259f9d4f674cde98fb2fc5413d56a69ab8fda5fdf57a42d91f4b7260313534d55e97f407af0a5980b3d4287a825584f990f)
+
+vec200 : ([32][8], [200][8], [32][8], [64][8])
+vec200 = (split 0x9e179f9cab2d4025b1123d62f8ddd152fdb72847eefada67b00df06b66d0c8df, split 0x4de09755196d2035033449faa94e76abeef8f5c6a17533c46128c9868f2e54a0c1f92c8d23d286ef1b6beb6d8182e3798c3907a73fe1ef35d695ec9a5d642e7981c5497c3efe8440b973b00556cc8f7ee8837692423f9fdfd33d0980c8c9af411558b1003af3c71e4f5b514e5828c7b1626c92a60c7d8af7abc3f85e9279ba5f265defb0f4f778f098e14b9caefb2e6eb9243536e582b3fb8c02c3ecd6c5a9e0fa53b53545dbe433aef4f7470d036b5a07d0349917edbbb6406fbeac83eaae9a4bd6c29228da629b, split 0x8398bf1c8175ebfa67de9c5ea17066de635631636a5c3025edcea13379a5555c, split 0xfa21f54cc833010b085a0cb4147d560dc1d7f6ff21994d1e2410d9a8d353da2a3d1dc58f4ac226b2afdf219659885e3b958248c4ac39501a4dd9e5c4f3b5a70b)
+
+/* -- the checks ---------------------------------------------------------------------------- */
+
+vecOK : {n} (fin n, 61 >= width (64 + n)) => ([32][8], [n][8], [32][8], [64][8]) -> Bit
+vecOK (seed, msg, pk, sig) =
+    publicKey seed == pk /\ sign seed msg == sig /\
+    verifyRfc pk msg sig /\ verifyRfc6 pk msg sig /\
+    ~ verifyRfc pk msg sigR /\ ~ verifyRfc6 pk msg sigR /\
+    ~ verifyRfc pk msg sigS /\ ~ verifyRfc6 pk msg sigS /\
+    ~ verifyRfc pk msg sigL /\ ~ verifyRfc6 pk msg sigL /\
+    (`n == 0 \/ (~ verifyRfc pk msgX sig /\ ~ verifyRfc6 pk msgX sig)) /\
+    decodePoint pk == decodePy pk /\ decodePoint (take`{32} sig) == decodePy (take`{32} sig) /\
+    decodePoint pk == (True, d.1) /\ encodePoint d.1 == pk
+  where
+    sigR = update sig 3 (sig @ 3 ^ 0x10)
+    sigS = update sig 40 (sig @ 40 ^ 0x01)
+    sigL = take`{32} sig # encodeInt (decodeInt (drop`{32} sig) + `L)
+    msgX = if `n == 0 then msg else update msg 0 (msg @ 0 ^ 0x80)
+    d = decodePoint pk
+
+vectorsOK : Bit
+vectorsOK = vecOK rfcTest1 /\ vecOK rfcTest2 /\ vecOK rfcTest3 /\ vecOK vec32 /\ vecOK vec64 /\ vecOK vec200
+
+// 2^((p - 1)/4) squares to -1.
+sqrtM1OK : Bit
+sqrtM1OK = sqrtM1Rfc * sqrtM1Rfc == -1
+
+// Refusals: y = p, y = p + 1 (not canonical); y = 1 (x = 0) with the
+// sign bit set, accepted without it; y = 2 (no x: (y^2 - 1)/(d y^2 + 1)
+// not a square), checked to be no square by Euler's criterion.
+yEnc : Bit -> Integer -> [32][8]
+yEnc x0 y = reverse (split ([x0] # (fromInteger y : [255])))
+
+refusalsOK : Bit
+refusalsOK = ~ (decodePoint (yEnc False `P)).0 /\ ~ (decodePoint (yEnc False (`P + 1))).0 /\
+             ~ (decodePoint (yEnc True 1)).0 /\ decodePoint (yEnc False 1) == (True, (0, 1)) /\
+             ~ (decodePoint (yEnc False 2)).0 /\ ~ (decodePy (yEnc False 2)).0 /\
+             powBits x2 (fromInteger ((`P - 1) / 2)) == -1
+  where x2 = (3 : Z P) * recip (dRfc4 + 1)
+        dRfc4 = (37095705934669439343138083508754565189542113879843219016388785533085940283555 : Z P) * 4
+
+allOK : Bit
+allOK = vectorsOK /\ sqrtM1OK /\ refusalsOK

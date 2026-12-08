@@ -1,0 +1,9 @@
+// Ed25519's public key and signing against RFC 8032 §5.1.5 and §5.1.6
+// (Cryptol level), signing for messages of 0 to 111 bytes; one of four
+// proofs that share proofs/ed25519_sign_rfc_common.saw (included).
+
+include "ed25519_sign_rfc_common.saw";
+
+for (eval_list {{ [0 .. 111] : [112][16] }}) (\nn -> sign_at (eval_int nn));
+
+print "Proved: Ed25519Sign.cry's forms of goose-crypto's ed25519_public and ed25519_sign are RFC 8032's public key (§5.1.5) and signature (§5.1.6) for every 32-byte seed and every message of 0 to 111 bytes, for a table that holds the multiples of B; given fieldInv, complete, groupHom and mulInt through the cited theorems";

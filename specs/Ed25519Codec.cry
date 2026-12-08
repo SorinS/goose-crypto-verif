@@ -1,0 +1,99 @@
+/*
+ * Ed25519's point encoding and decoding as goose-crypto computes them
+ * (bignum/ed25519.goose's ed_encode, ed_decode, with fe_pow22523, fe_eq,
+ * fe_is_odd): the C's steps over X25519Limbs.cry's field operations, so
+ * that proofs/ed25519_codec.saw only matches them, and the statements
+ * proofs/ed25519_codec_rfc.saw proves to take them to RFC 8032 §5.1.2 and
+ * §5.1.3 (Ed25519Rfc.cry's compress and decodePoint).
+ */
+module Ed25519Codec where
+
+import X25519Limbs
+import X25519Proof (P, fz, reduced, b54, le32, zmul, zsq, sqnZ, invTraceZ, invChainZ)
+import Ed25519Point (Ext, ExtZ, fzExt, redExt, dRfc)
+import Ed25519Mul (feNeg, feOneL, feZeroL, edIdentityL)
+import Ed25519Group (Aff, powBits, inv, affOf, affO, onCurve, ext)
+import Ed25519Rfc
+
+/* -- the constants ------------------------------------------------------------------------- */
+
+// ED_D (d) and ED_SQRTM1 (2^((p - 1)/4)), as the source writes them.
+edD : Fe
+edD = [929955233495203, 466365720129213, 1662059464998953, 2033849074728123, 1442794654840575]
+
+edSqrtM1 : Fe
+edSqrtM1 = [1718705420411056, 234908883556509, 2233514472574048, 2117202627021982, 765476049583133]
+
+/* -- the limb forms ------------------------------------------------------------------------ */
+
+// fe_pow22523: z^(2^252 - 3), the inversion chain's values to 2^250 - 1,
+// two squarings, times z.
+fePow22523 : Fe -> Fe
+fePow22523 z = feMul (feSqn`{2} (invTrace z @ 10)) z
+
+// fe_eq: the canonical encodings compared (memcmp).
+feEq : Fe -> Fe -> Bit
+feEq f g = feToBytes f == feToBytes g
+
+// fe_is_odd: the canonical encoding's lowest bit.
+feIsOdd : Fe -> [64]
+feIsOdd f = zext ((feToBytes f @ 0) && 1)
+
+// ed_encode: y / z encoded, with x / z's lowest bit as bit 255.
+edEncodeL : Ext -> [32][8]
+edEncodeL (x, y, z, t) = update s 31 (s @ 31 || (drop`{56} (feIsOdd xa) << 7))
+  where
+    zi = feInvert z
+    xa = feMul x zi
+    s = feToBytes (feMul y zi)
+
+// ed_decode's steps from y: u = y^2 - 1, v = d y^2 + 1, v^3, v^7, and
+// the candidate root u v^3 (u v^7)^((p - 5)/8).
+decUL : Fe -> Fe
+decUL y = feSub (feSq y) feOneL
+
+decVL : Fe -> Fe
+decVL y = feAdd (feMul edD (feSq y)) feOneL
+
+decV3L : Fe -> Fe
+decV3L v = feMul (feSq v) v
+
+decV7L : Fe -> Fe
+decV7L v = feMul (feSq (decV3L v)) v
+
+candidateL : Fe -> Fe
+candidateL y = feMul (feMul (decUL y) (decV3L (decVL y))) (fePow22523 (feMul (decUL y) (decV7L (decVL y))))
+
+// ed_decode's root: from y and the sign bit x_0 (0 or 1), whether there
+// is one, and it.
+recoverXL : Fe -> [64] -> (Bit, Fe)
+recoverXL y xsign =
+    if ~ (feEq vx2 u) /\ ~ (feEq vx2 (feNeg u)) then (False, feZeroL)
+    else if feToBytes x1 == zero /\ xsign == 1 then (False, feZeroL)
+    else (True, if feIsOdd x1 != xsign then feNeg x1 else x1)
+  where
+    u = decUL y
+    vx2 = feMul (decVL y) (feSq (candidateL y))
+    x1 = rootXL y
+
+rootXL : Fe -> Fe
+rootXL y = if feEq (feMul (decVL y) (feSq x)) (decUL y) then x else feMul x edSqrtM1
+  where x = candidateL y
+
+// ed_decode of 32 bytes: whether they decode, and the point (the neutral
+// element when they do not).
+edDecodeL : [32][8] -> (Bit, Ext)
+edDecodeL s =
+    if ~ (feToBytes y == ys) then (False, edIdentityL)
+    else if r.0 then (True, (r.1, y, feOneL, feMul r.1 y)) else (False, edIdentityL)
+  where
+    ys = update s 31 (s @ 31 && 127)
+    y = feFromBytes ys
+    r = recoverXL y (zext (s @ 31 >> 7))
+
+/* -- in Z p ---------------------------------------------------------------------------------- */
+
+// fe_pow22523 in Z p, for limbs below 2^54: the chain's value 10
+// (z^(2^250 - 1)) squared twice, times z; reduced.
+pow22523Zp : Fe -> Bit
+pow22523Zp z = b54 z ==> (fz (fePow22523 z) == zmul (sqnZ`{2} (invTraceZ (fz z) @ 10)) (fz z) /\ reduced (fePow22523 z))

@@ -1,0 +1,23 @@
+/*
+ * goose-crypto's ed_naf_vartime (bignum/ed25519.goose), the width-w NAF
+ * of a scalar below 2^255, as its loop computes it: a position at a time,
+ * a digit where the window (with the carry) is odd, then w positions on.
+ * No proof uses it yet: SAW did not finish executing the C's loop against
+ * it (VERIFIED.md, Ed25519's row under "Not verified yet"); it is the form
+ * the next step targets.
+ */
+module Ed25519Naf where
+
+// nafL k w: the digits, as the C's i8[256].
+nafL : [32][8] -> [64] -> [256][8]
+nafL k w = (foldl step (0, 0, zero) [0 .. 255 : [64]]).2
+  where
+    x = zext (join (reverse k)) : [320]
+    width = (1 : [64]) << w
+    step : ([64], [64], [256][8]) -> [64] -> ([64], [64], [256][8])
+    step (carry, nxt, naf) pos =
+        if pos < nxt then (carry, nxt, naf)
+        else if window && 1 == 0 then (carry, pos + 1, naf)
+        else if window < width / 2 then (0, pos + w, update naf pos (drop window))
+        else (1, pos + w, update naf pos (drop (window - width)))
+      where window = carry + (drop`{256} (x >> pos) && (width - 1))

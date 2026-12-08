@@ -1,0 +1,7 @@
+:l Ed25519SignCheck.cry
+:eval formOK rfcTest1
+:eval formOK rfcTest2
+:eval formOK rfcTest3
+:eval formOK vec32
+:eval formOK vec64
+:eval formOK vec200

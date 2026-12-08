@@ -1,0 +1,19 @@
+/*
+ * Ed25519Sign.cry's forms of goose-crypto's ed25519_public and
+ * ed25519_sign, with the program's table ED_BTAB (Ed25519Table.cry),
+ * against RFC 8032 §7.1's test vectors (and the three longer ones
+ * Ed25519RfcCheck.cry has), by evaluation (not a SAW proof). Run:
+ *
+ *   cd specs && CRYPTOLPATH=.:cryptol-specs cryptol -b Ed25519SignCheck.icry
+ */
+module Ed25519SignCheck where
+
+import Ed25519Table (edBtab)
+import Ed25519Sign
+import Ed25519RfcCheck
+
+formOK : {n} (fin n, 61 >= width (64 + n)) => ([32][8], [n][8], [32][8], [64][8]) -> Bit
+formOK (seed, msg, pk, sig) = publicL edBtab seed == pk /\ signL edBtab seed msg == sig
+
+formsOK : Bit
+formsOK = formOK rfcTest1 /\ formOK rfcTest2 /\ formOK rfcTest3 /\ formOK vec32 /\ formOK vec64 /\ formOK vec200

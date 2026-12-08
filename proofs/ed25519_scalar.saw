@@ -1,0 +1,299 @@
+// Ed25519's scalars mod L (goose-crypto's sc_load, sc_store, sc_cond_sub,
+// sc_mont_mul, sc_add, ed_reduce, ed_muladd, and le_limbs and ct_lt, the
+// check S < L), in two parts:
+//
+//   1. on harness/ed25519d.goose's bitcode, the C computes
+//      specs/Ed25519Scalar.cry's forms, one function at a time with the
+//      callees as overrides (cpu::mul_wide, cpu::add_carry,
+//      cpu::sub_borrow, as proofs/mont_common.saw specifies them);
+//      sc_mont_mul's form is MontLimbs.cry's montMul64 with L's constants,
+//      sc_cond_sub's condSub64;
+//   2. the forms compute mod L (Ed25519Scalar.cry's statements): from
+//      proofs/mont.saw's theorems at 4 limbs (montMulW, condSubI, for any
+//      modulus, CITED) and the integer values of add_carry's steps
+//      (proofs/mont_common.saw's addCarryI, CITED), with L's constants
+//      (SC_L, SC_M0I, SC_R, SC_R2, ED_L) evaluated.
+//
+// The constants are assumed in the table the program's start-up fills, as
+// the source writes them, and proved here to be L, R mod L, R^2 mod L and
+// -1/L mod 2^64. Admits only what the cited theorems do: mulInt.
+//
+// Build: GOOSE_FLAGS="--no-inline-fns -O0" scripts/bitcode.sh ed25519d
+
+enable_experimental;
+import "../specs/Poly1305Limbs.cry" (mul128, mulWide);
+import "../specs/Poly1305Proof.cry" (ti);
+import "../specs/MontLimbs.cry";
+import "../specs/MontProof.cry";
+import "../specs/Ed25519Scalar.cry";
+
+md <- llvm_load_module "../build/ed25519d.bc";
+let i32 = llvm_int 32;
+let i64 = llvm_int 64;
+let byte = llvm_int 8;
+let cstep name thing = do { print (str_concat "-- " name); time thing; };
+
+/* -- part 1: the C ---------------------------------------------------------------- */
+
+let limbs_t n = llvm_alias (str_concat "struct.a" (str_concat (show n) "_u64"));
+let limbs_val x = llvm_struct_value [llvm_term x];
+let limbs_in name = do {
+    x <- llvm_fresh_var name (llvm_array 4 i64);
+    p <- llvm_alloc_readonly_aligned 1 (limbs_t 4);
+    llvm_points_to p (limbs_val x);
+    return (x, p);
+};
+let bytes_in name n = do {
+    x <- llvm_fresh_var name (llvm_array n byte);
+    p <- llvm_alloc_readonly_aligned 1 (llvm_array n byte);
+    llvm_points_to p (llvm_term x);
+    return (x, p);
+};
+
+// The constants, in goose's struct of globals (pre and post).
+let glob f = llvm_field (llvm_global "gs_globals_main") f;
+let consts = do {
+    llvm_points_to (llvm_field (glob "bignum_SC_L_g6") "e") (llvm_term {{ scL }});
+    llvm_points_to (glob "bignum_SC_M0I_g6") (llvm_term {{ scM0I }});
+    llvm_points_to (llvm_field (glob "bignum_SC_R_g6") "e") (llvm_term {{ scR }});
+    llvm_points_to (llvm_field (glob "bignum_SC_R2_g6") "e") (llvm_term {{ scR2 }});
+    llvm_points_to (llvm_field (glob "bignum_ED_L_g6") "e") (llvm_term {{ edL }});
+};
+let globals_pre = do { llvm_alloc_global "gs_globals_main"; consts; };
+
+let mul_wide_spec = do {
+    a <- llvm_fresh_var "a" i64;
+    b <- llvm_fresh_var "b" i64;
+    lo <- llvm_alloc_aligned 1 i64;
+    llvm_execute_func [llvm_term a, llvm_term b, lo];
+    llvm_points_to lo (llvm_term {{ (mulWide a b).1 }});
+    llvm_return (llvm_term {{ (mulWide a b).0 }});
+};
+let carry_spec f = do {
+    a <- llvm_fresh_var "a" i64;
+    b <- llvm_fresh_var "b" i64;
+    c <- llvm_fresh_var "c" i64;
+    k <- llvm_alloc_aligned 1 i64;
+    llvm_execute_func [llvm_term a, llvm_term b, llvm_term c, k];
+    llvm_points_to k (llvm_term {{ (f a b c).1 }});
+    llvm_return (llvm_term {{ (f a b c).0 }});
+};
+let cond_sub_spec = do {
+    globals_pre;
+    x <- llvm_fresh_var "r" (llvm_array 4 i64);
+    rp <- llvm_alloc_aligned 1 (limbs_t 4);
+    llvm_points_to rp (limbs_val x);
+    hi <- llvm_fresh_var "hi" i64;
+    llvm_execute_func [rp, llvm_term hi];
+    consts;
+    llvm_points_to rp (limbs_val {{ scCondSub x hi }});
+};
+let limbs2_spec f = do {
+    globals_pre;
+    (a, ap) <- limbs_in "a";
+    (b, bp) <- limbs_in "b";
+    out <- llvm_alloc_aligned 1 (limbs_t 4);
+    llvm_execute_func [out, ap, bp];
+    consts;
+    llvm_points_to out (limbs_val {{ f a b }});
+};
+// sc_mont_mul(a, &SC_R) and sc_mont_mul(a, &SC_R2): b is the global
+// itself (a pointer into the struct of globals), as ed_reduce and
+// ed_muladd pass it.
+let mul_glob_spec f c = do {
+    globals_pre;
+    (a, ap) <- limbs_in "a";
+    out <- llvm_alloc_aligned 1 (limbs_t 4);
+    llvm_execute_func [out, ap, glob f];
+    consts;
+    llvm_points_to out (limbs_val {{ scMontMul a c }});
+};
+let load_spec = do {
+    (b, bp) <- bytes_in "b" 32;
+    out <- llvm_alloc_aligned 1 (limbs_t 4);
+    llvm_execute_func [out, bp, llvm_term {{ 32 : [64] }}];
+    llvm_points_to out (limbs_val {{ scLoad b }});
+};
+let store_spec = do {
+    (a, ap) <- limbs_in "a";
+    out <- llvm_alloc_aligned 1 (llvm_alias "struct.a32_u8");
+    llvm_execute_func [out, ap];
+    llvm_points_to (llvm_field out "e") (llvm_term {{ scStore a }});
+};
+let reduce_spec n = do {
+    globals_pre;
+    (x, xp) <- bytes_in "x" n;
+    out <- llvm_alloc_aligned 1 (llvm_alias "struct.a32_u8");
+    llvm_execute_func [out, xp, llvm_term {{ `n : [64] }}];
+    consts;
+    llvm_points_to (llvm_field out "e") (llvm_term {{ edReduceL`{n} x }});
+};
+let muladd_spec = do {
+    globals_pre;
+    (r, rp) <- bytes_in "r" 32;
+    (k, kp) <- bytes_in "k" 32;
+    (a, ap) <- bytes_in "a" 32;
+    out <- llvm_alloc_aligned 1 (llvm_alias "struct.a32_u8");
+    let n = llvm_term {{ 32 : [64] }};
+    llvm_execute_func [out, rp, n, kp, n, ap, n];
+    consts;
+    llvm_points_to (llvm_field out "e") (llvm_term {{ edMulAddL r k a }});
+};
+let le_limbs_spec = do {
+    (b, bp) <- bytes_in "b" 32;
+    out <- llvm_alloc_aligned 1 (llvm_alias "struct.a8_u32");
+    llvm_execute_func [out, bp, llvm_term {{ 32 : [64] }}];
+    llvm_points_to (llvm_field out "e") (llvm_term {{ leLimbs b }});
+};
+let ct_lt_spec = do {
+    a <- llvm_fresh_var "a" (llvm_array 8 i32);
+    ap <- llvm_alloc_readonly_aligned 1 (llvm_array 8 i32);
+    llvm_points_to ap (llvm_term a);
+    b <- llvm_fresh_var "b" (llvm_array 8 i32);
+    bp <- llvm_alloc_readonly_aligned 1 (llvm_array 8 i32);
+    llvm_points_to bp (llvm_term b);
+    let n = llvm_term {{ 8 : [64] }};
+    llvm_execute_func [ap, n, bp, n];
+    llvm_return (llvm_term {{ ctLt a b }});
+};
+
+smw <- cstep "cpu::mul_wide" (llvm_verify md "cpu_mul_wide_g3" [] true mul_wide_spec (w4_unint_z3 []));
+sac <- cstep "cpu::add_carry" (llvm_verify md "cpu_add_carry_g3" [] true (carry_spec {{ addCarry3 }}) (w4_unint_z3 []));
+ssb <- cstep "cpu::sub_borrow" (llvm_verify md "cpu_sub_borrow_g3" [] true (carry_spec {{ subBorrow3 }}) (w4_unint_z3 []));
+let c_tac = w4_unint_z3 ["mulWide", "addCarry3", "subBorrow3", "scCondSub", "scMontMul", "scAdd", "scLoad", "scStore"];
+scs <- cstep "sc_cond_sub" (llvm_verify md "bignum_sc_cond_sub_g6" [ssb] true cond_sub_spec (w4_unint_z3 ["subBorrow3"]));
+let row_tac = w4_unint_z3 ["mulWide", "addCarry3", "subBorrow3", "condSub64"];
+smm <- cstep "sc_mont_mul" (llvm_verify md "bignum_sc_mont_mul_g6_30" [smw, sac, scs] true (limbs2_spec {{ scMontMul }}) row_tac);
+smm_r <- cstep "sc_mont_mul by SC_R" (llvm_verify md "bignum_sc_mont_mul_g6_30" [smw, sac, scs] true (mul_glob_spec "bignum_SC_R_g6" {{ scR }}) row_tac);
+smm_r2 <- cstep "sc_mont_mul by SC_R2" (llvm_verify md "bignum_sc_mont_mul_g6_30" [smw, sac, scs] true (mul_glob_spec "bignum_SC_R2_g6" {{ scR2 }}) row_tac);
+sadd <- cstep "sc_add" (llvm_verify md "bignum_sc_add_g6" [sac, scs] true (limbs2_spec {{ scAdd }}) row_tac);
+sld <- cstep "sc_load" (llvm_verify md "bignum_sc_load_g6_29" [] true load_spec (w4_unint_z3 []));
+sst <- cstep "sc_store" (llvm_verify md "bignum_sc_store_g6" [] true store_spec (w4_unint_z3 []));
+// At 32 bytes the high half is zero, and SAW evaluates sc_mont_mul's
+// override at it: its value, by evaluation.
+zero_hi <- cstep "the high half of 32 bytes, times R^2 / R" (prove_print (w4_unint_z3 []) {{ scMontMul (scLoad zero) scR2 == zero }});
+sred <- for [32, 64] (\n -> cstep (str_concat "ed_reduce, bytes: " (show n))
+    (llvm_verify md "bignum_ed_reduce_g6_28" [smm_r, smm_r2, sadd, sld, sst] true (reduce_spec n) (do { goal_insert zero_hi; c_tac; })));
+smuladd <- cstep "ed_muladd" (llvm_verify md "bignum_ed_muladd_g6_37" [smm, smm_r2, sadd, sld, sst] true muladd_spec c_tac);
+slel <- cstep "le_limbs" (llvm_verify md "bignum_le_limbs_g6" [] true le_limbs_spec (w4_unint_z3 []));
+sctlt <- cstep "ct_lt" (llvm_verify md "bignum_ct_lt_g6" [] true ct_lt_spec (w4_unint_z3 []));
+
+/* -- part 2: mod L ---------------------------------------------------------------- */
+
+let step name tac goal = do { print (str_concat "-- " name); time (prove_print tac goal); };
+let cite file goal = prove_print (admit file) goal;
+mont_w <- cite "proofs/mont.saw: montMulW at 4 limbs" {{ \(a : [4][64]) b mm m0i -> montMulW a b mm m0i }};
+cond_i <- cite "proofs/mont.saw: condSubI at 4 limbs" {{ \(r : [4][64]) hi mm -> condSubI r hi mm }};
+ac_int <- cite "proofs/mont_common.saw: add_carry's value (addCarryI)" {{ \a b c -> addCarryI a b c }};
+cbit_le <- cite "proofs/mont_common.saw: a carry's value as a carry in" {{ \(k : [64]) -> ti k <= 1 ==> cbitI k == ti k }};
+
+s_consts <- step "L's constants" (w4_unint_z3 []) {{ scConsts }};
+val_range <- step "a 4-limb value's range" (do { unfolding ["valRange", "valN", "ti"]; w4_unint_z3 []; }) {{ \(x : [4][64]) -> valRange x }};
+load_val <- step "sc_load is the bytes' integer" (do { unfolding ["loadVal", "valN", "scLoad", "leI", "ti"]; w4_unint_z3 []; }) {{ \b -> loadVal b }};
+store_val <- step "sc_store is the limbs' integer" (do { unfolding ["storeVal", "valN", "scStore", "leI", "ti"]; w4_unint_z3 []; }) {{ \a -> storeVal a }};
+lt_bv <- step "ct_lt of le_limbs and ED_L: S < L as 256 bits" (do { unfolding ["ctLt", "leLimbs", "edL"]; w4_unint_z3 []; })
+    {{ \(s : [32][8]) -> (ctLt (leLimbs s) edL != 0) == (join (reverse s) < (`L : [256])) }};
+lt_ok <- step "the check S < L" (do {
+    s <- goal_intro "s";
+    goal_insert_and_specialize lt_bv [s];
+    unfolding ["ltOK", "leI"];
+    w4_unint_z3 ["ctLt", "leLimbs"];
+  }) {{ \s -> ltOK s }};
+ti0 <- step "zero's value" (do { unfolding ["ti"]; w4_unint_z3 []; }) {{ ti (0 : [64]) == 0 }};
+add_row <- step "sc_add's sum and carry" (do {
+    a <- goal_intro "a"; b <- goal_intro "b";
+    goal_insert ti0;
+    for (eval_list {{ [0 .. 3] : [4][8] }}) (\i -> do {
+        let c = {{ addCarries a b @ i }};
+        goal_insert_and_specialize ac_int [{{ a @ i }}, {{ b @ i }}, c];
+        goal_insert_and_specialize cbit_le [c];
+    });
+    unfolding ["addRowI", "addRow", "stateVal", "valN", "addCarryI"];
+    w4_unint_z3 ["ti", "addCarry3", "cbitI"];
+  }) {{ \a b -> addRowI a b }};
+add_ok <- step "sc_add is (a + b) mod L" (do {
+    a <- goal_intro "a"; b <- goal_intro "b";
+    goal_insert_and_specialize add_row [a, b];
+    goal_insert_and_specialize cond_i [{{ (addRow a b).0 }}, {{ (addRow a b).1 }}, {{ scL }}];
+    goal_insert_and_specialize val_range [a];
+    goal_insert_and_specialize val_range [b];
+    goal_insert s_consts;
+    unfolding ["addOK", "scAdd", "scCondSub", "addRowI", "condSubI", "valRange", "scConsts", "stateVal"];
+    w4_unint_z3 ["valN", "ti", "addRow", "condSub64"];
+  }) {{ \a b -> addOK a b }};
+mul_ok <- step "sc_mont_mul is a b / R mod L" (do {
+    a <- goal_intro "a"; b <- goal_intro "b";
+    goal_insert_and_specialize mont_w [a, b, {{ scL }}, {{ scM0I }}];
+    goal_insert s_consts;
+    unfolding ["mulOK", "scMontMul", "montMulW", "montPre", "scConsts"];
+    w4_unint_z3 ["valN", "montMul64", "montMulK"];
+  }) {{ \a b -> mulOK a b }};
+red_r <- step "times R: the same mod L" (do { unfolding ["redR"]; w4_unint_z3 []; }) {{ \v x k -> redR v x k }};
+red_r2 <- step "times R^2: the same mod L" (do { unfolding ["redR2"]; w4_unint_z3 []; }) {{ \v x k -> redR2 v x k }};
+sum_mod <- step "a sum mod L" (do { unfolding ["sumMod"]; w4_unint_z3 []; }) {{ \u v x y q1 q2 -> sumMod u v x y q1 q2 }};
+mod_add <- step "equal up to a multiple of L, plus the same" (do { unfolding ["modAdd"]; w4_unint_z3 []; }) {{ \x u y q -> modAdd x u y q }};
+split_64 <- step "64 bytes' integer from its halves" (do { unfolding ["split64", "leI"]; w4_unint_z3 []; }) {{ \w -> split64 w }};
+let pad_at n = step (str_concat "zero bytes above, bytes: " (show n)) (do { unfolding ["padZero"]; w4_unint_z3 []; }) {{ \(x : [n][8]) -> padZero x }};
+
+// ed_reduce: lo = wl R / R, hi = wh R^2 / R, each below L and the same
+// mod L as wl and wh R; their sum mod L, stored.
+let reduce_at n = do {
+    pad <- pad_at n;
+    step (str_concat "ed_reduce is x mod L, bytes: " (show n)) (do {
+        x <- goal_intro "x";
+        let w = {{ x # zero : [64][8] }};
+        let wl = {{ scLoad (take`{32} (x # zero : [64][8])) }};
+        let wh = {{ scLoad (drop`{32} (x # zero : [64][8])) }};
+        let lo = {{ scMontMul (scLoad (take`{32} (x # zero : [64][8]))) scR }};
+        let hi = {{ scMontMul (scLoad (drop`{32} (x # zero : [64][8]))) scR2 }};
+        goal_insert s_consts;
+        goal_insert_and_specialize pad [x];
+        goal_insert_and_specialize split_64 [w];
+        goal_insert_and_specialize load_val [{{ take`{32} (x # zero : [64][8]) }}];
+        goal_insert_and_specialize load_val [{{ drop`{32} (x # zero : [64][8]) }}];
+        goal_insert_and_specialize mul_ok [wl, {{ scR }}];
+        goal_insert_and_specialize mul_ok [wh, {{ scR2 }}];
+        goal_insert_and_specialize red_r [{{ valN (scLoad (take`{32} (x # zero : [64][8]))) }}, {{ valN (scMontMul (scLoad (take`{32} (x # zero : [64][8]))) scR) }},
+                                           {{ montMulK (scLoad (take`{32} (x # zero : [64][8]))) scR scL scM0I }}];
+        goal_insert_and_specialize red_r2 [{{ valN (scLoad (drop`{32} (x # zero : [64][8]))) }}, {{ valN (scMontMul (scLoad (drop`{32} (x # zero : [64][8]))) scR2) }},
+                                            {{ montMulK (scLoad (drop`{32} (x # zero : [64][8]))) scR2 scL scM0I }}];
+        let q1 = {{ qR (valN (scLoad (take`{32} (x # zero : [64][8])))) (valN (scMontMul (scLoad (take`{32} (x # zero : [64][8]))) scR)) (montMulK (scLoad (take`{32} (x # zero : [64][8]))) scR scL scM0I) }};
+        let q2 = {{ qR2 (valN (scLoad (drop`{32} (x # zero : [64][8])))) (valN (scMontMul (scLoad (drop`{32} (x # zero : [64][8]))) scR2)) (montMulK (scLoad (drop`{32} (x # zero : [64][8]))) scR2 scL scM0I) }};
+        goal_insert_and_specialize sum_mod [{{ valN (scLoad (take`{32} (x # zero : [64][8]))) }}, {{ valN (scLoad (drop`{32} (x # zero : [64][8]))) * 2 ^^ 256 }},
+                                            {{ valN (scMontMul (scLoad (take`{32} (x # zero : [64][8]))) scR) }}, {{ valN (scMontMul (scLoad (drop`{32} (x # zero : [64][8]))) scR2) }}, q1, q2];
+        goal_insert_and_specialize add_ok [lo, hi];
+        goal_insert_and_specialize store_val [{{ scAdd (scMontMul (scLoad (take`{32} (x # zero : [64][8]))) scR) (scMontMul (scLoad (drop`{32} (x # zero : [64][8]))) scR2) }}];
+        goal_insert_and_specialize val_range [wl];
+        goal_insert_and_specialize val_range [wh];
+        goal_insert_and_specialize val_range [lo];
+        goal_insert_and_specialize val_range [hi];
+        unfolding ["reduceOK", "edReduceL", "padZero", "split64", "loadVal", "mulOK", "redR", "redR2", "sumMod", "addOK", "storeVal", "valRange", "scConsts"];
+        w4_unint_z3 ["valN", "scLoad", "scStore", "scMontMul", "scAdd", "montMulK", "leI", "qR", "qR2"];
+      }) {{ \(x : [n][8]) -> reduceOK x }};
+};
+reduce32 <- reduce_at 32;
+reduce64 <- reduce_at 64;
+
+// ed_muladd: k a / R, times R^2 / R, is k a mod L; plus r, mod L.
+muladd_ok <- step "ed_muladd is (r + k a) mod L" (do {
+    r <- goal_intro "r"; k <- goal_intro "k"; a <- goal_intro "a";
+    let ka = {{ scMontMul (scLoad k) (scLoad a) }};
+    let prod = {{ scMontMul (scMontMul (scLoad k) (scLoad a)) scR2 }};
+    goal_insert s_consts;
+    for [r, k, a] (\b -> goal_insert_and_specialize load_val [b]);
+    goal_insert_and_specialize mul_ok [{{ scLoad k }}, {{ scLoad a }}];
+    goal_insert_and_specialize mul_ok [ka, {{ scR2 }}];
+    goal_insert_and_specialize red_r2 [{{ valN (scMontMul (scLoad k) (scLoad a)) }}, {{ valN (scMontMul (scMontMul (scLoad k) (scLoad a)) scR2) }},
+                                        {{ montMulK (scMontMul (scLoad k) (scLoad a)) scR2 scL scM0I }}];
+    goal_insert_and_specialize add_ok [prod, {{ scLoad r }}];
+    let q = {{ qR2 (valN (scMontMul (scLoad k) (scLoad a))) (valN (scMontMul (scMontMul (scLoad k) (scLoad a)) scR2)) (montMulK (scMontMul (scLoad k) (scLoad a)) scR2 scL scM0I)
+               + montMulK (scLoad k) (scLoad a) scL scM0I }};
+    goal_insert_and_specialize mod_add [{{ valN (scMontMul (scMontMul (scLoad k) (scLoad a)) scR2) }}, {{ leI k * leI a }}, {{ leI r }}, q];
+    goal_insert_and_specialize store_val [{{ scAdd (scMontMul (scMontMul (scLoad k) (scLoad a)) scR2) (scLoad r) }}];
+    goal_insert_and_specialize val_range [ka];
+    goal_insert_and_specialize val_range [prod];
+    unfolding ["mulAddOK", "edMulAddL", "loadVal", "mulOK", "redR2", "addOK", "modAdd", "storeVal", "valRange", "scConsts"];
+    w4_unint_z3 ["valN", "scLoad", "scStore", "scMontMul", "scAdd", "montMulK", "leI", "qR2"];
+  }) {{ \r k a -> mulAddOK r k a }};
+
+print "Proved: the C of sc_cond_sub, sc_mont_mul, sc_add, sc_load, sc_store, ed_reduce (32 and 64 bytes), ed_muladd, le_limbs and ct_lt computes Ed25519Scalar.cry's forms; ed_reduce is x mod L, ed_muladd (r + k a) mod L for r, k, a below L, sc_add (a + b) mod L, sc_mont_mul a b / R mod L below L, and ct_lt(le_limbs(S), ED_L) the check S < L; given mulInt (through proofs/mont.saw's theorems, cited)";
