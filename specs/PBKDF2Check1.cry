@@ -1,0 +1,24 @@
+/*
+ * PBKDF2_SHA1.cry evaluated on RFC 6070's PBKDF2-HMAC-SHA1 test vectors
+ * (and PBKDF2Impl160.cry on the first two). `allOK` is True (`cryptol -b
+ * PBKDF2Check1.icry`, from specs/, with cryptol-specs on CRYPTOLPATH;
+ * minutes, for the 4096 iterations of three of them). The fourth vector,
+ * 16777216 iterations, is written out and left out of allOK.
+ */
+module PBKDF2Check1 where
+
+import PBKDF2_SHA1
+import PBKDF2Impl160 (pbkdf2I)
+
+v1 = pbkdf2 "password" "salt" 1 == (split 0x0c60c80f961f0e71f3a9b524af6012062fe037a6 : [20][8])
+v2 = pbkdf2 "password" "salt" 2 == (split 0xea6c014dc72d6f8ccd1ed92ace1d41f0d8de8957 : [20][8])
+v3 = pbkdf2 "password" "salt" 4096 == (split 0x4b007901b765489abead49d926f721d065a429c1 : [20][8])
+v4 = pbkdf2 "password" "salt" 16777216 == (split 0xeefe3d61cd4da4e4e9945b3d6ba2158c2634e984 : [20][8])
+v5 = pbkdf2 "passwordPASSWORDpassword" "saltSALTsaltSALTsaltSALTsaltSALTsalt" 4096
+       == (split 0x3d2eec4fe41c849b80c8d83662c0e44a8b291a964cf2f07038 : [25][8])
+v6 = pbkdf2 ("pass" # [0x00] # "word") ("sa" # [0x00] # "lt") 4096 == (split 0x56fa6aa75548099dcc37d7f03425e0c3 : [16][8])
+i1 = pbkdf2I "password" "salt" 1 == (split 0x0c60c80f961f0e71f3a9b524af6012062fe037a6 : [20][8])
+i2 = pbkdf2I "password" "salt" 2 == (split 0xea6c014dc72d6f8ccd1ed92ace1d41f0d8de8957 : [20][8])
+
+allOK : Bit
+allOK = v1 /\ v2 /\ v3 /\ v5 /\ v6 /\ i1 /\ i2
