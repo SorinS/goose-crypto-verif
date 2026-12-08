@@ -2,8 +2,8 @@
 #
 #   make                  this list of targets
 #   make list             the proofs: what each proves, how long it takes, whether it holds
-#   make quick            the quick proofs (about 50 min)
-#   make all              every proof (about 19 h; mont_exp_rsa_c alone is 9 h 30 min, ML-KEM's K-PKE 3 h 30 min)
+#   make quick            the quick proofs (about 1 h)
+#   make all              every proof (about 23 h; mont_exp_rsa_c alone is 9 h 30 min, ed25519_sign_rfc 4 h, ML-KEM's K-PKE 3 h 30 min)
 #   make poly1305_fips    one proof, by its name in proofs/ (make list names them)
 #   make status           which proofs hold, failed or were not run
 #   make bitcode          the bitcode, from harness/ (built as needed by the proofs)
@@ -25,8 +25,8 @@ export PATH := $(abspath $(SAW_HOME))/bin:$(PATH)
 endif
 SAW ?= saw
 
-QUICK := chacha20 sha256 sha256_hash sha256_hash_fips sha512 sha512_hash sha512_hash_fips sha1 sha1_hash sha1_hash_fips poly1305_fips keccak mlkem mlkem_cbd mlkem_rej x25519_field p256_field p256_point p256_pow p256_scalar p256_mul x25519_inv ed25519_point p256_prime p256_ecdh_fips mont mont_exp_pub
-SLOW := sha512_hash_lengths chacha20_aead sha3 mlkem_hash mlkem_ntt mlkem_basemul mlkem_kpke mlkem_kpke_fips mlkem_kem mlkem_kem_fips x25519 ed25519_mul ed25519_group p256_smul p256_ecdh mont_rsa mont_exp mont_exp_rsa mont_exp_rsa_c
+QUICK := chacha20 sha256 sha256_hash sha256_hash_fips sha512 sha512_hash sha512_hash_fips sha1 sha1_hash sha1_hash_fips poly1305_fips keccak mlkem mlkem_cbd mlkem_rej x25519_field p256_field p256_point p256_pow p256_scalar p256_mul x25519_inv ed25519_point ed25519_codec ed25519_codec_rfc ed25519_scalar p256_prime p256_ecdh_fips mont mont_exp_pub
+SLOW := sha512_hash_lengths chacha20_aead sha3 mlkem_hash mlkem_ntt mlkem_basemul mlkem_kpke mlkem_kpke_fips mlkem_kem mlkem_kem_fips x25519 ed25519_mul ed25519_group ed25519_sign_rfc p256_smul p256_ecdh mont_rsa mont_exp mont_exp_rsa mont_exp_rsa_c
 PROOFS := $(QUICK) $(SLOW)
 
 # The harnesses whose proofs need every function kept a function: built at
@@ -124,6 +124,10 @@ list:
 	row ed25519_point    $(call group,ed25519_point)    "5 min"    "Ed25519's point formulas (C): addition, mixed addition and subtraction, doubling, against RFC 8032, given mulInt"; \
 	row ed25519_mul      $(call group,ed25519_mul)      "9 min"    "Ed25519's scalar multiplications ed_mul_base, ed_mul (C) against their limb forms, given mulInt and ct_barrier_u32"; \
 	row ed25519_group    $(call group,ed25519_group)    "35 min"   "Ed25519's scalar multiplications (Cryptol) are [k] B and [k] p, given fieldInv, complete and groupHom"; \
+	row ed25519_codec    $(call group,ed25519_codec)    "7 min"    "Ed25519's ed_encode, ed_decode, fe_pow22523 (C) against their limb forms, given mulInt and memcmp"; \
+	row ed25519_codec_rfc $(call group,ed25519_codec_rfc) "1 min"   "Ed25519's encoding and decoding (Cryptol) against RFC 8032 §5.1.2-5.1.3, refusals included"; \
+	row ed25519_scalar   $(call group,ed25519_scalar)   "5 min"    "Ed25519's scalars mod L: sc_mont_mul, sc_add, ed_reduce, ed_muladd, the check S < L (C), mod L, given mulInt"; \
+	row ed25519_sign_rfc $(call group,ed25519_sign_rfc) "4 h"      "Ed25519's public key and signing (Cryptol) against RFC 8032 §5.1.5-5.1.6, at each message length proved"; \
 	row mont             $(call group,mont)             "2 min"    "Montgomery multiplication on 4, 6 and 9 64-bit limbs, squaring on 6 and 9 (C) against a b / R mod m, given mulInt"; \
 	row mont_rsa         $(call group,mont_rsa)         "30 min"   "Montgomery multiplication and squaring on 8, 16 and 32 64-bit limbs (C) against a b / R mod m, given mulInt"; \
 	row mont_exp         $(call group,mont_exp)         "11 min"   "Modular exponentiation, 512-bit modulus, 32- and 512-bit exponents, and e = 65537 (C) against x^e mod m"; \
