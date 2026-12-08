@@ -19,8 +19,11 @@ and constant-time scalar multiplications, the latter as [s]P and [s]G in
 the group, given three admitted facts about it (Fermat's little theorem,
 the group law's associativity, the group's prime order n, with p's and
 n's primality checked), and P-256 ECDH against SEC 1's and SP
-800-56A's primitive with the key checks (Poly1305, X25519 and P-256's field given one admitted fact, the integer
-value of a 64 x 64 product): [Status](#status) lists what is proved and
+800-56A's primitive with the key checks, and the Montgomery
+multiplication, squaring and modular exponentiation under RSA,
+finite-field DH and the NIST curves' generic field paths (Poly1305,
+X25519, P-256's field and the Montgomery arithmetic given one admitted
+fact, the integer value of a 64 x 64 product): [Status](#status) lists what is proved and
 what is assumed.
 
 ## Layout
@@ -110,6 +113,17 @@ what is assumed.
     (`ecdhC`), and SEC 1's / SP 800-56A's ECDH primitive with the key
     checks (`ecdhSpec`); `P256EcdhCheck.cry` evaluates both on RFC 5903's
     exchange and on keys to refuse.
+  - `MontLimbs.cry`: Montgomery multiplication (CIOS), squaring and the
+    conditional subtraction as goose-crypto computes them on 64-bit limbs.
+    `MontProof.cry`: what they compute (a b / R mod m, as `montMulMod` and
+    `montSqrMod`, and with the multiple of m named) and the lemmas the
+    proof goes through. `MontExp.cry`: the exponentiations (the table,
+    the 4-bit windows, -1/m by Newton's iteration). `MontExpProof.cry`:
+    `powMod`, x^e mod m by e's bits from the top, and what the windowed
+    exponentiation is proved to compute, through representatives in
+    Montgomery form and facts about mod with m symbolic. `RSAPrim.cry`:
+    RFC 8017's RSAEP and RSADP as `powMod`, checked against cryptol-specs'
+    (`proofs/rsa_spec.icry`).
   - `MLKEMPoly.cry`: FIPS 203's encodings and compression, and bit-vector
     forms of them, each proved equal to its FIPS function.
   - `MLKEMNTT.cry`: FIPS 203's NTT, NTT^-1 and MultiplyNTTs, and the i16,
@@ -154,8 +168,8 @@ compiler lives beside this repository in `goose-verif.git` (goose's
 ```sh
 make                    # the targets and what they do
 make list               # the proofs: what each proves, how long it takes, whether it holds now
-make quick              # the quick proofs (about 45 min)
-make all                # every proof (about 8 h)
+make quick              # the quick proofs (about 50 min)
+make all                # every proof (about 19 h)
 make poly1305_fips      # one proof, by its name in proofs/
 make status             # which proofs hold for the current files
 ```
@@ -237,6 +251,9 @@ an override:
 | P-256 scalar multiplications in the group | `P256Mul.cry`'s `mulJacL` (`fx_mul_jac`) and `mulBaseL` (`fx_mul_base_p256`), whose C `p256_mul` proves | `P256Ec.cry`'s [s]P and [s]G (SEC 1's law, [k]P by double-and-add): on a point P of the curve but infinity in EcPoint's projective coordinates, k's one canonical, `fx_mul_jac` returns [s]P for every 256-bit s, in projective coordinates; `fx_mul_base_p256` [s]G for every 256-bit s, for any table whose rows hold [(j + 1) 64^w]G, which P256_G_TABLE's do (checked by evaluation, `P256BaseCheck.cry`). Through: the formulas against the law by polynomial identities with u = 1/d as a variable (cvc5) and fermat, a coordinate at a time; `fx_jdbl` doubles every point, `fx_jadd` and `fx_jmadd` add every two points but equal ones, `fx_jadd_complete` every two; the windows' multiples in integers, no p = q, the table's entries. ADMITS `fermat`, `multiples`, `orderN` (`P256Ec.cry`; their numbers checked by `p256_prime`); cites `p256_point`'s theorems (`proofs/p256_smul.saw`) | 15 min |
 | P-256 ECDH (C) | `ecdh_shared_into` on P-256's curve structure with a 32-byte key, a 65-byte peer key and a 32-byte out, with `ec_decode`, `ec_rhs`, `ec_scalar`, `ec_mul`, `ec_mul_at`, `fx_curve`, `fx_point`, `fx_store`, `fx_mul`, `ec_affine`, `finv`, `fx_inv`, `fx_inv_at`, `to_mont`, `from_mont`, `ec_infinity`, `ec_zero`, `ec_special`, `mont_m0i64` executed, and `fmul`, `fadd`, `ct_lt`, `ct_eq`, `ct_is_zero` (eight limbs), `load64`, `store64` (their instances), ec_mul's copy of `fx_mul_jac` proved here, `fx_mont`, `fx_pow`, `limbs_from_be`, `be_from_limbs` from `p256_mul.saw` (included) as overrides | `P256Ecdh.cry`'s `ecdhC`: the peer key decoded and checked (04, x and y below p, y^2 = x^3 - 3x + b in Montgomery form), the private key checked (1 <= k < n), `mulJacL`, the affine x by `fx_pow`'s inverse, out written only on success. ASSUMES `ct_barrier_u32`; `mulInt` (`proofs/p256_ecdh.saw`, which includes `p256_mul.saw`) | 6 min (Linux) |
 | P-256 ECDH (Cryptol level) | `P256Ecdh.cry`'s `ecdhC` (the row above's), every 32-byte key and 65-byte peer key | SEC 1's ECDH primitive and SP 800-56A's ECC CDH with the peer key's partial validation and the key's range check (`ecdhSpec`, `ecdhOK`): the same verdict, the same shared secret, out untouched on refusal. ADMITS `fermat`; cites `p256_field`, `p256_point`, `p256_pow` and `p256_smul` (whose admits it rests on) (`proofs/p256_ecdh_fips.saw`) | 1 min 50 s (Linux) |
+| Montgomery multiplication and squaring | `mont_mul64` (with `cond_sub64`, `cpu::mul_wide`, `cpu::add_carry`, `cpu::sub_borrow`) at 4, 6 and 9 limbs, `mont_sqr64` at 6 and 9 (P-256's, P-384's and P-521's generic field paths) | `MontLimbs.cry`'s `montMul64` and `montSqr64`, each proved (`MontProof.cry`) to be below m and a b / R mod m (`montMulMod`: r < m and r R mod m = a b mod m, R = 2^(64 n)) for m0i m_0 = -1 mod 2^64 and a or b below m (the square: a below m), and with the multiple of m named (`montMulW`, `montSqrW`): a row is its 64 x 64 steps' integer identities chained, the loop its passes', the products kept opaque; a 64 x 64 product's integer value ADMITTED (`mulInt`) (`proofs/mont.saw`, pieces in `proofs/mont_common.saw`) | 2 min |
+| The same at RSA's widths | `mont_mul64` and `mont_sqr64` at 8, 16 and 32 limbs (512, 1024, 2048 bits) | as above (`proofs/mont_rsa.saw`) | 9 min |
+| Modular exponentiation | `mont_modexp64` (the kernel `mont_modexp` runs for moduli of 2N 32-bit limbs) at 8 limbs with 32- and 512-bit exponents (`proofs/mont_exp.saw`), at 16 limbs with 1024-bit and 32 limbs with 256- and 2048-bit exponents (`proofs/mont_exp_rsa.saw`), over the cited `mont_mul64` and `mont_sqr64`; `mont_modexp_public64` (RSA's public operation, branching on e's bits) at 8 and 32 limbs with e = 65537 (`proofs/mont_exp.saw`, `proofs/mont_exp_pub.saw`) | `MontExp.cry`'s `modExp64` and `modExpPub64`, proved (`MontExpProof.cry`'s `modExpI`) to be `powMod`, x^e mod m by e's bits from the top, for odd m > 1, x < m and r2 = R^2 mod m: the table holds x^k R, each window's four squarings and product are four of the specification's steps, runs of windows compose, `mont_m0i64` is -1/m mod 2^64; the public exponent a bit at a time (`modExpPubI`); `powMod` is cryptol-specs' RSAEP and RSADP on its 2048-bit test key (`proofs/rsa_spec.icry`, evaluation) | 11 min; 1 min (`mont_exp_pub`); hours (`mont_exp_rsa`) |
 
 Each proof also shows that the function cannot reach the runtime's
 failures (bounds, asserts) on the inputs it covers.
@@ -380,6 +397,26 @@ What is checked rather than proved:
   array memory; `fx_mul2_jac_vartime`'s loop (257 positions, each
   branching on the accumulator, the comb's column and the NAF digit),
   with the NAF taken as given, did not finish simulating in 50 min.
+- The Montgomery proofs admit the same fact, `mulInt`, for each 64 x 64
+  product, and nothing else. They hold at the widths proved (4, 6, 9 limbs
+  in `mont`; 8, 16, 32 in `mont_rsa`): SAW proves at fixed sizes. The
+  multiplication's C at 32 limbs takes 3 min to execute symbolically, its
+  value seconds per lemma; the exponentiation's C takes 6 min for 128
+  windows at 8 limbs. `cpu::mul_wide`, `cpu::add_carry` and
+  `cpu::sub_borrow` are C in goose-crypto's `bignum/src/cpu.h`; the proofs
+  cover them as clang compiles them here (the `unsigned __int128` and
+  `__builtin_addcll` paths), not the TinyCC, MSVC or older-GCC fallbacks.
+- The exponentiation proofs (`mont_exp`, `mont_exp_rsa`) cite
+  `mont_rsa`'s theorems (the C of `mont_mul64`, `mont_sqr64` and their
+  values mod m) and assume `ct_barrier_u32` returns its input. Their r2 =
+  R^2 mod m is a precondition (`mont_r2`, which computes it, is not proved
+  yet), and so is m0i's correctness for the multiplication alone (the
+  exponentiation computes m0i itself, and that is proved). Solvers here
+  reason mod a symbolic m only from facts proved over plain integers
+  (adding a multiple of m, by cvc5; the definition of division; equal
+  residues times c), instantiated, the window's algebra then a matter of
+  normalizing polynomials; What4's z3 gave a spurious counterexample for
+  the table selection, which SBV's z3 proves.
 - ChaCha20-Poly1305 decryption is proved down to `Poly1305Limbs.cry`'s
   `aeadDecryptImpl` (the plaintext when the tag is `polyImpl`'s, zeros when
   not), which is not compared with an RFC 8439 decryption:
@@ -504,9 +541,12 @@ pieces of ChaCha20, SHA-256, the SHA-512 family and SHA-1, and X25519's field ar
   each calls the proved `x25519`),
   Ed25519 beyond its point formulas and scalar multiplications (encoding
   and decoding, the scalar arithmetic mod L, the variable-time double
-  multiplications, signing and verifying), X448, Ed448, the NIST and brainpool curves (ECDH, ECDSA), RSA, DSA,
-  ML-DSA, SLH-DSA, HPKE, NaCl; the bignum arithmetic under RSA and the
-  curves (Montgomery multiplication, exponentiation, inversion).
+  multiplications, signing and verifying), X448, Ed448, the NIST and brainpool curves (ECDH, ECDSA) but P-256's ECDH, RSA, DSA,
+  ML-DSA, SLH-DSA, HPKE, NaCl (of RSA and finite-field DH, the Montgomery
+  multiplication and the exponentiation kernel are proved, not the
+  operations over them); the rest of the bignum arithmetic (`mont_modexp`'s
+  dispatch, `mont_modexp_public64`, `mont_r2`, `mont_reduce`, the 32-bit
+  `mont_mul`, inversion).
 - **Constant time.** The proofs are about values, not timing; goose-crypto's
   `ct_audit` and the dudect runs from gslib's hardening work are the only
   checks of that.

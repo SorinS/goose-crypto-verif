@@ -1,0 +1,56 @@
+// goose-crypto's modular exponentiation (bignum/mont.goose's mont_modexp64)
+// for a 512-bit modulus (8 64-bit limbs) and exponents of 32 and 512 bits,
+// and mont_modexp_public64 with e = 65537:
+// the C computes specs/MontExp.cry's modExp64, and modExp64 x e m r2 is
+// x^e mod m (specs/MontExpProof.cry's powMod) for odd m > 1, x < m and r2
+// = R^2 mod m (modExpI). mont_mul64's and mont_sqr64's theorems at 8 limbs
+// are cited from proofs/mont_rsa.saw. The pieces are in
+// proofs/mont_exp_common.saw.
+//
+// Build: GOOSE_FLAGS="--no-inline-fns -O0" scripts/bitcode.sh mont
+
+include "mont_exp_common.saw";
+
+ovs8 <- cite_mont 8 "bignum_mont_mul64_g6_13" "bignum_mont_sqr64_g6_25";
+c8_1 <- modexp64 8 1 "bignum_mont_modexp64_g6_36" ovs8;
+c8_16 <- modexp64 8 16 "bignum_mont_modexp64_g6_36" ovs8;
+
+(sq8, mu8) <- cite_mod 8;
+sb8 <- select_bv 8;
+ts8 <- tab_sel 8;
+vp8 <- val_pos 8;
+vr8 <- val_range 8;
+vo8 <- val_one 8;
+w8 <- window_i 8 sq8 mu8 sb8 ts8 vp8;
+r1 <- run1 8 w8;
+r2 <- run_comp 8 1 1 r1 r1;
+r4 <- run_comp 8 2 2 r2 r2;
+r8 <- run_comp 8 4 4 r4 r4;
+r16 <- run_comp 8 8 8 r8 r8;
+r32 <- run_comp 8 16 16 r16 r16;
+r64 <- run_comp 8 32 32 r32 r32;
+r128 <- run_comp 8 64 64 r64 r64;
+tb8 <- table_i 8 mu8 vp8 vo8;
+ld8 <- load64_i 8;
+st8 <- store64_i 8;
+lw1 <- loop_windows 8 1;
+ew1 <- exp_windows_bv 1;
+pw1 <- pow_windows 1;
+su8 <- setup_i 8 mu8 ld8 tb8 vo8;
+fi8 <- finish_i 8 mu8 vr8 vo8;
+ws1 <- windows_small 1;
+me8_1 <- mod_exp_i 8 1 su8 fi8 ld8 st8 r8 lw1 ew1 pw1 ws1;
+lw16 <- loop_windows 8 16;
+ew16 <- exp_windows_bv 16;
+pw16 <- pow_windows 16;
+ws16 <- windows_small 16;
+me8_16 <- mod_exp_i 8 16 su8 fi8 ld8 st8 r128 lw16 ew16 pw16 ws16;
+
+
+// mont_modexp_public64 with e = 65537.
+let e65537 = {{ [65537] : [1][32] }};
+cp8 <- modexp_pub64 8 1 e65537 "bignum_mont_modexp_public64_g6_105" (nth ovs8 0);
+pb8 <- pub_bit_i 8 mu8;
+mp8 <- mod_exp_pub_i 8 1 e65537 su8 fi8 ld8 st8 pb8;
+
+print "Proved: the C of mont_modexp64 at 8 limbs, exponents of 1 and 16 limbs, and of mont_modexp_public64 at 8 limbs with e = 65537, computes MontExp.cry's modExp64 and modExpPub64, which are x^e mod m (MontExpProof.cry's modExpI, modExpPubI against powMod), given mulInt (through mont_rsa.saw's cited theorems) and ct_barrier_u32";

@@ -1,0 +1,167 @@
+/*
+ * Montgomery arithmetic as goose-crypto computes it (bignum/mont.goose) on
+ * 64-bit limbs: mont_mul64's CIOS multiplication (a row a b_i added, then
+ * a row mi m that clears the low limb, shifted down a limb), mont_sqr64's
+ * square (the cross products once, doubled, the squares on the diagonal,
+ * then n reduction rows), and cond_sub64's subtraction of m in constant
+ * time. Each function here is the C's steps, over cpu::mul_wide,
+ * cpu::add_carry and cpu::sub_borrow, so that proofs/mont.saw only
+ * matches them; MontProof.cry states what they compute, which
+ * proofs/mont.saw proves too.
+ */
+module MontLimbs where
+
+import Poly1305Limbs (mul128, mulWide)
+
+/* -- the CPU's steps -------------------------------------------------------------- */
+
+// cpu::add_carry(a, b, c) for any c (nonzero counts as 1): the sum and the
+// carry out.
+addCarry3 : [64] -> [64] -> [64] -> ([64], [64])
+addCarry3 a b c = (drop s, zext (take`{1} s))
+  where s = (zext a : [65]) + zext b + zext (cbit c)
+
+// cpu::sub_borrow(a, b, c): a - b - c with its borrow out, c as above.
+subBorrow3 : [64] -> [64] -> [64] -> ([64], [64])
+subBorrow3 a b c = (drop s, zext (take`{1} s))
+  where s = (zext a : [65]) - zext b - zext (cbit c)
+
+cbit : [64] -> [1]
+cbit c = if c == 0 then 0 else 1
+
+/* -- mont_mul64 ------------------------------------------------------------------- */
+
+// One step of a row: t + a b + c as a limb and the carry,
+// (ph + c1 + c2), as the C's inner loops compute it.
+macStep : [64] -> [64] -> [64] -> [64] -> ([64], [64])
+macStep t a b c = (s2, ph + c1 + c2)
+  where
+    (ph, pl) = mulWide a b
+    (s1, c1) = addCarry3 t pl 0
+    (s2, c2) = addCarry3 s1 c 0
+
+// The row t + a b_i: the new limbs and the carry out of the top one; the
+// carries into each step, the first 0, then each step's.
+mulRow : {n} (fin n) => [n][64] -> [64] -> [n][64] -> ([n][64], [64])
+mulRow a bi t = ([ (macStep tj aj bi c).0 | tj <- t | aj <- a | c <- cs ], cs ! 0)
+  where cs = mulCarries a bi t
+
+mulCarries : {n} (fin n) => [n][64] -> [64] -> [n][64] -> [n + 1][64]
+mulCarries a bi t = cs
+  where cs = [0] # [ (macStep tj aj bi c).1 | tj <- t | aj <- a | c <- cs ]
+
+// The reduction row for limbs 1 .. n - 1: t_j + mi m_j + c, written to
+// limb j - 1, from the carry c0 of limb 0.
+redRow : {k} (fin k) => [64] -> [k][64] -> [k][64] -> [64] -> ([k][64], [64])
+redRow mi m t c0 = ([ (macStep tj mi mj c).0 | tj <- t | mj <- m | c <- cs ], cs ! 0)
+  where cs = redCarries mi m t c0
+
+redCarries : {k} (fin k) => [64] -> [k][64] -> [k][64] -> [64] -> [k + 1][64]
+redCarries mi m t c0 = cs
+  where cs = [c0] # [ (macStep tj mi mj c).1 | tj <- t | mj <- m | c <- cs ]
+
+// One pass of the outer loop for limb b_i: the state is (t, hi).
+montRow : {n} (fin n, n >= 1) => [n][64] -> [n][64] -> [64] -> ([n][64], [64]) -> [64] -> ([n][64], [64])
+montRow a m m0i (t, hi) bi = (t2 # [s3], top + c3)
+  where
+    (t1, c) = mulRow a bi t
+    (s, top) = addCarry3 hi c 0
+    mi = (t1 @ 0) * m0i
+    (_, c0) = red0 (t1 @ 0) mi (m @ 0)
+    (t2, c') = redRow`{n - 1} mi (drop`{1} m) (drop`{1} t1) c0
+    (s3, c3) = addCarry3 s c' 0
+
+// The first step of the reduction row: t0 + mi m_0 (whose low limb the
+// factor mi makes zero), the carry as the C computes it (mh + c0).
+red0 : [64] -> [64] -> [64] -> ([64], [64])
+red0 t0 mi m0 = (s0, mh + c0)
+  where
+    (mh, ml) = mulWide mi m0
+    (s0, c0) = addCarry3 t0 ml 0
+
+// The state after the n passes, before the subtraction.
+montLoop : {n} (fin n, n >= 1) => [n][64] -> [n][64] -> [n][64] -> [64] -> ([n][64], [64])
+montLoop a b m m0i = foldl (montRow a m m0i) (zero, 0) b
+
+// mont_mul64(r, a, b, m, m0i).
+montMul64 : {n} (fin n, n >= 1) => [n][64] -> [n][64] -> [n][64] -> [64] -> [n][64]
+montMul64 a b m m0i = condSub64 t hi m
+  where (t, hi) = montLoop a b m m0i
+
+/* -- cond_sub64 ------------------------------------------------------------------- */
+
+// r - m and its borrow out, a limb at a time; the borrows into each limb.
+subRow : {n} (fin n) => [n][64] -> [n][64] -> ([n][64], [64])
+subRow r m = ([ (subBorrow3 x y b).0 | x <- r | y <- m | b <- bs ], bs ! 0)
+  where bs = subBorrows r m
+
+subBorrows : {n} (fin n) => [n][64] -> [n][64] -> [n + 1][64]
+subBorrows r m = bs
+  where bs = [0] # [ (subBorrow3 x y b).1 | x <- r | y <- m | b <- bs ]
+
+// cond_sub64(r, hi, m): r - m unless hi:r < m.
+condSub64 : {n} (fin n) => [n][64] -> [64] -> [n][64] -> [n][64]
+condSub64 r hi m = [ sel below x d | x <- r | d <- ds ]
+  where
+    (ds, borrow) = subRow r m
+    (_, below) = subBorrow3 hi borrow 0
+
+// A limb of the result: keep = 0 - below, x when it is all ones, d when 0.
+sel : [64] -> [64] -> [64] -> [64]
+sel below x d = d ^ ((0 - below) && (x ^ d))
+
+/* -- mont_sqr64 -------------------------------------------------------------------- */
+
+// The row of cross products a_i a_j, j > i, added at limbs i + j, its
+// carry written to limb i + n (still zero there).
+crossRow : {n} (fin n, n >= 1, 64 >= width n) => [n][64] -> [2 * n][64] -> [64] -> [2 * n][64]
+crossRow a t i = update t' (i + `n) c
+  where (t', c) = foldl (crossStep a i) (t, 0) [0 .. n - 1]
+
+crossStep : {n} (fin n, n >= 1, 64 >= width n) => [n][64] -> [64] -> ([2 * n][64], [64]) -> [64] -> ([2 * n][64], [64])
+crossStep a i (t, c) j = if j > i then (update t (i + j) s, k) else (t, c)
+  where (s, k) = macStep (t @ (i + j)) (a @ i) (a @ j) c
+
+// The cross products, rows 0 .. n - 2, into a zero square.
+sqrCross : {n} (fin n, n >= 1, 64 >= width n) => [n][64] -> [2 * n][64]
+sqrCross a = foldl (crossRow a) zero (take`{n - 1} [0 ...])
+
+// Doubled: each limb shifted up a bit, the top bit of the one below in.
+sqrDouble : {m} (fin m) => [m][64] -> [m][64]
+sqrDouble t = [ (x << 1) || top | x <- t | top <- tops ]
+  where tops = [0] # [ x >> 63 | x <- t ]
+
+// The squares a_i^2 added at limbs 2i, 2i + 1, the carry chained.
+sqrDiagStep : {n} (fin n, n >= 1, 64 >= width n) => [n][64] -> ([2 * n][64], [64]) -> [64] -> ([2 * n][64], [64])
+sqrDiagStep a (t, c) i = (update (update t (2 * i) s1) (2 * i + 1) s2, c2)
+  where
+    (ph, pl) = mulWide (a @ i) (a @ i)
+    (s1, c1) = addCarry3 (t @ (2 * i)) pl c
+    (s2, c2) = addCarry3 (t @ (2 * i + 1)) ph c1
+
+sqrDiag : {n} (fin n, n >= 1, 64 >= width n) => [n][64] -> [2 * n][64] -> [2 * n][64]
+sqrDiag a t = (foldl (sqrDiagStep a) (t, 0) (take`{n} [0 ...])).0
+
+// The square of a, 2n limbs.
+sqrWide : {n} (fin n, n >= 1, 64 >= width n) => [n][64] -> [2 * n][64]
+sqrWide a = sqrDiag a (sqrDouble (sqrCross a))
+
+// A reduction row: mi m added at limb i (which it clears), the carry into
+// limb i + n with the pending hi; hi the carry out of it.
+sqrRedRow : {n} (fin n, n >= 1, 64 >= width n) => [n][64] -> [64] -> ([2 * n][64], [64]) -> [64] -> ([2 * n][64], [64])
+sqrRedRow m m0i (t, hi) i = (update t' (i + `n) s, c3)
+  where
+    (t', cr) = foldl (redStep m ((t @ i) * m0i) i) (t, 0) [0 .. n - 1]
+    (s, c3) = addCarry3 (t' @ (i + `n)) cr hi
+
+redStep : {n} (fin n, n >= 1, 64 >= width n) => [n][64] -> [64] -> [64] -> ([2 * n][64], [64]) -> [64] -> ([2 * n][64], [64])
+redStep m mi i (t, c) j = (update t (i + j) s, k)
+  where (s, k) = macStep (t @ (i + j)) mi (m @ j) c
+
+sqrRed : {n} (fin n, n >= 1, 64 >= width n) => [n][64] -> [64] -> [2 * n][64] -> ([2 * n][64], [64])
+sqrRed m m0i t = foldl (sqrRedRow m m0i) (t, 0) (take`{n} [0 ...])
+
+// mont_sqr64(r, a, m, m0i, w) with w zero.
+montSqr64 : {n} (fin n, n >= 1, 64 >= width n) => [n][64] -> [n][64] -> [64] -> [n][64]
+montSqr64 a m m0i = condSub64 (drop`{n} t) hi m
+  where (t, hi) = sqrRed m m0i (sqrWide a)

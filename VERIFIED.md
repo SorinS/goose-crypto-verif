@@ -58,6 +58,12 @@ optimizer and goose's C generation.
 | P-256 scalar multiplications in the group: `fx_mul_jac` = [s]P, `fx_mul_base_p256` = [s]G for a table whose rows hold [(j + 1) 64^w]G (P256_G_TABLE's do: `P256BaseCheck.cry`, by evaluation), every 256-bit s | `p256_smul` (over `p256_mul`'s limb forms) | `P256Ec.cry`'s group: SEC 1 v2 §2.2.1's law, [k]P by double-and-add (tested against cryptol-specs' P-256) | P on the curve, not at infinity; **admits** `fermat` (x x^(p−2) = 1 for x ≠ 0), `multiples` ([a]P + [b]P = [a + b]P), `orderN` ([k]P = inf iff n \| k for P ≠ inf); cites `p256_point` | 2026-12-07, macOS arm64, 14 min 46 s |
 | P-256 ECDH (C): `ecdh_shared_into` with its decoding and checks of the peer key, the key check, `ec_mul`, `ec_affine` | `p256_ecdh` (includes `p256_mul`) | its Cryptol form `ecdhC` (`P256Ecdh.cry`) | P-256's curve structure as stated, 32-byte key and out, 65-byte peer key; **assumes** `ct_barrier_u32`; **admits** `mulInt` | 2026-12-07, Linux x86-64, 6 min 5 s |
 | P-256 ECDH (Cryptol level): `ecdhC` | `p256_ecdh_fips` | SEC 1 v2 §3.3.1's ECDH primitive, SP 800-56A rev. 3 §5.7.1.2's ECC CDH with §5.6.2.3.4's partial peer-key validation and the key range check (`ecdhSpec`); tested on RFC 5903 | **admits** `fermat`; cites `p256_smul` (and its admits) and the field's proofs | 2026-12-07, macOS arm64, 1 min 6 s |
+| Montgomery multiplication on 64-bit limbs (`mont_mul64`, `cond_sub64`) at 4, 6, 9 limbs, squaring (`mont_sqr64`) at 6, 9 | `mont` | `montMulMod`: r < m and r·R ≡ a·b (mod m), R = 2^(64n); `montSqrMod`: r·R ≡ a² (`MontProof.cry`) | m0i·m₀ = −1 mod 2⁶⁴; a or b < m (square: a < m); **admits** `mulInt` | 2026-12-07, macOS arm64, 1 min 9 s |
+| The same at 8, 16, 32 limbs (RSA's and finite-field DH's moduli and primes, 512 to 2048 bits) | `mont_rsa` | as above | as above | 2026-12-07, Linux x86-64, 10 min 40 s |
+| Modular exponentiation (`mont_modexp64`) at 8 limbs, exponents of 1 and 16 32-bit limbs; the public-exponent one (`mont_modexp_public64`) at 8 limbs, e = 65537 | `mont_exp` | x^e mod m (`MontExpProof.cry`'s `powMod`, checked against cryptol-specs' RSAEP/RSADP) | odd m > 1, x < m, r2 = R² mod m; `ct_barrier_u32` the identity (assumed, as for ML-KEM); cites `mont_rsa` (`montMulMod`, `montSqrMod`, the C of `mont_mul64`, `mont_sqr64`), so rests on `mulInt` | 2026-12-07, macOS arm64, 6 min 47 s |
+| `mont_modexp64`'s value at 16 limbs (1024-bit prime, 1024-bit exponent) and 32 limbs (2048-bit modulus; 256- and 2048-bit exponents) (Cryptol level) | `mont_exp_rsa` | x^e mod m (`powMod`) | as above | 2026-12-07, Linux x86-64: the last steps 16 min (16/32), 28 min (32/8), 1 h 38 min (32/64), in a run of the file with the C still in it (since moved to `mont_exp_rsa_c`) |
+| `mont_modexp64`'s C at those widths | `mont_exp_rsa_c` | `MontExp.cry`'s `modExp64` | cites `mont_rsa`; `ct_barrier_u32` | 2026-12-07, Linux x86-64, 9 h 29 min for all three (32/8, 16/32, and 32/64: RSA-2048 with a 2048-bit exponent, 512 windows, 8 h 37 min alone); `mont_sqr64`'s spec says w stays zero (at 32 limbs w is passed by pointer and the next call needs it zero) |
+| `mont_modexp_public64` at 32 limbs, e = 65537 (RSA-2048's public operation) | `mont_exp_pub` | as above | as above | 2026-12-07, macOS arm64, 55 s |
 
 "Linux x86-64": SAW 1.6 with its solvers, in an Ubuntu 24.04 container on
 the Linux test machine, four proofs at a time (so times there are under
@@ -72,13 +78,15 @@ Linux x86-64 (2026-12-07).
 A **citation** states a theorem proved in another file, named in the
 admit (`cite "proofs/sha3.saw: …"`), so that a proof can use it without
 proving it again: those rest on the cited proof, which is in this table. A
-real **admit** is a fact no proof here establishes; there are five, in
+real **admit** is a fact no proof here establishes; there are eight, in
 bold in the Assumes column: `mulInt`, `recip 128 == 3303`, Ed25519's
 `fieldInv`, `complete` and `groupHom` (each stated in
 `specs/Ed25519Group.cry`, the concrete facts they rest on checked by
 `Ed25519GroupCheck.cry`), and P-256's group facts `fermat`, `multiples`
 and `orderN` (`P256Ec.cry` says why each holds; `p256_prime` checks the
-numbers they rest on).
+numbers they rest on). (`mont_exp`
+and `mont_exp_rsa` also assume `ct_barrier_u32`, an empty inline asm, to
+return its input, as the ML-KEM top level does.)
 
 ## Partly verified
 
@@ -99,6 +107,22 @@ numbers they rest on).
   length up to 511 bytes at the Cryptol level), not at all lengths; and
   `hmac_sha512_3` (`hmac_sha384_48`, `hmac_sha512_64`, HKDF's `_into`
   paths) and SHA-224 not at all.
+- **The Montgomery kernels' CPU steps**: `cpu::mul_wide`, `cpu::add_carry`
+  and `cpu::sub_borrow` are C (goose-crypto's `bignum/src/cpu.h`, compiled
+  into each program). The Montgomery proofs cover them as clang compiles
+  them into the proofs' bitcode (the `unsigned __int128` product and
+  `__builtin_addcll`/`__builtin_subcll` paths); the TinyCC, MSVC and
+  older-GCC fallbacks in the same header are tested, not proved.
+- **Modular exponentiation**: proved for `mont_modexp64`, the 64-bit kernel
+  `mont_modexp` runs for moduli of 16 to 128 32-bit limbs, at the widths in
+  the table; not yet `mont_modexp` itself (a dispatcher on goose's data
+  stack), the 32-bit-limb fallback for other widths (`mont_mul`), `mont_r2`
+  (its r2 is a precondition here), `mont_reduce`; and
+  `mont_modexp_public64` only for e = 65537 (it branches on e's bits,
+  which a proof fixes).
+- **SHA-256 over four blocks at once** (`sha256_blocks4`), **ChaCha20's
+  SIMD kernels** and the other **C-shim kernels** (AES, GCM, CLMUL, the
+  SHA instructions): not proved; the scalar paths they replace are.
 
 ## Not verified yet
 
@@ -109,9 +133,9 @@ the Linux box as they are written):
 |---|---|---|
 | Ed25519 | `ed25519` | the point formulas and the scalar multiplications `ed_mul_base`, `ed_mul` as [k] B and [k] p are proved (above); next encoding (`ed_encode`: `fe_invert` is proved) and decoding (`ed_decode`, with `fe_pow22523`, the inversion chain's technique), the scalar arithmetic mod L (`sc_mont_mul`, `sc_add`, `ed_reduce`, `ed_muladd`), `ed_double_mul_*_vartime` and `ed_check_halves_vartime` (NAF, lattice-reduced halves), then signing and verifying over SHA-512 (`sha512_hash`, `hash512IsSpec` up to 447 bytes, `ed_hram`'s four updates proved at the C level); [L] B = O and L prime are checked, for verification's use |
 | P-256 (ECDSA) | `ec`, `p256_table` | the field, the point formulas, the inversion, both constant-time scalar multiplications as [s]P and [s]G in the group (three admits, named) and ECDH whole are proved (above); next `fx_mul2_jac_vartime`'s loop and NAF (`ec_wnaf_vartime`), ECDSA signing (its k G is `fx_mul_base_p256`, proved) and verification, arithmetic mod n being `mont`'s (its theorems from verif-rsa) |
-| P-384 | `ec`, `mont` | the generic Montgomery multiplication (`mont_mul64`) first |
-| RSA | `rsa`, `mont` | Montgomery multiplication and exponentiation |
-| Finite-field DH | `ffdh` | over the same modular arithmetic as RSA |
+| P-384 | `ec`, `mont` | the generic Montgomery field paths (`fx_mont`, `fx_sqr` at 6 limbs) are proved (`mont`); next P-384's point formulas and scalar multiplications, as P-256's |
+| RSA | `rsa`, `mont` | Montgomery multiplication and exponentiation are proved (above), RSAEP/RSADP specified (`RSAPrim.cry`); `mont_modexp_public64` (RSAEP's kernel) is proved for e = 65537; next `mont_modexp`'s dispatch, `mont_r2`, `mont_reduce`, the CRT and the check; blinding draws random numbers in a loop SAW does not follow |
+| Finite-field DH | `ffdh` | `mont_modexp64` at group 14's width is proved (above); next the dispatcher `mont_modexp`, `mont_r2` and `ffdh_modexp`'s byte conversions |
 | P-521, secp256k1, X448, Ed448 | `ec`, `x448`, `ed448` | after P-256 and Curve25519 |
 | AES, AES-GCM, CTR, CBC | `aes`, `gcm`, `modes` | cryptol-specs has AES; GCM to write |
 | SHA-3 and SHAKE at every length | `sha3` | proved today at ML-KEM's lengths only |

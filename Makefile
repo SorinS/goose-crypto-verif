@@ -2,8 +2,8 @@
 #
 #   make                  this list of targets
 #   make list             the proofs: what each proves, how long it takes, whether it holds
-#   make quick            the quick proofs (about 45 min)
-#   make all              every proof (about 8 h; ML-KEM's K-PKE alone is 3 h 30 min)
+#   make quick            the quick proofs (about 50 min)
+#   make all              every proof (about 19 h; mont_exp_rsa_c alone is 9 h 30 min, ML-KEM's K-PKE 3 h 30 min)
 #   make poly1305_fips    one proof, by its name in proofs/ (make list names them)
 #   make status           which proofs hold, failed or were not run
 #   make bitcode          the bitcode, from harness/ (built as needed by the proofs)
@@ -25,13 +25,13 @@ export PATH := $(abspath $(SAW_HOME))/bin:$(PATH)
 endif
 SAW ?= saw
 
-QUICK := chacha20 sha256 sha256_hash sha256_hash_fips sha512 sha512_hash sha512_hash_fips sha1 sha1_hash sha1_hash_fips poly1305_fips keccak mlkem mlkem_cbd mlkem_rej x25519_field p256_field p256_point p256_pow p256_scalar p256_mul x25519_inv ed25519_point p256_prime p256_ecdh_fips
-SLOW := sha512_hash_lengths chacha20_aead sha3 mlkem_hash mlkem_ntt mlkem_basemul mlkem_kpke mlkem_kpke_fips mlkem_kem mlkem_kem_fips x25519 ed25519_mul ed25519_group p256_smul p256_ecdh
+QUICK := chacha20 sha256 sha256_hash sha256_hash_fips sha512 sha512_hash sha512_hash_fips sha1 sha1_hash sha1_hash_fips poly1305_fips keccak mlkem mlkem_cbd mlkem_rej x25519_field p256_field p256_point p256_pow p256_scalar p256_mul x25519_inv ed25519_point p256_prime p256_ecdh_fips mont mont_exp_pub
+SLOW := sha512_hash_lengths chacha20_aead sha3 mlkem_hash mlkem_ntt mlkem_basemul mlkem_kpke mlkem_kpke_fips mlkem_kem mlkem_kem_fips x25519 ed25519_mul ed25519_group p256_smul p256_ecdh mont_rsa mont_exp mont_exp_rsa mont_exp_rsa_c
 PROOFS := $(QUICK) $(SLOW)
 
 # The harnesses whose proofs need every function kept a function: built at
 # goose's -O0 as well as with --no-inline-fns.
-O0_HARNESSES := chacha20h ed25519 kem0 p256 sha1h sha256h sha512h x25519
+O0_HARNESSES := chacha20h ed25519 kem0 p256 sha1h sha256h sha512h x25519 mont
 
 .PHONY: help quick all list status bitcode clean $(PROOFS)
 
@@ -123,7 +123,13 @@ list:
 	row x25519           $(call group,x25519)           "7 min"    "X25519 (C) against RFC 7748 and cryptol-specs, given mulInt"; \
 	row ed25519_point    $(call group,ed25519_point)    "5 min"    "Ed25519's point formulas (C): addition, mixed addition and subtraction, doubling, against RFC 8032, given mulInt"; \
 	row ed25519_mul      $(call group,ed25519_mul)      "9 min"    "Ed25519's scalar multiplications ed_mul_base, ed_mul (C) against their limb forms, given mulInt and ct_barrier_u32"; \
-	row ed25519_group    $(call group,ed25519_group)    "35 min"   "Ed25519's scalar multiplications (Cryptol) are [k] B and [k] p, given fieldInv, complete and groupHom"
+	row ed25519_group    $(call group,ed25519_group)    "35 min"   "Ed25519's scalar multiplications (Cryptol) are [k] B and [k] p, given fieldInv, complete and groupHom"; \
+	row mont             $(call group,mont)             "2 min"    "Montgomery multiplication on 4, 6 and 9 64-bit limbs, squaring on 6 and 9 (C) against a b / R mod m, given mulInt"; \
+	row mont_rsa         $(call group,mont_rsa)         "30 min"   "Montgomery multiplication and squaring on 8, 16 and 32 64-bit limbs (C) against a b / R mod m, given mulInt"; \
+	row mont_exp         $(call group,mont_exp)         "11 min"   "Modular exponentiation, 512-bit modulus, 32- and 512-bit exponents, and e = 65537 (C) against x^e mod m"; \
+	row mont_exp_rsa     $(call group,mont_exp_rsa)     "1 h 30 min" "Modular exponentiation at RSA-2048's widths (1024/1024, 2048/256, 2048/2048 bits) (Cryptol) against x^e mod m"; \
+	row mont_exp_rsa_c   $(call group,mont_exp_rsa_c)   "hours"    "Modular exponentiation at RSA-2048's widths (C) against its Cryptol form"; \
+	row mont_exp_pub     $(call group,mont_exp_pub)     "1 min"    "Public-exponent exponentiation at 2048 bits, e = 65537 (C) against x^e mod m"
 
 status:
 	@for p in $(PROOFS); do \

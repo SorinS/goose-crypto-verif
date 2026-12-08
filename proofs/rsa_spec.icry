@@ -1,0 +1,17 @@
+// Checks of specs/RSAPrim.cry by evaluation (cryptol -b), from proofs/:
+//   CRYPTOLPATH=../specs/cryptol-specs:../specs cryptol -b rsa_spec.icry
+// powMod (MontExpProof.cry) against cryptol-specs' RSAEP and RSADP on its
+// 2048-bit test key (RFC 8017's RSAEP is m^e mod n), and against Integer
+// exponentiation for random small values.
+:l ../specs/RSAPrim.cry
+// cryptol-specs names the small exponent d and the large one e in this
+// test key: the three lines are RSAEP with the large one, RSADP with the
+// small one, and decryption giving the message back.
+let t = P::rsaTest
+toInteger (P::RSAEP ((t.n, t.e), t.M)) == rsaep (toInteger t.n) (limbs`{64} t.e) (toInteger t.M)
+toInteger (P::RSADP ((t.n, t.d), t.C)) == rsadp (toInteger t.n) (limbs`{64} t.d) (toInteger t.C)
+toInteger t.M == rsadp (toInteger t.n) (limbs`{64} t.d) (toInteger t.C)
+:set tests=500
+:check \x e (m : [32]) -> powSmall (toInteger x) e (toInteger m)
+:set tests=20
+:check \(n : [256]) e m -> rsaepSpec`{8} (n || 1) e m

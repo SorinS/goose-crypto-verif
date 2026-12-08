@@ -1,0 +1,229 @@
+/*
+ * What goose-crypto's modular exponentiation computes (MontExp.cry's
+ * modExp64, which proofs/mont_exp.saw proves the C computes): x^e mod m,
+ * powMod below, for an odd m, x below m and r2 = R^2 mod m.
+ *
+ * powMod is the specification: x^e mod m by e's bits from the top, each
+ * step a squaring and, for a 1 bit, a multiplication by x, each reduced
+ * mod m (left-to-right binary exponentiation; PKCS #1's RSAEP and RSADP
+ * are this with x the representative and e the exponent).
+ *
+ * The proof works mod m through `rep u s` (u represents s in Montgomery
+ * form, u = s R mod m) and a few facts about mod with m symbolic, each
+ * proved over plain integers (modShift by cvc5, the others from it and
+ * the definition of division) and then only instantiated, so that the
+ * solver given a window or the table matches terms and normalizes
+ * polynomials: a Montgomery product of representatives represents the
+ * product (stepA), the windows' bits are factors yb, kept opaque, and the
+ * table's entries their products.
+ */
+module MontExpProof where
+
+import Poly1305Proof (ti)
+import MontLimbs
+import MontProof (valN, modI, montMulMod, montSqrMod)
+import MontExp
+
+/* -- the specification ------------------------------------------------------------------ */
+
+// A bit's factor: x for 1, 1 for 0. Named so that proofs can keep it opaque.
+yb : Integer -> Bit -> Integer
+yb x b = if b then x else 1
+
+// A step of x^e mod m from the top bit: s^2, times x for a 1 bit.
+bitStep : Integer -> Integer -> Integer -> Bit -> Integer
+bitStep x m s b = modI (modI (s * s) m * yb x b) m
+
+// x^e mod m, e as L little-endian 32-bit limbs, by its bits from the top.
+powMod : {L} (fin L) => Integer -> [L][32] -> Integer -> Integer
+powMod x e m = foldl (bitStep x m) (modI 1 m) (join (reverse e))
+
+// Four steps, for the bits of a window's value v (its low four), and the
+// steps for a sequence of windows.
+spec4 : Integer -> Integer -> Integer -> [32] -> Integer
+spec4 x m s v = foldl (bitStep x m) s (drop`{28} v)
+
+specV : {k} (fin k) => Integer -> Integer -> Integer -> [k][32] -> Integer
+specV x m s vs = foldl (spec4 x m) s vs
+
+// e's windows from the top, as values.
+windowVals : {L} (fin L) => [L][32] -> [8 * L][32]
+windowVals e = [ zext g | g <- split`{8 * L} (join (reverse e)) : [8 * L][4] ]
+
+// The C's windows are those: exp_window at 8L - 1 down to 0.
+expWindowsBV : {L} (fin L, L >= 1) => [L][32] -> Bit
+expWindowsBV e = [ expWindow e w | w <- windows`{L} ] == windowVals e
+
+// powMod a window at a time.
+powWindows : {L} (fin L) => Integer -> [L][32] -> Integer -> Bit
+powWindows x e m = powMod x e m == specV x m (modI 1 m) (windowVals e)
+
+/* -- the C's loop a window at a time -------------------------------------------------------- */
+
+loopV : {N, k} (fin N, N >= 1, 64 >= width N, fin k) => [16][N][64] -> [N][64] -> [64] -> [N][64] -> [k][32] -> [N][64]
+loopV tab m m0i acc vs = foldl (windowV tab m m0i) acc vs
+
+// modExp64's loop is loopV over e's windows.
+loopWindows : {N, L} (fin N, N >= 1, 64 >= width N, fin L, L >= 1) => [16][N][64] -> [N][64] -> [64] -> [L][32] -> [N][64] -> Bit
+loopWindows tab m m0i e acc =
+    foldl (window tab m m0i e) acc (windows`{L}) == loopV tab m m0i acc [ expWindow e w | w <- windows`{L} ]
+
+// Runs of windows split.
+loopSplit : {N, a, b} (fin N, N >= 1, 64 >= width N, fin a, fin b) => [16][N][64] -> [N][64] -> [64] -> [N][64] -> [a][32] -> [b][32] -> Bit
+loopSplit tab m m0i acc xs ys = loopV tab m m0i acc (xs # ys) == loopV tab m m0i (loopV tab m m0i acc xs) ys
+
+specSplit : {a, b} (fin a, fin b) => Integer -> Integer -> Integer -> [a][32] -> [b][32] -> Bit
+specSplit x m s xs ys = specV x m s (xs # ys) == specV x m (specV x m s xs) ys
+
+/* -- mod m, with m symbolic ---------------------------------------------------------------- */
+
+// The definition of division, and adding a multiple of m (cvc5).
+divMod : Integer -> Integer -> Bit
+divMod a m = m > 0 ==> (a == m * (a / m) + modI a m /\ 0 <= modI a m /\ modI a m < m)
+
+modShift : Integer -> Integer -> Integer -> Bit
+modShift a k m = m > 0 ==> modI (a + k * m) m == modI a m
+
+// Equal mod m, equal times c mod m.
+modCong : Integer -> Integer -> Integer -> Integer -> Bit
+modCong a b c m = (m > 0 /\ modI a m == modI b m) ==> modI (a * c) m == modI (b * c) m
+
+// A reduced value is its own residue; a residue is reduced.
+modReduced : Integer -> Integer -> Bit
+modReduced a m = (m > 0 /\ 0 <= a /\ a < m) ==> modI a m == a
+
+modIdem : Integer -> Integer -> Bit
+modIdem a m = m > 0 ==> modI (modI a m) m == modI a m
+
+// u represents s in Montgomery form: u = s R mod m.
+rep : Integer -> Integer -> Integer -> Integer -> Bit
+rep u s m r = modI u m == modI (s * r) m
+
+// A Montgomery product of representatives represents the product, given
+// R ri = 1 mod m.
+stepA : Integer -> Integer -> Integer -> Integer -> Integer -> Integer -> Integer -> Integer -> Bit
+stepA p u v s t m r ri = (m > 0 /\ modI (r * ri) m == modI 1 m /\ modI (p * r) m == modI (u * v) m /\ rep u s m r /\ rep v t m r)
+    ==> rep p (s * t) m r
+
+/* -- the table, a window, runs of windows ----------------------------------------------- */
+
+// x^v for a window's value v, as the factors of its bits (v_3 the top).
+xpw : Integer -> [4] -> Integer
+xpw x v = y3 * y3 * y3 * y3 * y3 * y3 * y3 * y3 * (y2 * y2 * y2 * y2) * (y1 * y1) * y0
+  where
+    y3 = yb x (v @ 0)
+    y2 = yb x (v @ 1)
+    y1 = yb x (v @ 2)
+    y0 = yb x (v @ 3)
+
+// The table's entries are below m and represent x^k.
+tabOK : {N} (fin N) => [16][N][64] -> Integer -> Integer -> Integer -> Bit
+tabOK tab x m r = and [ valN t < m /\ rep (valN t) (xpw x k) m r | t <- tab | k <- [0 .. 15] ]
+
+// The invariant: acc below m, representing s, which is reduced.
+inv : {N} (fin N) => [N][64] -> Integer -> Integer -> Integer -> Bit
+inv acc s m r = valN acc < m /\ rep (valN acc) s m r /\ 0 <= s /\ s < m
+
+// The context every window shares: m0i = -1/m mod 2^64, R ri = 1 mod m,
+// the table.
+ctx : {N} (fin N, N >= 1) => [16][N][64] -> [N][64] -> [64] -> Integer -> Integer -> Bit
+ctx tab m m0i x ri = m0i * (m @ 0) == 0 - 1 /\ modI (2 ^^ (64 * `N) * ri) (valN m) == modI 1 (valN m)
+                     /\ tabOK tab x (valN m) (2 ^^ (64 * `N))
+
+// The selection is the entry.
+selectBV : {N} (fin N) => [16][N][64] -> [32] -> Bit
+selectBV tab v = v < 16 ==> select tab v == tab @ v
+
+// The entry a window selects is below m and represents x^v.
+tabSel : {N} (fin N) => [16][N][64] -> Integer -> Integer -> Integer -> [32] -> Bit
+tabSel tab x m r v = (tabOK tab x m r /\ v < 16) ==> (valN (tab @ v) < m /\ rep (valN (tab @ v)) (xpw x (drop`{28} v)) m r)
+
+// A window keeps the invariant, with the specification's four steps.
+windowI : {N} (fin N, N >= 1, 64 >= width N) => [16][N][64] -> [N][64] -> [64] -> Integer -> Integer -> [N][64] -> Integer -> [32] -> Bit
+windowI tab m m0i x ri acc s v = (ctx tab m m0i x ri /\ v < 16 /\ inv acc s (valN m) (2 ^^ (64 * `N)))
+    ==> inv (windowV tab m m0i acc v) (spec4 x (valN m) s v) (valN m) (2 ^^ (64 * `N))
+
+// A run of windows does.
+runI : {N, k} (fin N, N >= 1, 64 >= width N, fin k) => [16][N][64] -> [N][64] -> [64] -> Integer -> Integer -> [N][64] -> Integer -> [k][32] -> Bit
+runI tab m m0i x ri acc s vs = (ctx tab m m0i x ri /\ all (\v -> v < 16) vs /\ inv acc s (valN m) (2 ^^ (64 * `N)))
+    ==> inv (loopV tab m m0i acc vs) (specV x (valN m) s vs) (valN m) (2 ^^ (64 * `N))
+
+/* -- the whole --------------------------------------------------------------------------------- */
+
+// The value of 32-bit limbs.
+val32 : {k} (fin k) => [k][32] -> Integer
+val32 xs = foldr (\x acc -> ti x + 2 ^^ 32 * acc) 0 xs
+
+load64I : {N} (fin N) => [2 * N][32] -> Bit
+load64I xs = valN (load64`{N} xs) == val32 xs
+
+store64I : {N} (fin N) => [N][64] -> Bit
+store64I xs = val32 (store64 xs) == valN xs
+
+// Newton's iteration: with e = 1 - q x, a step squares e, and an odd q
+// has q^2 = 1 mod 8; three zero bits doubled five times are 96.
+nstepId : [64] -> [64] -> Bit
+nstepId q x = 1 - mulq q (mulq x (2 - mulq q x)) == mulq (1 - mulq q x) (1 - mulq q x)
+
+odd8 : [64] -> Bit
+odd8 q = q @ 63 ==> ((1 - mulq q q) && 7) == 0
+
+lowZeros : [64] -> [64] -> Bit
+lowZeros k x = (x && ((1 << k) - 1)) == 0 ==> (mulq x x && ((1 << (2 * k)) - 1)) == 0
+
+negMul : [64] -> [64] -> Bit
+negMul x q = mulq (0 - x) q == 0 - mulq q x
+
+m0iOK : [32] -> [32] -> Bit
+m0iOK lo hi = lo @ 31 ==> mulq (m0i64 lo hi) ((zext lo : [64]) || ((zext hi : [64]) << 32)) == 0 - 1
+
+// The table built: R, x R, x^2 R, ...
+tableI : {N} (fin N, N >= 1, 64 >= width N) => [N][64] -> [N][64] -> [N][64] -> [64] -> Integer -> Bit
+tableI xx rr mm m0i ri = (m0i * (mm @ 0) == 0 - 1 /\ modI (2 ^^ (64 * `N) * ri) (valN mm) == modI 1 (valN mm)
+                          /\ valN xx < valN mm /\ valN rr == modI (2 ^^ (64 * `N) * 2 ^^ (64 * `N)) (valN mm))
+    ==> tabOK (expTable xx rr mm m0i) (valN xx) (valN mm) (2 ^^ (64 * `N))
+
+// mont_modexp64 computes x^e mod m.
+modExpI : {N, L} (fin N, N >= 1, 64 >= width N, fin L, L >= 1) => [2 * N][32] -> [L][32] -> [2 * N][32] -> [2 * N][32] -> Bit
+modExpI x e m r2 = (m @ 0 @ 31 /\ 1 < val32 m /\ val32 x < val32 m /\ val32 r2 == modI (2 ^^ (64 * `N) * 2 ^^ (64 * `N)) (val32 m))
+    ==> val32 (modExp64`{N, L} x e m r2) == powMod (val32 x) e (val32 m)
+
+// The whole in three parts. Before the loop: the context and the
+// invariant for the table's R, which represents 1 (modI 1 m).
+modExpPre : {N} (fin N, N >= 1) => [2 * N][32] -> [2 * N][32] -> [2 * N][32] -> Bit
+modExpPre x m r2 = m @ 0 @ 31 /\ 1 < val32 m /\ val32 x < val32 m /\ val32 r2 == modI (2 ^^ (64 * `N) * 2 ^^ (64 * `N)) (val32 m)
+
+expRi : {N} (fin N, N >= 1, 64 >= width N) => [2 * N][32] -> Integer
+expRi m = valN (montMul64 ([1] # zero : [N][64]) ([1] # zero) (load64`{N} m) (m0i64 (m @ 0) (m @ 1)))
+
+setupI : {N} (fin N, N >= 1, 64 >= width N) => [2 * N][32] -> [2 * N][32] -> [2 * N][32] -> Bit
+setupI x m r2 = modExpPre`{N} x m r2 ==>
+    (ctx tab mm m0i (valN xx) (expRi`{N} m) /\ inv (tab @ 0) (modI 1 (valN mm)) (valN mm) (2 ^^ (64 * `N)))
+  where
+    mm = load64`{N} m
+    xx = load64`{N} x
+    m0i = m0i64 (m @ 0) (m @ 1)
+    tab = expTable xx (load64`{N} r2) mm m0i
+
+// After the loop: the product by 1 is the value represented.
+finishI : {N} (fin N, N >= 1, 64 >= width N) => [16][N][64] -> [N][64] -> [N][64] -> [64] -> Integer -> Integer -> Integer -> Bit
+finishI tab acc m m0i x ri s = (ctx tab m m0i x ri /\ 1 < valN m /\ inv acc s (valN m) (2 ^^ (64 * `N)))
+    ==> valN (montMul64 acc ([1] # zero) m m0i) == s
+
+/* -- the public exponent (mont_modexp_public64) ------------------------------------------ */
+
+// A bit keeps the invariant: before the top set bit the C does nothing
+// and the specification squares a value that is 1 mod m; after it, both
+// square and, for a 1 bit, multiply by x (xm representing x).
+pubInv : {N} (fin N) => ([N][64], Bit) -> Integer -> Integer -> Integer -> Bit
+pubInv (acc, started) s m r = inv acc s m r /\ (started \/ modI s m == modI 1 m)
+
+pubBitI : {N} (fin N, N >= 1) => [N][64] -> [N][64] -> [64] -> Integer -> Integer -> ([N][64], Bit) -> Integer -> Bit -> Bit
+pubBitI xm m m0i x ri st s b =
+    (m0i * (m @ 0) == 0 - 1 /\ modI (2 ^^ (64 * `N) * ri) (valN m) == modI 1 (valN m)
+     /\ valN xm < valN m /\ rep (valN xm) x (valN m) (2 ^^ (64 * `N)) /\ pubInv st s (valN m) (2 ^^ (64 * `N)))
+    ==> pubInv (pubStep xm m m0i st b) (bitStep x (valN m) s b) (valN m) (2 ^^ (64 * `N))
+
+// mont_modexp_public64 computes x^e mod m.
+modExpPubI : {N, L} (fin N, N >= 1, 64 >= width N, fin L, L >= 1) => [2 * N][32] -> [L][32] -> [2 * N][32] -> [2 * N][32] -> Bit
+modExpPubI x e m r2 = modExpPre`{N} x m r2 ==> val32 (modExpPub64`{N, L} x e m r2) == powMod (val32 x) e (val32 m)
