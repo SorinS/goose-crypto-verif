@@ -1,0 +1,52 @@
+/*
+ * Ed25519 verification as goose-crypto computes it, as far as it is
+ * proved: the public key's decoding into Ed25519PublicKey
+ * (ed25519_public_key: the encoding, the odd multiples of -A that
+ * verification adds, whether A decoded, whether it is of small order), and
+ * the refusals ed_verify_key_dom makes before its double multiplication
+ * (a key that did not decode, a signature not of 64 bytes, an R that does
+ * not decode, S not below L), against RFC 8032 §5.1.7's (Ed25519Rfc.cry's
+ * verifyRfc refuses the same).
+ */
+module Ed25519Verify where
+
+import X25519Limbs
+import Ed25519Point (Ext, edCached, edAddP1P1, edToP3, edDbl)
+import Ed25519Mul (feNeg, feOneL, feZeroL)
+import Ed25519Rfc
+import Ed25519Codec (edDecodeL, feEq)
+import Ed25519Scalar (leLimbs, ctLt, edL)
+
+// ed_neg: (-x, y, z, -t).
+edNegL : Ext -> Ext
+edNegL (x, y, z, t) = (feNeg x, y, z, feNeg t)
+
+// ed_odd_multiples: p, 3 p, ..., 15 p as EdCached, each the last plus 2 p.
+oddMultiplesL : Ext -> [8]Ext
+oddMultiplesL p = tab
+  where
+    p2 = edDbl p
+    tab = [edCached p] # [ edCached (edToP3 (edAddP1P1 p2 c)) | c <- take`{7} tab ]
+
+// ed_small_order: [8] p is the neutral element (X = 0, Y = Z).
+smallOrderL : Ext -> Bit
+smallOrderL p = feToBytes p8.0 == zero /\ feEq p8.1 p8.2
+  where p8 = edDbl (edDbl (edDbl p))
+
+// ed25519_public_key of 32 bytes: (pk, neg_a, ok, small_order).
+cachedIdL : Ext
+cachedIdL = (feOneL, feOneL, feOneL, feZeroL)
+
+publicKeyL : [32][8] -> ([32][8], [8]Ext, Bit, Bit)
+publicKeyL pk = if d.0 then (pk, oddMultiplesL (edNegL d.1), True, smallOrderL d.1)
+                else (zero, repeat cachedIdL, False, False)
+  where d = edDecodeL pk
+
+// The refusals before the double multiplication, as the C makes them:
+// A does not decode, R does not decode, or S is not below L.
+refusedL : [32][8] -> [64][8] -> Bit
+refusedL pk sig = ~ (edDecodeL pk).0 \/ ~ (edDecodeL (take`{32} sig)).0 \/ ctLt (leLimbs (drop`{32} sig)) edL == 0
+
+// RFC 8032 §5.1.7's verification fails in those cases (for every message).
+refusedRfc : {n} (fin n, 61 >= width (64 + n)) => [32][8] -> [n][8] -> [64][8] -> Bit
+refusedRfc pk msg sig = refusedL pk sig ==> ~ verifyRfc pk msg sig /\ ~ verifyRfc6 pk msg sig
