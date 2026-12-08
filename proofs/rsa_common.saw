@@ -15,6 +15,7 @@ import "../specs/MontProof.cry";
 import "../specs/MontExp.cry";
 import "../specs/MontExpProof.cry";
 import "../specs/CtLimbs.cry";
+import "../specs/Mont32.cry";
 
 m <- llvm_load_module "../build/rsa.bc";
 let i8 = llvm_int 8;

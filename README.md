@@ -318,9 +318,10 @@ What is checked rather than proved:
 - The Poly1305 proof admits one fact: that the 128-bit product of two
   64-bit numbers, as an integer, is the product of their integer values
   (`Poly1305Proof.cry`'s `mulInt`). It is the definition of unsigned
-  multiplication at a width that holds the product, but none of z3, cvc5,
-  yices or bitwuzla, through What4 or SBV, relates a product of two 64-bit
-  variables to integers. Everything else between the limbs and the
+  multiplication at a width that holds the product; it was admitted when
+  no solver seemed to relate a product of two 64-bit variables to
+  integers, but SBV's z3 does once `mul128` is unfolded (above,
+  `proofs/mul_int.saw`). Everything else between the limbs and the
   integers (masks, shifts, sums, products by 5 and 20, the final
   reduction) is proved, from a few shapes SBV's z3 does relate.
 - The X25519 field proof admits the same fact, `mulInt`, for the 25
