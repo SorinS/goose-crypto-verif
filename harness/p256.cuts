@@ -7,3 +7,6 @@
 bignum_fx_mul2_jac_vartime_g6_318 163 mul2
 # ec_wnaf_vartime's scan of the scalar (for (;;), its exit test first).
 bignum_ec_wnaf_vartime_g6_320 55 wnaf
+# ecdsa_sign_digest_into's retry loop (loop { ... }), at its head: one try
+# of RFC 6979's candidates from the DRBG's state.
+bignum_ecdsa_sign_digest_into_g6_900 735 sign

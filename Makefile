@@ -25,8 +25,8 @@ export PATH := $(abspath $(SAW_HOME))/bin:$(PATH)
 endif
 SAW ?= saw
 
-QUICK := chacha20 sha256 sha256_hash sha256_hash_fips sha512 sha512_hash sha512_hash_fips sha1 sha1_hash sha1_hash_fips poly1305_fips keccak mlkem mlkem_cbd mlkem_rej x25519_field p256_field p256_point p256_pow p256_scalar p256_mul x25519_inv ed25519_point p256_prime p256_ecdh_fips mont mont_exp_pub mont_modexp mul_int ed25519_codec ed25519_codec_rfc ed25519_scalar p256_ninv p256_curve
-SLOW := sha512_hash_lengths chacha20_aead sha3 mlkem_hash mlkem_ntt mlkem_basemul mlkem_kpke mlkem_kpke_fips mlkem_kem mlkem_kem_fips x25519 ed25519_mul ed25519_group p256_smul p256_ecdh mont_rsa mont_exp mont_exp_rsa mont_exp_rsa_c mont_r2 rsa_public ffdh mont32 rsa_crt rsa_pkcs1 mont_rsa4k ed25519_sign_rfc ed25519_sign_rfc2 ed25519_sign_rfc3 ed25519_sign_rfc4 ed25519_sign ed25519_verify p256_wnaf p256_mul2 p256_ecdsa p256_wnaf_value p256_ecdsa_fips rsa_private ffdh_full rsa_sign rsa_pss rsa_pss_sign rsa_oaep
+QUICK := chacha20 sha256 sha256_hash sha256_hash_fips sha512 sha512_hash sha512_hash_fips sha1 sha1_hash sha1_hash_fips poly1305_fips keccak mlkem mlkem_cbd mlkem_rej x25519_field p256_field p256_point p256_pow p256_scalar p256_mul x25519_inv ed25519_point p256_prime p256_ecdh_fips mont mont_exp_pub mont_modexp mul_int ed25519_codec ed25519_codec_rfc ed25519_scalar p256_ninv p256_curve p256_ecdsa_sign_fips
+SLOW := sha512_hash_lengths chacha20_aead sha3 mlkem_hash mlkem_ntt mlkem_basemul mlkem_kpke mlkem_kpke_fips mlkem_kem mlkem_kem_fips x25519 ed25519_mul ed25519_group p256_smul p256_ecdh mont_rsa mont_exp mont_exp_rsa mont_exp_rsa_c mont_r2 rsa_public ffdh mont32 rsa_crt rsa_pkcs1 mont_rsa4k ed25519_sign_rfc ed25519_sign_rfc2 ed25519_sign_rfc3 ed25519_sign_rfc4 ed25519_sign ed25519_verify p256_wnaf p256_mul2 p256_ecdsa p256_wnaf_value p256_ecdsa_fips rsa_private ffdh_full rsa_sign rsa_pss rsa_pss_sign rsa_oaep p256_ecdsa_sign
 PROOFS := $(QUICK) $(SLOW)
 
 # The harnesses whose proofs need every function kept a function: built at
@@ -152,7 +152,7 @@ list:
 	row p256_curve       $(call group,p256_curve)       "35 s"     "P-256's ec_build_p256 (C) makes the curve structure the ECDH and ECDSA proofs take, given ct_barrier_u32"; \
 	row p256_ninv        $(call group,p256_ninv)        "2 min"    "P-256's arithmetic mod n for ECDSA (Cryptol): fx_pow at n - 2 is x^(n - 2) mod n, nmul a b mod n"; \
 	row p256_wnaf        $(call group,p256_wnaf)        "1 h"         "P-256's width-5 NAF (Cryptol): digits 0 or odd in [-15, 15], summing to the scalar"; \
-	row p256_mul2        $(call group,p256_mul2)        "4 h"         "P-256's ec_wnaf_vartime and fx_mul2_jac_vartime (C), a loop pass at a time, against their Cryptol forms"; \
+	row p256_mul2        $(call group,p256_mul2)        "6 h 40 min"  "P-256's ec_wnaf_vartime and fx_mul2_jac_vartime (C), a loop pass at a time, against their Cryptol forms"; \
 	row p256_ecdsa       $(call group,p256_ecdsa)       "9 min"    "P-256's ecdsa_verify_digest (C) against its Cryptol form, given mulInt and ct_barrier_u32"; \
 	row p256_wnaf_value  $(call group,p256_wnaf_value)  "35 min"     "P-256's width-5 NAF (Cryptol): the digits weighted are the scalar, in Integer"; \
 	row p256_ecdsa_fips  $(call group,p256_ecdsa_fips)  "13 min"      "P-256 ECDSA verification (Cryptol) against FIPS 186-5, given multiples, orderN and cyclic (the group cyclic of order n)"; \
@@ -161,7 +161,9 @@ list:
 	row rsa_sign         $(call group,rsa_sign)         "4 min"    "RSA-2048 PKCS #1 v1.5 signing over a SHA-256 digest (C) against RSASSA-PKCS1-V1_5-SIGN, given the draws"; \
 	row rsa_pss          $(call group,rsa_pss)          "15 min"   "RSA-2048 PSS verification, SHA-256, salt 32 (C) against RSASSA-PSS-VERIFY with MGF1 over cryptol-specs' SHA-256"; \
 	row rsa_pss_sign     $(call group,rsa_pss_sign)     "5 min"    "RSA-2048 PSS signing, SHA-256, salt given (C) against RSASSA-PSS-SIGN with MGF1 over cryptol-specs' SHA-256, given the draws"; \
-	row rsa_oaep         $(call group,rsa_oaep)         "2 min"    "RSA-2048 OAEP encryption, SHA-256, empty label, seed given, messages of 0, 32, 190 bytes (C) against RSAES-OAEP-ENCRYPT"
+	row rsa_oaep         $(call group,rsa_oaep)         "2 min"    "RSA-2048 OAEP encryption, SHA-256, empty label, seed given, messages of 0, 32, 190 bytes (C) against RSAES-OAEP-ENCRYPT"; \
+	row p256_ecdsa_sign  $(call group,p256_ecdsa_sign)  "10 min"      "P-256's ecdsa_sign_digest_into (C) against FIPS 186-5 signing with RFC 6979's k, when it returns (the retry loop by induction), given mulInt, ct_barrier_u32, the CPU queries"; \
+	row p256_ecdsa_sign_fips $(call group,p256_ecdsa_sign_fips) "5 min" "P-256 ECDSA signing's steps (Cryptol): the C's seed, try and reseed are FIPS 186-5 with RFC 6979's, given orderN"
 
 status:
 	@for p in $(PROOFS); do \

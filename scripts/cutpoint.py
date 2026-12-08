@@ -21,9 +21,11 @@ value lives across the loop's head). It changes nothing the program
 computes: it is the only difference between this IR and clang's, and SAW
 removes it before it simulates.
 
-The types of the call's arguments, in order, are printed, for the
-specification of the cut (they are the allocas' types: `ptr` for each,
-the allocated type in a comment).
+The cut function returns what the function returns, so the placeholder is
+declared with the function's return type (SAW reads the cut's return type
+from it; the call's result, named, is unused). The types of the call's
+arguments, in order, are printed, for the specification of the cut (they
+are the allocas' types: `ptr` for each, the allocated type in a comment).
 """
 import re
 import sys
@@ -40,6 +42,10 @@ preds = re.findall(r"%\d+", lines[head].split("preds =")[-1]) if "preds =" in li
 if len(preds) < 2:
     sys.exit("cutpoint.py: block %s of %s has %d predecessors, not a loop's head" % (block, func, len(preds)))
 
+# The function's return type: the last word before its name (after the
+# linkage and attributes such as zeroext).
+ret = lines[start][len("define "):lines[start].index("@" + func + "(")].split()[-1]
+
 params = re.findall(r"%(\d+)(?=[,)])", lines[start][lines[start].index("("):])
 after = "\n".join(lines[head:end])
 used = [p for p in params if re.search(r"%" + p + r"\b", after)]
@@ -52,11 +58,14 @@ for i in range(start + 1, end):
 
 args = ["ptr %" + p for p in used] + ["ptr %" + a for a, _ in allocas]
 name = "__cutpoint__" + cut
-lines.insert(head + 1, "  call void @%s(%s)" % (name, ", ".join(args)))
+# A value's call is named (an unnamed one would take the next number of
+# the function's numbered values).
+res = "" if ret == "void" else "%%%s.ret = " % name
+lines.insert(head + 1, "  %scall %s @%s(%s)" % (res, ret, name, ", ".join(args)))
 # The declaration goes at the end of the module; noduplicate as SAW's
 # manual has it.
 text = "\n".join(lines)
-text += "\ndeclare void @%s(%s) noduplicate\n" % (name, ", ".join("ptr" for _ in args))
+text += "\ndeclare %s @%s(%s) noduplicate\n" % (ret, name, ", ".join("ptr" for _ in args))
 open(path, "w").write(text)
 
 print("%s: %d arguments" % (name, len(args)))

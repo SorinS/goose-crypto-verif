@@ -1,0 +1,174 @@
+/*
+ * P-256 ECDSA signing: goose-crypto's ecdsa_sign_digest_into
+ * (bignum/ec.goose) on P-256 as its C computes it, a step of RFC 6979's
+ * DRBG at a time (seedC, tryC, reseedC: over the proved HMAC-SHA-256 of
+ * SHA256Hash.cry, ec_scalar, ec_mul_base's limb form over the table tbl,
+ * ec_affine, the arithmetic mod n of P256Ecdsa.cry and nadd), and the
+ * lemmas that make each step P256EcdsaSign.cry's (FIPS 186-5 §6.4.1 with
+ * RFC 6979's k): proofs/p256_ecdsa_sign_fips.saw proves them, and
+ * proofs/p256_ecdsa_sign.saw, which proves the C computes these steps,
+ * closes the retry loop over them by induction, on the spec's signFrom.
+ *
+ * The C's DRBG state is two 32-byte strings (K, V) on goose's data
+ * stacks; the private key enters the seed as the caller's 32 bytes sk
+ * (int2octets of d = os2i sk: the same bytes), the digest as h1 =
+ * be_from_limbs(nreduce(bits2int(h))).
+ */
+module P256EcdsaSignC where
+
+import P256Limbs
+import P256Proof (P, mv, canon, fz, val)
+import P256Mul
+import P256Point (Pt)
+import P256Base (tabFacts)
+import P256Ec
+import P256Ecdh
+import P256Ecdsa
+import P256EcdsaSign
+import SHA256Hash (hmacI)
+import MontExpProof (powMod)
+import Poly1305Proof (ti)
+
+/* -- the C's steps ------------------------------------------------------------------ */
+
+// nadd (ct_mod_add by n): a + b, less n when that is at least n (naddR,
+// on 257 bits), its low 256 bits as limbs.
+naddC : L8 -> L8 -> L8
+naddC a b = reverse (split (drop`{1} (naddR a b)))
+
+naddR : L8 -> L8 -> [257]
+naddR a b = if s >= zext (val32 nC) then s - zext (val32 nC) else s
+  where s = zext (val32 a) + zext (val32 b) : [257]
+
+// ec_mul_base on P-256 (ec_mul_base_at at u64[4], fx_mul_base_p256 over
+// the table tbl): k G in EcPoint's projective coordinates (the C passes the
+// curve's n, nC's limbs: P256Mul.cry's nLimbs).
+mulBaseC : [11008][64] -> L8 -> PtC
+mulBaseC tbl k = (store64 r.0, store64 r.1, store64 r.2)
+  where r = mulBaseL tbl (load64 oneM) nLimbs k
+
+// The seed (§3.2 b-g): V = 0x01..., K = 0x00..., two rounds of K =
+// HMAC_K(V || round || sk || h1), V = HMAC_K(V).
+seedRoundC : [32][8] -> [32][8] -> St -> [8] -> St
+seedRoundC sk h1 (k, v) b = (k', hmacI k' v)
+  where k' = hmacI k (v # [b] # sk # h1)
+
+h1C : [32][8] -> [32][8]
+h1C h = toBe (nreduceC (bits2intC h))
+
+seedC : [32][8] -> [32][8] -> St
+seedC sk h = seedRoundC sk h1 (seedRoundC sk h1 (zero, repeat 0x01) 0) 1
+  where h1 = h1C h
+
+// A try from the state (K, V): V = HMAC_K(V), and the try with that
+// candidate (tryCV): kk its bytes' limbs (ec_bits2int; P-256's n has 256
+// bits), accepted when 1 <= kk < n (ec_scalar's test, as the C writes
+// it), r = x(kk G) mod n != 0 and s = kk^-1 (e + r d) mod n != 0, with e
+// = nreduce(bits2int(h)) and d the key's limbs; the signature r || s.
+tryC : [11008][64] -> [32][8] -> [32][8] -> St -> (Bit, [64][8])
+tryC tbl sk h (k, v) = tryCV tbl sk h (hmacI k v)
+
+tryCV : [11008][64] -> [32][8] -> [32][8] -> [32][8] -> (Bit, [64][8])
+tryCV tbl sk h v1 = (okk /\ isZeroC r == 0 /\ isZeroC s == 0, toBe r # toBe s)
+  where
+    (kk, okk) = scalarC v1
+    (x, _, _) = affineC (mulBaseC tbl kk)
+    r = nreduceC x
+    e = nreduceC (bits2intC h)
+    d = fromBe sk
+    s = nmulC (ninvC kk) (naddC e (nmulC r d))
+
+// A refused try's reseed: V = HMAC_K(V) (the candidate's), K =
+// HMAC_K(V || 0x00), V = HMAC_K(V).
+reseedC : St -> St
+reseedC (k, v) = (k', hmacI k' v')
+  where
+    v' = hmacI k v
+    k' = hmacI k (v' # [0x00])
+
+/* -- the steps are the spec's -------------------------------------------------------- */
+
+// The seed, for every key's bytes and digest.
+seedOK : [32][8] -> [32][8] -> Bit
+seedOK sk h = seedC sk h == seed (os2i sk) h
+
+// The reseed, for every state.
+reseedOK : St -> Bit
+reseedOK st = reseedC st == reseed st
+
+// A try: accepted exactly when the spec's is, with the spec's r || s, for
+// a key in [1, n - 1] and a table whose rows hold [(j + 1) 64^w]G.
+tryOK : [11008][64] -> [32][8] -> [32][8] -> St -> Bit
+tryOK tbl sk h st = (tabFacts tbl /\ (scalarC sk).1) ==> (c.0 == t.0 /\ (t.0 ==> c.1 == int2octets t.1 # int2octets t.2))
+  where
+    c = tryC tbl sk h st
+    t = tryWith (os2i sk) h st
+
+// The loop's step, unfolded once (SAW's fix_unfold at signStep).
+signUnfold : Integer -> [32][8] -> St -> Bit
+signUnfold d h st = signFrom d h st == (if t.0 then int2octets t.1 # int2octets t.2 else signFrom d h (reseed st))
+  where t = tryWith d h st
+
+// A try with the candidate's bytes v1 given: the spec's signWith at
+// os2i v1.
+tryOKV : [11008][64] -> [32][8] -> [32][8] -> [32][8] -> Bit
+tryOKV tbl sk h v1 = (tabFacts tbl /\ (scalarC sk).1) ==> (c.0 == t.0 /\ (t.0 ==> c.1 == int2octets t.1 # int2octets t.2))
+  where
+    c = tryCV tbl sk h v1
+    t = signWith (os2i sk) h (os2i v1)
+
+/* -- the lemmas they are proved through ---------------------------------------------- */
+
+// nadd's value: (a + b) mod n for a, b below n.
+naddVal : L8 -> L8 -> Bit
+naddVal a b = (ti (val32 a) < `N /\ ti (val32 b) < `N) ==> ti (val32 (naddC a b)) == (ti (val32 a) + ti (val32 b)) % `N
+
+// nreduce: x mod n for every 256-bit x (2^256 < 2 n).
+nredMod : L8 -> Bit
+nredMod x = ti (val32 (nreduceC x)) == ti (val32 x) % `N
+
+// Eight limbs' bytes, as int2octets of their value.
+toBeInt : L8 -> Bit
+toBeInt x = toBe x == int2octets (ti (val32 x))
+
+// int2octets of os2i: the bytes back.
+int2os2i : [32][8] -> Bit
+int2os2i b = int2octets (os2i b) == b
+
+// h1 is bits2octets(h).
+h1OK : [32][8] -> Bit
+h1OK h = h1C h == bits2octets h
+
+// The candidate kk G, for 1 <= kk < n: not at infinity, and ec_affine's x
+// is its x-coordinate's value.
+xOfK : [11008][64] -> [32][8] -> Bit
+xOfK tbl v1 = (tabFacts tbl /\ c.1) ==> (~ a.0 /\ ti (val32 x) == fromZ a.1)
+  where
+    c = scalarC v1
+    a = mulA (os2i v1) gA
+    x = (affineC (mulBaseC tbl c.0)).0
+
+// xOfK's three steps: the candidate's point is [k]G, not at infinity;
+// ec_affine's x is its x-coordinate, canonical; and that x's value.
+kPoint : [11008][64] -> [32][8] -> Bit
+kPoint tbl v1 = (tabFacts tbl /\ c.1) ==> repLP (mulBaseL tbl (load64 oneM) nLimbs c.0) (mulA (os2i v1) gA)
+  where c = scalarC v1
+
+kNotInf : [32][8] -> Bit
+kNotInf v1 = (scalarC v1).1 ==> ~ (mulA (os2i v1) gA).0
+
+kAffine : Pt -> Aff -> Bit
+kAffine r a = (repLP r a /\ ~ a.0) ==> (canon (load64 x) /\ fz (load64 x) == a.1)
+  where x = (affineC (store64 r.0, store64 r.1, store64 r.2)).0
+
+kValue : L8 -> Integer -> Bit
+kValue x k = (canon (load64 x) /\ fz (load64 x) == (mulA k gA).1) ==> ti (val32 x) == fromZ (mulA k gA).1
+
+// [k]G's x, as an element and as an integer.
+xEqM : Integer -> Integer -> Bit
+xEqM k t = (0 <= t /\ t < `P) ==> (((mulA k gA).1 == fromInteger t) == (fromZ (mulA k gA).1 == t))
+
+// s's value: (k^(n - 2) (e mod n + (r d) mod n) mod n) mod n is
+// (k^(n - 2) (e + r d)) mod n.
+sAlg : Integer -> Integer -> Integer -> Integer -> Bit
+sAlg w e r d = (w * ((e % `N + (r * d) % `N) % `N)) % `N == (w * (e + r * d)) % `N
