@@ -164,3 +164,30 @@ let iter_spec = do {
     globals_post soft;
 };
 iter256 <- cstep "pbkdf2_iter_sha256" (llvm_verify m "bignum_pbkdf2_iter_sha256_g6" (concat sha_blocks [cut]) true iter_spec iter_tac);
+
+/* -- pbkdf2(256, ...) ---------------------------------------------------------------- */
+
+// goose's data stacks (pbkdf2's result, the key's hash for a long
+// password), from 0 up.
+let NS = 8;
+let SZ = 4096;
+// pbkdf2(256, password, salt, iter, l) into an l-byte out, for any
+// iteration count iter >= 1 (pbkdf2 asserts it), its result at stack 0.
+let pbkdf2_spec p s l = do {
+    soft <- globals_pre;
+    (stks, bufs) <- stacks NS SZ;
+    (pw, pp) <- slice_in p i8 "password";
+    (salt, sp) <- slice_in s i8 "salt";
+    iter <- llvm_fresh_var "iter" i64;
+    llvm_precond {{ iter >$ 0 }};
+    out <- llvm_alloc_aligned 1 (llvm_array l i8);
+    llvm_execute_func [llvm_term {{ 256 : [64] }}, pp, len p, sp, len s, llvm_term iter, out, len l, llvm_term {{ 0 : [64] }}];
+    llvm_points_to out (llvm_term {{ pbkdf2I`{l} pw salt iter }});
+    stacks_post NS stks bufs;
+    globals_post soft;
+};
+let show3 a b c = str_concat (show a) (str_concat ", " (str_concat (show b) (str_concat ", " (show c))));
+for [(6, 4, 64), (8, 4, 64), (8, 4, 32), (24, 36, 25), (32, 16, 32), (80, 16, 32)] (\(p, s, l) ->
+    cstep (str_concat "pbkdf2(256), password, salt and output bytes: " (show3 p s l))
+        (llvm_verify m "pbkdf2_g" (concat sha_blocks [iter256]) true (pbkdf2_spec p s l) (w4_unint_z3 ["compressImpl", "loopU"])));
+print "Proved: pbkdf2(256, password, salt, iter, len) computes PBKDF2Impl256.cry's pbkdf2I for every iteration count iter >= 1 (partial correctness: pbkdf2_iter_sha256's loop by induction) at the lengths above, given the CPU queries (ASSUMED)";
