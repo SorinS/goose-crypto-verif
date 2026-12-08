@@ -25,8 +25,8 @@ export PATH := $(abspath $(SAW_HOME))/bin:$(PATH)
 endif
 SAW ?= saw
 
-QUICK := chacha20 sha256 sha256_hash sha256_hash_fips sha512 sha512_hash sha512_hash_fips sha1 sha1_hash sha1_hash_fips poly1305_fips keccak mlkem mlkem_cbd mlkem_rej x25519_field p256_field p256_point p256_pow p256_scalar p256_mul x25519_inv ed25519_point p256_prime p256_ecdh_fips mont mont_exp_pub mont_modexp mul_int ed25519_codec ed25519_codec_rfc ed25519_scalar p256_ninv p256_curve p256_ecdsa_sign_fips p384_field p384_point
-SLOW := sha512_hash_lengths chacha20_aead sha3 mlkem_hash mlkem_ntt mlkem_basemul mlkem_kpke mlkem_kpke_fips mlkem_kem mlkem_kem_fips x25519 ed25519_mul ed25519_group p256_smul p256_ecdh mont_rsa mont_exp mont_exp_rsa mont_exp_rsa_c mont_r2 rsa_public ffdh mont32 rsa_crt rsa_pkcs1 mont_rsa4k ed25519_sign_rfc ed25519_sign_rfc2 ed25519_sign_rfc3 ed25519_sign_rfc4 ed25519_sign ed25519_verify p256_wnaf p256_mul2 p256_ecdsa p256_wnaf_value p256_ecdsa_fips rsa_private ffdh_full rsa_sign rsa_pss rsa_pss_sign rsa_oaep p256_ecdsa_sign
+QUICK := chacha20 sha256 sha256_hash sha256_hash_fips sha512 sha512_hash sha512_hash_fips sha1 sha1_hash sha1_hash_fips poly1305_fips keccak mlkem mlkem_cbd mlkem_rej x25519_field p256_field p256_point p256_pow p256_scalar p256_mul x25519_inv ed25519_point p256_prime p256_ecdh_fips mont mont_exp_pub mont_modexp mul_int ed25519_codec ed25519_codec_rfc ed25519_scalar p256_ninv p256_curve p256_ecdsa_sign_fips p384_field p384_point p384_pow p384_prime p384_curve
+SLOW := sha512_hash_lengths chacha20_aead sha3 mlkem_hash mlkem_ntt mlkem_basemul mlkem_kpke mlkem_kpke_fips mlkem_kem mlkem_kem_fips x25519 ed25519_mul ed25519_group p256_smul p256_ecdh mont_rsa mont_exp mont_exp_rsa mont_exp_rsa_c mont_r2 rsa_public ffdh mont32 rsa_crt rsa_pkcs1 mont_rsa4k ed25519_sign_rfc ed25519_sign_rfc2 ed25519_sign_rfc3 ed25519_sign_rfc4 ed25519_sign ed25519_verify p256_wnaf p256_mul2 p256_ecdsa p256_wnaf_value p256_ecdsa_fips rsa_private ffdh_full rsa_sign rsa_pss rsa_pss_sign rsa_oaep p256_ecdsa_sign p384_mul p384_smul p384_ecdh p384_ecdh_fips
 PROOFS := $(QUICK) $(SLOW)
 
 # The harnesses whose proofs need every function kept a function: built at
@@ -165,7 +165,14 @@ list:
 	row p256_ecdsa_sign  $(call group,p256_ecdsa_sign)  "10 min"      "P-256's ecdsa_sign_digest_into (C) against FIPS 186-5 signing with RFC 6979's k, when it returns (the retry loop by induction), given mulInt, ct_barrier_u32, the CPU queries"; \
 	row p256_ecdsa_sign_fips $(call group,p256_ecdsa_sign_fips) "5 min" "P-256 ECDSA signing's steps (Cryptol): the C's seed, try and reseed are FIPS 186-5 with RFC 6979's, given orderN"; \
 	row p384_field       $(call group,p384_field)       "2 min"    "P-384's field arithmetic (mont_mul64, mont_sqr64 at six limbs, mod p), conversions and exponentiation (C) against Z p, given mulInt"; \
-	row p384_point       $(call group,p384_point)       "4 min"    "P-384's Jacobian point formulas (C) against the group law in Z p, given mulInt and ct_barrier_u32"
+	row p384_point       $(call group,p384_point)       "4 min"    "P-384's Jacobian point formulas (C) against the group law in Z p, given mulInt and ct_barrier_u32"; \
+	row p384_pow         $(call group,p384_pow)         "8 min"    "P-384's fx_pow (C) is x^(p - 2) and x^((p + 1) / 4) in Z p, given mulInt"; \
+	row p384_curve       $(call group,p384_curve)       "?"        "P-384's ec_build_p384 (C) makes the curve structure the ECDH proofs take, given ct_barrier_u32"; \
+	row p384_prime       $(call group,p384_prime)       "15 s"     "P-384's p and n prime (Pocklington certificates), n G = inf, Hasse's window (by evaluation)"; \
+	row p384_mul         $(call group,p384_mul)         "15 min"     "P-384's scalar multiplications fx_mul_jac, fx_mul_base_jac (the comb) and the vartime additions (C) against their limb forms; the recodings exact"; \
+	row p384_smul        $(call group,p384_smul)        "?"        "P-384's fx_mul_jac and fx_mul_base_jac (Cryptol) are [s]P and [s]G in the group, given fermat, multiples, orderN"; \
+	row p384_ecdh        $(call group,p384_ecdh)        "?"        "P-384's ecdh_shared_into (C) against its Cryptol form, given mulInt and ct_barrier_u32"; \
+	row p384_ecdh_fips   $(call group,p384_ecdh_fips)   "?"        "P-384 ECDH (Cryptol) against SEC 1 / SP 800-56A with the key checks, given fermat, multiples, orderN"
 
 status:
 	@for p in $(PROOFS); do \
