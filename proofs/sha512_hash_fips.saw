@@ -1,8 +1,9 @@
 // SHA-512, SHA-384, SHA-512/224, SHA-512/256, HMAC-SHA-512 and
 // HMAC-SHA-384 as goose-crypto computes them are cryptol-specs' (FIPS
 // 180-4, RFC 2104), at the Cryptol level, at the lengths
-// proofs/sha512_hash.saw proves the C at (and the inner and outer messages
-// of the HMACs it proves): specs/SHA512Hash.cry's hash512I, hash384I,
+// proofs/sha512_hash.saw, proofs/hmac_sha512_3.saw and
+// proofs/sha512_blocks4.saw prove the C at (and the inner and outer
+// messages of the HMACs they prove): specs/SHA512Hash.cry's hash512I, hash384I,
 // hash512_224I and hash512_256I (the padding and SHA512Impl.cry's
 // compression over the blocks, from each one's initial value, the digest
 // cut to its length) are cryptol-specs' SHA512, SHA384, SHA512_224 and
@@ -96,9 +97,10 @@ let all_at what h0 d impl spec iname sname isspec isname ls = for ls (\n ->
     else hash_at what h0 d (impl n) (spec n) iname sname (isspec n) isname n);
 
 // The lengths: proofs/sha512_hash.saw's, and the HMACs' inner and outer
-// messages and long keys below (proofs/hmac_sha512_3.saw's too). SHA-512's include Ed25519's: a 32-byte
+// messages and long keys below (proofs/hmac_sha512_3.saw's too), and
+// proofs/sha512_blocks4.saw's (512 to 1151 bytes, through sha512_blocks4). SHA-512's include Ed25519's: a 32-byte
 // seed, prefix || M and R || A || M (32 and 64 bytes before M).
-let l512c = {{ [0, 1, 32, 33, 34, 64, 65, 66, 96, 111, 112, 127, 128, 129, 160, 178, 192, 200, 213, 228, 239, 240, 256, 383, 142, 201, 215] : [27][16] }};
+let l512c = {{ [0, 1, 32, 33, 34, 64, 65, 66, 96, 111, 112, 127, 128, 129, 160, 178, 192, 200, 213, 228, 239, 240, 256, 383, 142, 201, 215, 512, 600, 767, 895, 1024, 1151] : [33][16] }};
 let l384c = {{ [0, 1, 111, 112, 128, 129, 160, 176, 178, 200, 228, 240, 255, 256, 141, 142, 147, 150, 185, 192, 194, 195, 197, 199] : [24][16] }};
 let lshortc = {{ [0, 1, 111, 112, 128, 240] : [6][16] }};
 let ints t = for (eval_list t) (\x -> return (eval_int x));

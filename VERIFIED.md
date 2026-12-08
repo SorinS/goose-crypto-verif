@@ -26,13 +26,15 @@ else in the IR differs from clang's.
 | Poly1305, ChaCha20-Poly1305 encryption and decryption (Cryptol level), at the C proofs' sizes and TLS's | `poly1305_fips` | RFC 8439 (decryption: §2.8 written out, `ChaCha20Aead.cry`'s `aeadDecrypt`, checked on Appendix A.5 and against cryptol-specs' literate RFC 7539 by evaluation, `ChaCha20AeadCheck.icry`) | **admits** `mulInt`: a 64×64-bit product's integer value | 2026-12-08, macOS arm64, 3 min 29 s |
 | SHA-256 compression | `sha256` | FIPS 180-4 | rotation counts as goose-crypto passes them | 2026-12-05, macOS arm64, 7 s |
 | SHA-256, HMAC-SHA-256 (C), with RFC 6979's HMAC-DRBG lengths | `sha256_hash` | their Cryptol forms | CPU without SHA-256 instructions or AVX2 | 2026-12-08, macOS arm64, 28 s |
-| SHA-256, HMAC-SHA-256 (Cryptol level) | `sha256_hash_fips` | cryptol-specs | | 2026-12-08, macOS arm64, 1 min 37 s |
+| SHA-256, HMAC-SHA-256 (Cryptol level) | `sha256_hash_fips` | cryptol-specs | | 2026-12-08, macOS arm64, 2 min 56 s |
+| SHA-256 four blocks at a time (`sha256_blocks4`, x86-64's path for an update of four blocks or more without SHA instructions or AVX2; C), and the dispatcher and `sha256` at 4 to 8 blocks over it | `sha256_blocks4` | `SHA256Impl.cry`'s compression, block after block (FIPS 180-4's, `sha256`); `hashI` | as `sha256_hash` | 2026-12-08, macOS arm64, 1 min 37 s |
+| SHA-512 four blocks at a time (`sha512_blocks4`; C), and the dispatcher and `sha512` at 4 to 8 blocks over it | `sha512_blocks4` | `SHA512Impl.cry`'s compression, block after block (FIPS 180-4's, `sha512`); `hash512I` | as `sha512_hash` | 2026-12-08, macOS arm64, 2 min 38 s |
 | SHA-224, HMAC-SHA-224 (C): `sha224` (SHA-256's update and padding from SHA-224's initial value, cut to 28 bytes), `hmac(224, ...)` | `sha224_hash` | their Cryptol forms (`SHA224Hash.cry`'s `hash224I`, `hmac224I`), on SHA-256's compression (`sha256`) | as `sha256_hash` | 2026-12-08, macOS arm64, 25 s |
 | SHA-224, HMAC-SHA-224 (Cryptol level) | `sha224_hash_fips` | cryptol-specs' SHA224, and cryptol-specs' HMAC instantiated with it (`HMAC_SHA224.cry`: cryptol-specs has no HMAC_SHA224) | | 2026-12-08, macOS arm64, 55 s |
 | SHA-512 compression (SHA-384's, SHA-512/224's and SHA-512/256's too) | `sha512` | FIPS 180-4 | rotation counts as goose-crypto passes them | 2026-12-06, macOS arm64, 29 s |
 | SHA-512, SHA-384, SHA-512/224, SHA-512/256, HMAC-SHA-512, HMAC-SHA-384 (C) | `sha512_hash` | their Cryptol forms | CPU without SHA-512 instructions or AVX2 (as SHA-256's) | 2026-12-08, macOS arm64, 2 min 33 s |
 | HMAC-SHA-384 and HMAC-SHA-512 through the allocation-free `hmac_sha512_3` (key, then a ‖ b ‖ c) and its callers `hmac_sha384_48`, `hmac_sha512_64` (C), at TLS 1.3's HKDF lengths | `hmac_sha512_3` | their Cryptol forms (`hmac384_3I`, `hmac512_3I`, `hmac384I`, `hmac512I`) | as `sha512_hash`; keys of at most 128 bytes; **assumes** `ct_zeroize` zeroes its buffer (a memset and an empty asm, as in `mlkem_kem`) | 2026-12-08, macOS arm64, 1 min 0 s |
-| SHA-512 family, HMAC-SHA-512/384, `hmac_sha512_3`'s forms (Cryptol level) | `sha512_hash_fips` | cryptol-specs | | 2026-12-08, macOS arm64, 6 min 41 s |
+| SHA-512 family, HMAC-SHA-512/384, `hmac_sha512_3`'s forms (Cryptol level) | `sha512_hash_fips` | cryptol-specs | | 2026-12-08, macOS arm64, 7 min 37 s |
 | SHA-512 at every length 0 to 511 bytes (Cryptol level; for Ed25519 to cite) | `sha512_hash_lengths` | cryptol-specs | | 2026-12-06, Linux x86-64, 29 min |
 | SHA-1 compression | `sha1` | FIPS 180-4 | CPU without SHA-1 instructions or AVX2; proved on goose's -O0 bitcode (`sha1h.bc`), trusting goose's inliner | 2026-12-06, macOS arm64, 4 s |
 | SHA-1, HMAC-SHA-1 (C) | `sha1_hash` | their Cryptol forms | as above | 2026-12-06, macOS arm64, 11 s |
@@ -163,11 +165,10 @@ definition of `fix`), not an admit.
 - **X25519's wrappers** `x25519_base`, `x25519_keypair` and
   `x25519_shared` are not proved; each calls the proved `x25519`.
 
-- **SHA-256 and SHA-512 over four blocks at once** (`sha256_blocks4`,
-  `sha512_blocks4`: x86-64's path for an update of four blocks or more),
-  **ChaCha20's SIMD kernels** and the other **C-shim kernels** (AES, GCM,
+- **ChaCha20's SIMD kernels** and the other **C-shim kernels** (AES, GCM,
   CLMUL, the SHA-1, SHA-256 and SHA-512 instructions and their AVX2
-  kernels): not proved; the scalar paths they replace are.
+  kernels): not proved; the scalar paths they replace are, and the Goose
+  four-block paths `sha256_blocks4` and `sha512_blocks4` (above).
 - **The SHA-2 hashes, SHA-1 and their HMACs** are proved at the lengths
   listed in the README (the C at 6 to 20 lengths each, every SHA-512
   length up to 511 bytes at the Cryptol level), not at all lengths;
@@ -201,9 +202,6 @@ definition of `fix`), not an admit.
   (`ffdh_value_ok`, on BigInt), or groups 15 and 16 (their multiplication
   is proved; the exponentiation kernel at 48 and 64 limbs would take
   several times the 2048-bit one's 9 hours).
-- **SHA-256 over four blocks at once** (`sha256_blocks4`), **ChaCha20's
-  SIMD kernels** and the other **C-shim kernels** (AES, GCM, CLMUL, the
-  SHA instructions): not proved; the scalar paths they replace are.
 
 ## Not verified yet
 
