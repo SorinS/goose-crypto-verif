@@ -1,0 +1,42 @@
+/*
+ * RFC 8017 §8.2.1 RSASSA-PKCS1-V1_5-SIGN for SHA-256 (the message's hash
+ * given, as goose-crypto's rsa_sign_pkcs1_digest takes it): EM =
+ * EMSA-PKCS1-v1_5-ENCODE (M, k) (PKCS1.cry's emsaPkcs1), m = OS2IP (EM),
+ * s = RSASP1 (K, m) = m^d mod n, S = I2OSP (s, k); and goose-crypto's
+ * computation of it over the checked private operation (RSAPriv.cry).
+ */
+module RSASign where
+
+import Poly1305Proof (ti)
+import MontProof (modI)
+import MontExpProof (val32, powMod)
+import CtProof (wide)
+import RSAOps (limbsFromBe, beFromLimbs)
+import PKCS1 (emsaPkcs1)
+import RSAPriv (privC, privOut, privPre)
+
+// rsa_sign_pkcs1_digest(key, h, 256) for RSA-2048 with the draws r, ri:
+// the signature's bytes (when the check passes, as it does for a valid
+// key: privI).
+signC : [64][32] -> [64][32] -> [32][32] -> [32][32] -> [32][32] -> [32][32] -> [32][32] -> [32][32] -> [32][32]
+        -> [32][8] -> [64][32] -> [64][32] -> [256][8]
+signC n r2 p q dp dq qinv r2p r2q h r ri =
+    beFromLimbs (privOut n [65537] r2 p q dp dq qinv r2p r2q (limbsFromBe`{64} (emsaPkcs1`{256} h)) r ri)
+
+signCheck : [64][32] -> [64][32] -> [32][32] -> [32][32] -> [32][32] -> [32][32] -> [32][32] -> [32][32] -> [32][32]
+            -> [32][8] -> [64][32] -> [64][32] -> [32]
+signCheck n r2 p q dp dq qinv r2p r2q h r ri =
+    (privC n [65537] r2 p q dp dq qinv r2p r2q (limbsFromBe`{64} (emsaPkcs1`{256} h)) r ri).1
+
+// The encoding is below any 2048-bit n (it starts 0x00 0x01).
+emsaBelow : [64][32] -> [32][8] -> Bit
+emsaBelow n h = n ! 0 @ 0 ==> join (emsaPkcs1`{256} h) < wide n
+
+// The signature is I2OSP (OS2IP (EM)^d mod n, 256), and the check passes,
+// for a valid key (privPre, with c = OS2IP (EM)).
+signI : [64][32] -> [64][32] -> [32][32] -> [32][32] -> [32][32] -> [32][32] -> [32][32] -> [32][32] -> [32][32]
+        -> [32][8] -> [64][32] -> [64][32] -> [64][32] -> Bit
+signI n r2 p q dp dq qinv r2p r2q h r ri d =
+    (n ! 0 @ 0 /\ privPre n r2 p q dp dq qinv r2p r2q (limbsFromBe`{64} (emsaPkcs1`{256} h)) r ri d)
+    ==> (ti (join (signC n r2 p q dp dq qinv r2p r2q h r ri)) == powMod (ti (join (emsaPkcs1`{256} h))) d (val32 n)
+         /\ signCheck n r2 p q dp dq qinv r2p r2q h r ri == 1)

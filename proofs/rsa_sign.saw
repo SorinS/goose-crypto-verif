@@ -1,0 +1,88 @@
+// goose-crypto's PKCS #1 v1.5 signing (bignum/rsa.goose's rsa_sign_pkcs1_digest,
+// hash 256: the message's SHA-256 digest given) for RSA-2048 keys with their
+// primes (e = 65537; r2, r2p, r2q cached):
+//
+//   1. the C computes specs/RSASign.cry's signC: pkcs1_encode's EM, its
+//      limbs, the checked private operation (rsa_private_checked, its C
+//      proved again here at the stack index signing gives it, with rsa_crt
+//      and the dispatchers under it), the result's bytes on the caller's
+//      data stack, for the draws r and ri as proofs/rsa_private.saw assumes
+//      them, when the check passes (it does: below);
+//   2. signC is RFC 8017 §8.2.1 RSASSA-PKCS1-V1_5-SIGN with H given:
+//      I2OSP (OS2IP (EM)^d mod n, 256), and the check passes (RSASign.cry's
+//      signI), from rsa_private.saw's privI (cited).
+//
+// Build: GOOSE_FLAGS="--no-inline-fns -O0" scripts/bitcode.sh rsa
+
+include "rsa_private_defs.saw";
+import "../specs/RSAOps.cry";
+import "../specs/PKCS1.cry";
+import "../specs/RSASign.cry";
+
+/* -- part 1: the C ------------------------------------------------------------------- */
+
+// pkcs1_encode(em, 256, digest) at gs_sp = sp (proofs/rsa_pkcs1.saw's spec).
+let encode_spec sp = do {
+    st <- stacks_at sp 1 64;
+    emp <- slice_out 256 i8;
+    (h, hp) <- slice_in 32 i8 "digest";
+    llvm_execute_func [emp, len 256, llvm_term {{ 256 : [64] }}, hp, len 32, llvm_term {{ `sp : [64] }}];
+    llvm_points_to emp (llvm_term {{ emsaPkcs1`{256} h }});
+    stacks_at_post sp 1 st;
+};
+
+// rsa_sign_pkcs1_digest(key, digest, 256) at gs_sp 0: stacks 0 (the
+// encoding's prefix, then the signature), 1 .. 3 (the private operation's
+// result, its c and m), 4 .. 23 (rsa_private_checked's and rsa_crt's); the
+// result on gs_dst (EM there first, then the signature moved over it).
+let sign_spec = do {
+    st <- stacks_at 0 24 648;
+    (kp, (n, d, r2, p, q, dp, dq, qinv, r2p, r2q)) <- priv_key_e;
+    llvm_precond {{ n ! 0 @ 0 }};
+    (r0, ri0) <- draws n;
+    (h, hp) <- slice_in 32 i8 "digest";
+    dst <- llvm_alloc (llvm_alias "struct.gs_stack");
+    buf <- llvm_alloc (llvm_array 512 i8);
+    llvm_points_to (llvm_elem dst 0) (llvm_elem buf 0);
+    rl <- llvm_alloc_aligned 1 i64;
+    llvm_precond {{ signCheck n r2 p q dp dq qinv r2p r2q h r0 ri0 == 1 }};
+    llvm_execute_func [kp, hp, len 32, llvm_term {{ 256 : [64] }}, dst, rl, llvm_term {{ 0 : [64] }}];
+    llvm_points_to_at_type (llvm_elem buf 0) (llvm_array 256 i8) (llvm_term {{ signC n r2 p q dp dq qinv r2p r2q h r0 ri0 }});
+    llvm_points_to (llvm_elem dst 0) (llvm_elem buf 256);
+    llvm_points_to rl (llvm_term {{ 256 : [64] }});
+    llvm_return (llvm_term {{ 1 : [8] }});
+    stacks_at_post 0 24 st;
+    draws_post (r0, ri0);
+};
+
+enc <- cstep "pkcs1_encode, SHA-256, 256 bytes, at gs_sp 0"
+    (llvm_verify m "bignum_pkcs1_encode_g6_273" [] true (encode_spec 0) (w4_unint_z3 []));
+pc4 <- private_checked_c 4;
+sg <- cstep "rsa_sign_pkcs1_digest, RSA-2048, e = 65537, SHA-256"
+    (llvm_verify m "bignum_rsa_sign_pkcs1_digest_g6" [enc, pc4, barrier] true sign_spec
+        (w4_unint_z3 ["privC", "privOut", "emsaPkcs1"]));
+
+/* -- part 2: RSASSA-PKCS1-V1_5-SIGN ------------------------------------------------------- */
+
+priv_i <- cite "proofs/rsa_private.saw: privI" {{ \nn r2 p q dp dq qinv r2p r2q c r ri d -> privI nn r2 p q dp dq qinv r2p r2q c r ri d }};
+vw64 <- val_wide 64;
+lt2048 <- lt_i 2048;
+lb <- step "the bytes as limbs, one number" (w4_unint_z3 []) {{ \(x : [256][8]) -> limbsBV`{64} x }};
+bb <- step "the limbs as bytes, one number" (w4_unint_z3 []) {{ \(r : [64][32]) -> bytesBV r }};
+below <- step "EM is below a 2048-bit n" (do { unfolding ["emsaBelow", "emsaPkcs1", "wide"]; w4_unint_bitwuzla []; }) {{ \n h -> emsaBelow n h }};
+sign_i <- step "rsa_sign_pkcs1_digest is RSASSA-PKCS1-V1_5-SIGN, RSA-2048, SHA-256" (do {
+    nn <- goal_intro "n"; r2 <- goal_intro "r2"; p <- goal_intro "p"; q <- goal_intro "q"; dp <- goal_intro "dp"; dq <- goal_intro "dq";
+    qinv <- goal_intro "qinv"; r2p <- goal_intro "r2p"; r2q <- goal_intro "r2q"; h <- goal_intro "h"; r <- goal_intro "r";
+    ri <- goal_intro "ri"; d <- goal_intro "d";
+    let c = {{ limbsFromBe`{64} (emsaPkcs1`{256} h) }};
+    let out = {{ privOut nn [65537] r2 p q dp dq qinv r2p r2q (limbsFromBe`{64} (emsaPkcs1`{256} h)) r ri }};
+    goal_insert_and_specialize priv_i [nn, r2, p, q, dp, dq, qinv, r2p, r2q, c, r, ri, d];
+    goal_insert_and_specialize lb [{{ emsaPkcs1`{256} h }}];
+    goal_insert_and_specialize bb [out];
+    for [c, out] (\v -> goal_insert_and_specialize vw64 [v]);
+    unfolding ["signI", "signC", "signCheck", "privI", "privC", "limbsBV", "bytesBV", "valWide"];
+    beta_reduce_goal;
+    w4_unint_z3 ["ti", "val32", "wide", "modI", "powMod", "privOut", "privPre", "emsaPkcs1", "limbsFromBe", "beFromLimbs", "modExpPub64", "ctEqL"];
+  }) {{ \nn r2 p q dp dq qinv r2p r2q h r ri d -> signI nn r2 p q dp dq qinv r2p r2q h r ri d }};
+
+print "Proved: the C of rsa_sign_pkcs1_digest for RSA-2048 keys with their primes (e = 65537, constants cached), over a SHA-256 digest, is RFC 8017's RSASSA-PKCS1-V1_5-SIGN with H given (signI: I2OSP (OS2IP (EM)^d mod n, 256), the check passing), for the draws rsa_private.saw assumes, given its cited privI and what that rests on";
