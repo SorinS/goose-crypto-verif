@@ -21,6 +21,7 @@ import P256Mul
 import P256Mul2
 import P256Ec
 import P256Group (jac)
+import Poly1305Proof (ti)
 
 /* -- the variable-time additions --------------------------------------------------- */
 
@@ -209,12 +210,122 @@ accG one tab u1 odd naf d k = repL (mul2AccsG one tab u1 odd naf @ k) (mulA (mul
 sSplit : [8][32] -> [577][8] -> Integer -> Bit
 sSplit u1 naf d = mul2S u1 naf d @ (257 : [9]) == mul2A u1 @ (257 : [9]) + mul2B naf @ (257 : [9]) * d
 
-// The comb's value is u1; the NAF's is u2 (given wnafOK).
+// The comb's value is u1; the NAF's (ec_wnaf_vartime's digits, wnafSt's)
+// is u2.
 combValue : [8][32] -> Bit
 combValue u1 = mul2A u1 @ (257 : [9]) == toInteger (scalarBits u1)
 
-nafValue : [8][32] -> [577][8] -> Bit
-nafValue u2 naf = wnafOK u2 naf ==> mul2B naf @ (257 : [9]) == toInteger (scalarBits u2)
+nafValue : [8][32] -> Bit
+nafValue u2 = mul2B (wnafSt u2 257).2 @ (257 : [9]) == toInteger (scalarBits u2)
+
+/* -- the integers ------------------------------------------------------------------- */
+
+// A scalar's bit j as an integer.
+bI : [8][32] -> [64] -> Integer
+bI s j = toInteger (ecBit s j)
+
+// A 32-bit limb's integer by its bits; the scalar's by its limbs.
+limbBits : [8][32] -> [3] -> Bit
+limbBits s k = ti (s @ k) == sum [ bI s (32 * zext k + b) * 2 ^^ toInteger b | b <- [0 .. 31 : [64]] ]
+
+joinLimbs : [8][32] -> Bit
+joinLimbs s = toInteger (scalarBits s) == sum [ ti (s @ k) * 2 ^^ (32 * toInteger k) | k <- [0 .. 7 : [3]] ]
+
+// The comb's column at i < 64 by the scalar's bits i, i + 64, i + 128,
+// i + 192; past 63 nothing.
+cvBits : [8][32] -> [64] -> Bit
+cvBits u1 i = cvI u1 i == sum [ bI u1 (i + 64 * b) * 2 ^^ (64 * toInteger b) | b <- [0 .. 3 : [64]] ]
+
+cvHigh : [8][32] -> [64] -> Bit
+cvHigh u1 i = i >= 64 ==> cvI u1 i == 0
+
+// S_k = A_k + B_k d, a pass at a time.
+mul2Split : [8][32] -> [577][8] -> Integer -> [9] -> Bit
+mul2Split u1 naf d k = mul2S u1 naf d @ k == mul2A u1 @ k + mul2B naf @ k * d
+
+splitStep : Integer -> Integer -> Integer -> Integer -> Integer -> Integer -> Bit
+splitStep s a b c w d = s == a + b * d ==> 2 * s + c + w * d == (2 * a + c) + (2 * b + w) * d
+
+// The NAF's value along the scan, in integers (P256Mul2.cry's sumInv with
+// the sums as integers): the digits below i weighted, the scalar's bits
+// below i, 2^i for a position i.
+sumBelowI : [577][8] -> [64] -> Integer
+sumBelowI naf i = sum [ if j < i then wI naf j * 2 ^^ toInteger j else 0 | j <- [0 .. 260 : [64]] ]
+
+lowBitsI : [8][32] -> [64] -> Integer
+lowBitsI s i = sum [ if j < i then bI s j * 2 ^^ toInteger j else 0 | j <- [0 .. 255 : [64]] ]
+
+pow2At : [64] -> Integer
+pow2At i = sum [ if i == j then 2 ^^ toInteger j else 0 | j <- [0 .. 261 : [64]] ]
+
+sumInvI : [8][32] -> St -> Bit
+sumInvI s (nx, c, naf) = nx <= 261 /\ c <= 1 /\ (c == 1 ==> nx <= 256)
+    /\ and [ (j >= nx \/ j >= 257) ==> naf @ j == 0 | j <- [0 .. 576 : [64]] ]
+    /\ sumBelowI naf nx + (if c == 1 then pow2At nx else 0) == lowBitsI s nx
+
+sumAtI : [8][32] -> [64] -> Bit
+sumAtI s j = j <= st.0 /\ st.0 <= j + 4 /\ sumInvI s st
+  where st = wnafSt s j
+
+// The identities a step uses (by the sums' definitions): a digit more, a
+// digit written and four more; a bit more, five more.
+sumNext1I : [577][8] -> [64] -> Bit
+sumNext1I naf i = sumBelowI naf (i + 1) == sumBelowI naf i + wI naf i * 2 ^^ toInteger i
+
+sumNext5I : [577][8] -> [64] -> [8] -> Bit
+sumNext5I naf i d = sumBelowI (update naf i d) (i + 5) == sumBelowI naf i + toSignedInteger d * 2 ^^ toInteger i
+    + sum [ wI naf (i + t) * 2 ^^ toInteger (i + t) | t <- [1 .. 4 : [64]] ]
+
+lowNext1I : [8][32] -> [64] -> Bit
+lowNext1I s i = lowBitsI s (i + 1) == lowBitsI s i + (if i < 256 then bI s i * 2 ^^ toInteger i else 0)
+
+lowNext5I : [8][32] -> [64] -> Bit
+lowNext5I s i = lowBitsI s (i + 5) == lowBitsI s i + sum [ if i + t < 256 then bI s (i + t) * 2 ^^ toInteger (i + t) else 0 | t <- [0 .. 4 : [64]] ]
+
+// The digit's value: with the carry out, the window's bits and the carry
+// in (the carries as 0 or 1, no integer of a word but the digit's).
+digitValI : [8][32] -> [64] -> [32] -> Bit
+digitValI s i cy = cy <= 1 ==>
+    (toSignedInteger (wnafDigit s i cy) + (if cy' == 1 then 32 else 0) == (if cy == 1 then 1 else 0)
+       + sum [ if i + t < 256 then bI s (i + t) * 2 ^^ toInteger t else 0 | t <- [0 .. 4 : [64]] ]
+     /\ cy' <= 1)
+  where
+    word = foldl (\acc t -> if i + t < 256 then acc + (ecBit s (i + t) << t) else acc) cy [0 .. 4 : [64]]
+    cy' = (word >> 4) && 1
+
+// A bit's integer, as the steps compare bits.
+bitI : [8][32] -> [64] -> Bit
+bitI s i = bI s i == (if ecBit s i == 1 then 1 else 0) /\ ecBit s i <= 1
+
+// The window's five bits (those below 256; bit 0 again for the others).
+bitsI : [8][32] -> [64] -> Bit
+bitsI s i = and [ bitI s (if i + t < 256 then i + t else 0) | t <- [0 .. 4 : [64]] ]
+
+// The three at the end, named (Integer-valued, so that the solvers can
+// keep them opaque), and S = A + B d with A and B known.
+sEnd : [8][32] -> [577][8] -> Integer -> Integer
+sEnd u1 naf d = mul2S u1 naf d @ (257 : [9])
+
+aEnd : [8][32] -> Integer
+aEnd u1 = mul2A u1 @ (257 : [9])
+
+bEnd : [577][8] -> Integer
+bEnd naf = mul2B naf @ (257 : [9])
+
+endsSplit : [8][32] -> [577][8] -> Integer -> Bit
+endsSplit u1 naf d = sEnd u1 naf d == aEnd u1 + bEnd naf * d
+
+splitCong : Integer -> Integer -> Integer -> Integer -> Integer -> Integer -> Bit
+splitCong s a b d x y = (s == a + b * d /\ a == x /\ b == y) ==> s == x + y * d
+
+endGS : Fe -> [16]Pt -> [8][32] -> [8]Pt -> [577][8] -> Integer -> Bit
+endGS one tab u1 odd naf d = accG one tab u1 odd naf d 257 ==> repLP (mul2P one tab u1 odd naf) (mulA (sEnd u1 naf d) gA)
+
+combEnd : [8][32] -> Bit
+combEnd u1 = aEnd u1 == toInteger (scalarBits u1)
+
+nafEnd : [8][32] -> Bit
+nafEnd u2 = bEnd (wnafSt u2 257).2 == toInteger (scalarBits u2)
 
 /* -- the whole --------------------------------------------------------------------- */
 
