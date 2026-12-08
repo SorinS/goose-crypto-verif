@@ -22,7 +22,8 @@ else in the IR differs from clang's.
 | Primitive | Proof | Against | Assumes | Last run |
 |---|---|---|---|---|
 | ChaCha20 block | `chacha20` | RFC 8439 (cryptol-specs) | | 2026-12-05, macOS arm64, 5 s |
-| ChaCha20 encryption, Poly1305, ChaCha20-Poly1305 encryption (C) | `chacha20_aead` | their Cryptol forms | | 2026-12-06, Linux x86-64, 69 min |
+| ChaCha20 encryption, Poly1305, ChaCha20-Poly1305 encryption and decryption (C) | `chacha20_aead` | their Cryptol forms; the decryption's tag comparison (`ct_eq_bytes`) the tags' equality | no SIMD kernel (`cpu::chacha20_blocks`, `cpu::chacha20_poly1305`); `ct_barrier_u32` returns its input | 2026-12-08, macOS arm64, 35 s (Linux x86-64 48 s; 69 min before `poly1305_final`'s override) |
+| ChaCha20-Poly1305 encryption and decryption (C) at TLS's record sizes: a 13-byte AAD with 0, 1, 16, 17, 64, 255, 256 bytes, a 5-byte AAD with 17 and 256 | `chacha20_aead_tls` | their Cryptol forms, as `chacha20_aead` | as `chacha20_aead` | 2026-12-08, macOS arm64, 40 s (Linux x86-64 1 min 2 s) |
 | Poly1305, ChaCha20-Poly1305 encryption and decryption (Cryptol level), at the C proofs' sizes and TLS's | `poly1305_fips` | RFC 8439 (decryption: §2.8 written out, `ChaCha20Aead.cry`'s `aeadDecrypt`, checked on Appendix A.5 and against cryptol-specs' literate RFC 7539 by evaluation, `ChaCha20AeadCheck.icry`) | **admits** `mulInt`: a 64×64-bit product's integer value | 2026-12-08, macOS arm64, 3 min 29 s |
 | SHA-256 compression | `sha256` | FIPS 180-4 | rotation counts as goose-crypto passes them | 2026-12-05, macOS arm64, 7 s |
 | SHA-256, HMAC-SHA-256 (C), with RFC 6979's HMAC-DRBG lengths | `sha256_hash` | their Cryptol forms | CPU without SHA-256 instructions or AVX2 | 2026-12-08, macOS arm64, 28 s |

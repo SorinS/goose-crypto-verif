@@ -3,7 +3,7 @@
 #   make                  this list of targets
 #   make list             the proofs: what each proves, how long it takes, whether it holds
 #   make quick            the quick proofs (about 1 h)
-#   make all              every proof (about 36 h; mont_exp_rsa_c alone is 9 h 30 min, Ed25519 signing 6 h in four parts, P-256's double multiplication 6 h, ML-KEM's K-PKE 3 h 30 min)
+#   make all              every proof (about 35 h; mont_exp_rsa_c alone is 9 h 30 min, Ed25519 signing 6 h in four parts, P-256's double multiplication 6 h, ML-KEM's K-PKE 3 h 30 min)
 #   make poly1305_fips    one proof, by its name in proofs/ (make list names them)
 #   make status           which proofs hold, failed or were not run
 #   make bitcode          the bitcode, from harness/ (built as needed by the proofs)
@@ -25,8 +25,8 @@ export PATH := $(abspath $(SAW_HOME))/bin:$(PATH)
 endif
 SAW ?= saw
 
-QUICK := chacha20 sha256 sha256_hash sha256_hash_fips sha512 sha512_hash sha512_hash_fips sha1 sha1_hash sha1_hash_fips poly1305_fips keccak mlkem mlkem_cbd mlkem_rej x25519_field p256_field p256_point p256_pow p256_scalar p256_mul x25519_inv ed25519_point p256_prime p256_ecdh_fips mont mont_exp_pub mont_modexp mul_int ed25519_codec ed25519_codec_rfc ed25519_scalar p256_ninv p256_curve p256_ecdsa_sign_fips hmac_sha512_3 sha224_hash sha224_hash_fips sha256_blocks4 sha512_blocks4
-SLOW := sha512_hash_lengths chacha20_aead sha3 mlkem_hash mlkem_ntt mlkem_basemul mlkem_kpke mlkem_kpke_fips mlkem_kem mlkem_kem_fips x25519 ed25519_mul ed25519_group p256_smul p256_ecdh mont_rsa mont_exp mont_exp_rsa mont_exp_rsa_c mont_r2 rsa_public ffdh mont32 rsa_crt rsa_pkcs1 mont_rsa4k ed25519_sign_rfc ed25519_sign_rfc2 ed25519_sign_rfc3 ed25519_sign_rfc4 ed25519_sign ed25519_verify p256_wnaf p256_mul2 p256_ecdsa p256_wnaf_value p256_ecdsa_fips rsa_private ffdh_full rsa_sign rsa_pss rsa_pss_sign rsa_oaep p256_ecdsa_sign
+QUICK := chacha20 sha256 sha256_hash sha256_hash_fips sha512 sha512_hash sha512_hash_fips sha1 sha1_hash sha1_hash_fips poly1305_fips keccak mlkem mlkem_cbd mlkem_rej x25519_field p256_field p256_point p256_pow p256_scalar p256_mul x25519_inv ed25519_point p256_prime p256_ecdh_fips mont mont_exp_pub mont_modexp mul_int ed25519_codec ed25519_codec_rfc ed25519_scalar p256_ninv p256_curve p256_ecdsa_sign_fips hmac_sha512_3 sha224_hash sha224_hash_fips sha256_blocks4 sha512_blocks4 chacha20_aead chacha20_aead_tls
+SLOW := sha512_hash_lengths sha3 mlkem_hash mlkem_ntt mlkem_basemul mlkem_kpke mlkem_kpke_fips mlkem_kem mlkem_kem_fips x25519 ed25519_mul ed25519_group p256_smul p256_ecdh mont_rsa mont_exp mont_exp_rsa mont_exp_rsa_c mont_r2 rsa_public ffdh mont32 rsa_crt rsa_pkcs1 mont_rsa4k ed25519_sign_rfc ed25519_sign_rfc2 ed25519_sign_rfc3 ed25519_sign_rfc4 ed25519_sign ed25519_verify p256_wnaf p256_mul2 p256_ecdsa p256_wnaf_value p256_ecdsa_fips rsa_private ffdh_full rsa_sign rsa_pss rsa_pss_sign rsa_oaep p256_ecdsa_sign
 PROOFS := $(QUICK) $(SLOW)
 
 # The harnesses whose proofs need every function kept a function: built at
@@ -86,7 +86,8 @@ list:
 	row() { printf '%-19s %-6s %-11s %-8s %s\n' "$$1" "$$2" "$$3" "$$(held $$1)" "$$4"; }; \
 	printf '%-19s %-6s %-11s %-8s %s\n' PROOF GROUP TIME NOW WHAT; \
 	row chacha20         $(call group,chacha20)         "5 s"      "ChaCha20's quarter round, double round, blocks (C) against RFC 8439"; \
-	row chacha20_aead    $(call group,chacha20_aead)    "29 min"   "ChaCha20 encryption, Poly1305, ChaCha20-Poly1305 (C) against their Cryptol forms"; \
+	row chacha20_aead    $(call group,chacha20_aead)    "35 s"   "ChaCha20 encryption, Poly1305, ChaCha20-Poly1305 (C) against their Cryptol forms"; \
+	row chacha20_aead_tls $(call group,chacha20_aead_tls) "40 s"   "ChaCha20-Poly1305 encryption and decryption (C) at TLS's record sizes against their Cryptol forms"; \
 	row poly1305_fips    $(call group,poly1305_fips)    "4 min"    "Poly1305 and ChaCha20-Poly1305 encryption and decryption (Cryptol) against RFC 8439"; \
 	row sha256           $(call group,sha256)           "7 s"      "SHA-256's compression (C) against FIPS 180-4"; \
 	row sha256_hash      $(call group,sha256_hash)      "35 s"     "SHA-256 and HMAC-SHA-256 whole (C) against their Cryptol forms"; \
