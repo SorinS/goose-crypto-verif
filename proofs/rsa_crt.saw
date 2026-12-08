@@ -298,7 +298,12 @@ m0i32_q <- step "mont_m0i is -1/m0 mod 2^32 (its products named)" (do {
     beta_reduce_goal;
     w4_unint_z3 ["mulq32"];
   }) {{ \q -> m0i32OK q }};
-m0i32_same <- step "mont_m0i's products" (do { unfolding ["m0i32Same", "m0i32", "m0i32Q", "mulq32"]; w4_unint_z3 []; }) {{ \q -> m0i32Same q }};
+mulw_eq <- step "a u32 product as the C computes it" (do { unfolding ["mul32w", "mulq32"]; w4_unint_bitwuzla []; }) {{ \a b -> mul32w a b == mulq32 a b }};
+m0i32_same <- step "mont_m0i's products" (do {
+    unfolding ["m0i32Same", "m0i32", "m0i32Q"];
+    simplify (addsimps [mulw_eq] empty_ss);
+    w4_unint_z3 ["mulq32"];
+  }) {{ \q -> m0i32Same q }};
 mulq32_def <- step "mulq32 is the product" (do { unfolding ["mulq32"]; w4_unint_z3 []; }) {{ \a b -> mulq32 a b == a * b }};
 let pow_range l = step (str_concat "a power mod m is below m, exponent limbs: " (show l)) (do {
     x <- goal_intro "x"; e <- goal_intro "e"; mm <- goal_intro "m";

@@ -108,9 +108,14 @@ ctMulI a b = val32 (ctMulC a b) == val32 a * val32 b
 
 /* -- rsa_crt ------------------------------------------------------------------------------ */
 
-// mont_m0i(m0): -1/m0 mod 2^32 by four Newton steps.
+// mont_m0i(m0): -1/m0 mod 2^32 by four Newton steps, each product as
+// goose's C computes a u32 one (gs_mul_u32: the 64-bit product of the
+// zero-extended operands, truncated).
+mul32w : [32] -> [32] -> [32]
+mul32w a b = drop`{32} ((zext a : [64]) * zext b)
+
 m0i32 : [32] -> [32]
-m0i32 m0 = 0 - (iterate (\x -> x * (2 - m0 * x)) m0 @ (4 : [3]))
+m0i32 m0 = 0 - (iterate (\x -> mul32w x (2 - mul32w m0 x)) m0 @ (4 : [3]))
 
 // rsa_crt(key, mb, cb) for p and q of 2N limbs (dp, dq and qinv at the
 // primes' width, as goose-crypto's keys hold them), n of 4N, r2p and r2q
