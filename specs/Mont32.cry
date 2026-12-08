@@ -95,15 +95,26 @@ red0I32 t0 m0 m0i = m0i * m0 == 0 - 1 ==>
     mi = t0 * m0i
     c0 = red0C t0 mi m0
 
-// A pass: 2^32 times the new state is the old one plus a b_i plus mi m,
-// for a state whose word above is at most 1.
+// A pass: 2^32 times the new state is the old one plus a b_i plus mi m;
+// a state below R + m stays below it, so its word above is at most 1.
 passMi : {n} (fin n, n >= 1) => [n][32] -> [32] -> ([n][32], [32]) -> [32] -> [32]
 passMi a m0i (t, hi) bi = ((mulRow32 a bi t).0 @ 0) * m0i
 
 pass32I : {n} (fin n, n >= 1) => [n][32] -> [n][32] -> [32] -> ([n][32], [32]) -> [32] -> Bit
-pass32I a m m0i st bi = (m0i * (m @ 0) == 0 - 1 /\ ti st.1 <= 1) ==>
-    (`W32 * stateVal32 st' == stateVal32 st + pr (val32 a) (ti bi) + pr (ti (passMi a m0i st bi)) (val32 m) /\ ti st'.1 <= 2)
+pass32I a m m0i st bi = (m0i * (m @ 0) == 0 - 1 /\ stateVal32 st < 2 ^^ (32 * `n) + val32 m) ==>
+    (`W32 * stateVal32 st' == stateVal32 st + pr (val32 a) (ti bi) + pr (ti (passMi a m0i st bi)) (val32 m)
+     /\ stateVal32 st' < 2 ^^ (32 * `n) + val32 m /\ 0 <= stateVal32 st' /\ ti st'.1 <= 1)
   where st' = pass32 a m m0i st bi
+
+// A value's range; split at its first limb; a limb added on top.
+val32Range : {n} (fin n) => [n][32] -> Bit
+val32Range x = 0 <= val32 x /\ val32 x < 2 ^^ (32 * `n)
+
+val32Split : {n} (fin n, n >= 1) => [n][32] -> Bit
+val32Split x = val32 x == ti (x @ 0) + `W32 * val32 (drop`{1} x)
+
+val32Top : {n} (fin n) => [n][32] -> [32] -> Bit
+val32Top x y = val32 (x # [y]) == val32 x + 2 ^^ (32 * `n) * ti y
 
 // A product with a number split at a limb.
 prSplit32 : Integer -> Integer -> Integer -> Bit
@@ -118,12 +129,16 @@ montQ32 : {n} (fin n, n >= 1) => [n][32] -> [n][32] -> [n][32] -> [32] -> Intege
 montQ32 a b m m0i = foldr (\(st, bi) acc -> ti (passMi a m0i st bi) + `W32 * acc) 0 (zip (take`{n} sts) b)
   where sts = montStates32 a b m m0i
 
-// R times the state after the loop is a b + Q m, given that every state's
-// word above is at most 1 (montBound32: true when a or b is below m).
-loopSum32 : {n} (fin n, n >= 1) => [n][32] -> [n][32] -> [n][32] -> [32] -> Integer
-loopSum32 a b m m0i = foldr (\(st, bi) acc -> pr (val32 a) (ti bi) + pr (ti (passMi a m0i st bi)) (val32 m) + `W32 * acc) 0
-                            (zip (take`{n} sts) b)
-  where sts = montStates32 a b m m0i
+// The factors of the passes, as limbs: Q's.
+montMis32 : {n} (fin n, n >= 1) => [n][32] -> [n][32] -> [n][32] -> [32] -> [n][32]
+montMis32 a b m m0i = [ passMi a m0i st bi | st <- take`{n} (montStates32 a b m m0i) | bi <- b ]
+
+// R times the state after the loop is a b + Q m, the state below R + m.
+montLoop32I : {n} (fin n, n >= 1) => [n][32] -> [n][32] -> [n][32] -> [32] -> Bit
+montLoop32I a b m m0i = m0i * (m @ 0) == 0 - 1 ==>
+    (2 ^^ (32 * `n) * stateVal32 st == pr (val32 a) (val32 b) + pr (val32 (montMis32 a b m m0i)) (val32 m)
+     /\ stateVal32 st < 2 ^^ (32 * `n) + val32 m /\ ti st.1 <= 1)
+  where st = montLoop32 a b m m0i
 
 sumW32 : {n} (fin n) => [n]Integer -> Integer
 sumW32 xs = foldr (\x acc -> x + `W32 * acc) 0 xs

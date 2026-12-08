@@ -9,7 +9,7 @@
 
 enable_experimental;
 import "../specs/Poly1305Limbs.cry" (mul128, mulWide);
-import "../specs/Poly1305Proof.cry" (ti, catB, addZ, zextB);
+import "../specs/Poly1305Proof.cry" (ti, catB, addZ, zextB, rangeB, addG);
 import "../specs/MontLimbs.cry";
 import "../specs/MontProof.cry";
 import "../specs/MontExp.cry";
