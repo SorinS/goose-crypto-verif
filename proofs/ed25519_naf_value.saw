@@ -2,10 +2,11 @@
 // proofs/ed25519_naf.saw proves the C computes): each 0, or odd and below
 // 2^(w-1) in magnitude (for w = 5 and 8), so that they index
 // ed_double_mul_tab_vartime's and ed_check_halves_vartime's tables in
-// range; and their value, the scalar. Along the scan, a position at a
-// time: the step keeps the invariant (proved once, for any state and
-// position), and the scan's states are the steps (a rewrite per
-// position). No admits.
+// range; and their value, sum d_j 2^j, is the scalar (nafValue, for a
+// scalar below 2^255). Along the scan, a position at a time: the step
+// keeps the invariant (the range: proved once, for any state and
+// position; the value: at each position), and the scan's states are the
+// steps (a rewrite per position). No admits.
 
 enable_experimental;
 import "../specs/Ed25519Naf.cry";
@@ -57,3 +58,58 @@ digits_ok <- step "the NAFs' digits index the tables in range" (do {
         unfolding ["digitsOK", "nafL", "rangeInv", "digitW"];
         w4_unint_bitwuzla ["nafSt", "nafLimbs"];
     }) (norm {{ \k s -> digitsOK (nafL k 5) (nafL s 8) == True }});
+
+/* -- the value -------------------------------------------------------------------------------- */
+
+// At each position: the digits so far and the carry at nxt are the low
+// nxt bits of the scalar (valAt).
+let val_step w i = prove_print (do {
+        unfolding ["valAt", "valInv", "nafStep", "nafSum", "lowSum", "xBitI", "xOK"];
+        w4_unint_z3 [];
+    }) (norm {{ \x st -> (xOK x /\ valAt x `w `i st) ==> valAt x `w (`i + 1) (nafStep x `w st `i) }});
+let val_chain w = do {
+    v0 <- step "the value: the start" (do { unfolding ["valAt", "valInv", "nafSt", "nafSts", "nafSum", "lowSum"]; w4_unint_z3 ["nafStep"]; })
+        (norm {{ \x -> valAt x `w 0 (nafSt x `w 0) }});
+    rec chain js prev = if null js then return prev else do {
+        let j = eval_int (head js);
+        let j1 = eval_int {{ `j + 1 : [64] }};
+        rule <- naf_rule w j;
+        st <- val_step w j;
+        th <- prove_print (do {
+                x <- goal_intro "x";
+                goal_insert_and_specialize prev [x];
+                goal_insert_and_specialize st [x, norm {{ nafSt x `w `j }}];
+                simplify (addsimps [rule] empty_ss);
+                w4_unint_z3 ["nafSt", "nafStep", "valAt", "xOK"];
+            }) (norm {{ \x -> xOK x ==> valAt x `w `j1 (nafSt x `w `j1) }});
+        chain (tail js) th;
+    };
+    print (str_concat "-- the digits' value along the scan, w = " (show w));
+    vt <- time (chain (eval_list {{ [0 .. 255] : [256][16] }}) v0);
+    step (str_concat "the digits' value is the limbs', w = " (show w)) (do {
+        x <- goal_intro "x";
+        goal_insert_and_specialize vt [x];
+        unfolding ["valAt", "valInv", "lowSum", "xBitI", "xOK"];
+        w4_unint_z3 ["nafSt", "nafSum"];
+    }) (norm {{ \x -> xOK x ==> nafSum (nafSt x `w 256).2 == lowSum x 256 }});
+};
+val5 <- val_chain 5;
+val8 <- val_chain 8;
+byte_bits <- step "a byte's bits" (w4_unint_z3 []) {{ \b -> byteBits b }};
+limbs_val <- step "the limbs' 256 bits are the scalar" (do {
+    k <- goal_intro "k";
+    for (eval_list {{ [0 .. 31] : [32][8] }}) (\ii -> goal_insert_and_specialize byte_bits [{{ k @ ii }}]);
+    unfolding ["lowSum", "xBitI", "nafLimbs", "leIntN", "byteBits"];
+    w4_unint_z3 [];
+  }) {{ \k -> lowSum (nafLimbs k) 256 == leIntN k }};
+let naf_value w th = step (str_concat "the NAF's value is the scalar, w = " (show w)) (do {
+    k <- goal_intro "k";
+    goal_insert_and_specialize th [{{ nafLimbs k }}];
+    goal_insert_and_specialize limbs_val [k];
+    unfolding ["nafValue", "nafL", "xOK", "nafLimbs"];
+    w4_unint_z3 ["nafSt", "nafSum", "lowSum", "leIntN"];
+  }) (norm {{ \k -> nafValue k `w }});
+naf_value5 <- naf_value 5 val5;
+naf_value8 <- naf_value 8 val8;
+
+print "Proved: ed_naf_vartime's digits (nafL, w = 5 and 8) are 0 or odd and below 2^(w-1) in magnitude, so they index the double multiplication's tables in range (digitsOK), and their value sum d_j 2^j is the scalar's for a scalar below 2^255 (nafValue)";

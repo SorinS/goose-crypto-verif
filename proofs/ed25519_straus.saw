@@ -1,0 +1,277 @@
+// goose-crypto's ed_double_mul_tab_vartime (bignum/ed25519.goose), k p +
+// s B by Straus's method (verification's [k](-A) + [S]B), in C, against
+// specs/Ed25519Straus.cry, its two loops a pass at a time: each is cut at
+// its head (SAW cutpoints from harness/ed25519d.cuts, as
+// proofs/ed25519_naf.saw), and the cut is proved at each value of i, from
+// the last down, each proof using the ones at the next values as
+// overrides:
+//
+//   - the main loop at each position p = 0 .. 255, from any accumulator
+//     r: the C ends with strausFrom's result (passes p down to 0, each a
+//     doubling and the digits' additions); the pass from p to p - 1
+//     matched by a rewrite (strausFrom at p is strausFrom at p - 1 after
+//     the pass, proved at each p with the pass opaque);
+//   - the skip of the leading zero digits at each i = 255 .. -1: the C
+//     ends with skipFrom's result (the neutral element, or the main loop
+//     from the highest nonzero digit with r = (0 : 1 : 1));
+//   - the whole function from i = 255, over ed_naf_vartime's two NAFs
+//     (proofs/ed25519_naf.saw, cited), whose digits index the tables in
+//     range (proofs/ed25519_naf_value.saw, cited).
+//
+// No assumption: the cuts are proved at each concrete value of the loop's
+// counter. The point formulas (as proofs/ed25519_point.saw specifies
+// them) and ed_bnaf are proved here on this bitcode; every specification
+// with goose's struct of globals states proofs/ed25519_frame.saw's frame.
+// Admits only mulInt (through the included field proofs).
+//
+// Build: GOOSE_FLAGS="--no-inline-fns -O0" scripts/bitcode.sh ed25519d
+// (with harness/ed25519d.cuts)
+
+include "ed25519_codec.saw";
+import "../specs/Ed25519Point.cry";
+import "../specs/Ed25519Mul.cry" (feNeg, feOneL, feZeroL, edIdentityL);
+import "../specs/Ed25519Naf.cry";
+import "../specs/Ed25519Straus.cry";
+include "ed25519_frame.saw";
+
+let ptr_t = llvm_pointer byte;
+let s1 t = llvm_alloc_aligned 1 t;
+let s8 t = llvm_alloc t;
+let step name tac goal = do { print (str_concat "-- " name); time (prove_print tac goal); };
+let cite file goal = prove_print (admit file) goal;
+
+/* -- the point formulas and ed_bnaf ------------------------------------------------------ */
+
+sfsubl <- cstep "fe_sub_lazy" (llvm_verify md "bignum_fe_sub_lazy_g6" [] true (fe2_spec {{ feSubLazy }}) ec_tac);
+let ext_t name = llvm_alias name;
+let ext_in_t sname name = do {
+    a <- llvm_fresh_var (str_concat name "0") (llvm_array 5 i64);
+    b <- llvm_fresh_var (str_concat name "1") (llvm_array 5 i64);
+    c <- llvm_fresh_var (str_concat name "2") (llvm_array 5 i64);
+    d <- llvm_fresh_var (str_concat name "3") (llvm_array 5 i64);
+    p <- llvm_alloc_readonly_aligned 1 (ext_t sname);
+    llvm_points_to p (llvm_struct_value [fe_val a, fe_val b, fe_val c, fe_val d]);
+    return ({{ (a, b, c, d) }}, p);
+};
+let three_in sname name = do {
+    a <- llvm_fresh_var (str_concat name "0") (llvm_array 5 i64);
+    b <- llvm_fresh_var (str_concat name "1") (llvm_array 5 i64);
+    c <- llvm_fresh_var (str_concat name "2") (llvm_array 5 i64);
+    p <- llvm_alloc_readonly_aligned 1 (ext_t sname);
+    llvm_points_to p (llvm_struct_value [fe_val a, fe_val b, fe_val c]);
+    return ({{ (a, b, c) }}, p);
+};
+// A projective point the C writes in place (the loop's accumulator).
+let three_inout sname name = do {
+    a <- llvm_fresh_var (str_concat name "0") (llvm_array 5 i64);
+    b <- llvm_fresh_var (str_concat name "1") (llvm_array 5 i64);
+    c <- llvm_fresh_var (str_concat name "2") (llvm_array 5 i64);
+    p <- llvm_alloc_aligned 1 (ext_t sname);
+    llvm_points_to p (llvm_struct_value [fe_val a, fe_val b, fe_val c]);
+    return ({{ (a, b, c) }}, p);
+};
+let three_val r = llvm_struct_value [fe_val {{ r.0 }}, fe_val {{ r.1 }}, fe_val {{ r.2 }}];
+let pt = "struct.bignum_EdPoint_g6";
+let p1p1 = "struct.bignum_EdP1P1_g6";
+let cch = "struct.bignum_EdCached_g6";
+let nls = "struct.bignum_EdNiels_g6";
+let p2t = "struct.bignum_EdP2_g6";
+let op1_spec in_t out_t f = do {
+    (x, xp) <- ext_in_t in_t "p";
+    out <- s1 (ext_t out_t);
+    llvm_execute_func [out, xp];
+    llvm_points_to out (ext_val {{ f x }});
+};
+let cadd_spec f = do {
+    (x, xp) <- ext_in_t pt "p";
+    (y, yp) <- ext_in_t cch "q";
+    out <- s1 (ext_t p1p1);
+    llvm_execute_func [out, xp, yp];
+    llvm_points_to out (ext_val {{ f x y }});
+};
+let mix_spec f = do {
+    (x, xp) <- ext_in_t pt "p";
+    (y, yp) <- three_in nls "q";
+    out <- s1 (ext_t p1p1);
+    llvm_execute_func [out, xp, yp];
+    llvm_points_to out (ext_val {{ f x y }});
+};
+let dbl_p1p1_spec = do {
+    (x, xp) <- three_in p2t "p";
+    out <- s1 (ext_t p1p1);
+    llvm_execute_func [out, xp];
+    llvm_points_to out (ext_val {{ edDblP1P1 x }});
+};
+let to_p2_spec = do {
+    (x, xp) <- ext_in_t p1p1 "p";
+    out <- s1 (ext_t p2t);
+    llvm_execute_func [out, xp];
+    llvm_points_to out (three_val {{ edToP2 x }});
+};
+let e_ops = ["feAdd", "feSq", "feSubLazy", "feSub", "feMul"];
+let fe_ovs = [dfmul, dfsq, dfadd, dfsub, sfsubl];
+stop3 <- cstep "ed_to_p3" (llvm_verify md "bignum_ed_to_p3_g6" fe_ovs true (op1_spec p1p1 pt {{ edToP3 }}) (w4_unint_z3 e_ops));
+stop2 <- cstep "ed_to_p2" (llvm_verify md "bignum_ed_to_p2_g6" fe_ovs true to_p2_spec (w4_unint_z3 e_ops));
+sdblp <- cstep "ed_dbl_p1p1" (llvm_verify md "bignum_ed_dbl_p1p1_g6" fe_ovs true dbl_p1p1_spec (w4_unint_z3 e_ops));
+saddp <- cstep "ed_add_p1p1" (llvm_verify md "bignum_ed_add_p1p1_g6_134" fe_ovs true (cadd_spec {{ edAddP1P1 }}) (w4_unint_z3 e_ops));
+ssubp <- cstep "ed_sub_p1p1" (llvm_verify md "bignum_ed_sub_p1p1_g6_144" fe_ovs true (cadd_spec {{ edSubP1P1 }}) (w4_unint_z3 e_ops));
+smaddp <- cstep "ed_madd_p1p1" (llvm_verify md "bignum_ed_madd_p1p1_g6_92" fe_ovs true (mix_spec {{ edMaddP1P1 }}) (w4_unint_z3 e_ops));
+smsubp <- cstep "ed_msub_p1p1" (llvm_verify md "bignum_ed_msub_p1p1_g6" fe_ovs true (mix_spec {{ edMsubP1P1 }}) (w4_unint_z3 e_ops));
+
+// ed_bnaf(j) for j below 64: entry j of ED_BNAF as EdNiels.
+let bnaf_spec = do {
+    (soft, tab, bn, bn128) <- frame_pre;
+    j <- llvm_fresh_var "j" i64;
+    llvm_precond {{ j < 64 }};
+    gsp <- llvm_fresh_var "gs_sp" i64;
+    out <- s1 (ext_t nls);
+    llvm_execute_func [out, llvm_term j, llvm_term gsp];
+    frame_post soft tab bn bn128;
+    llvm_points_to out (three_val {{ bnafEntry bn j }});
+};
+sbnaf <- cstep "ed_bnaf" (llvm_verify md "bignum_ed_bnaf_g6" [] true bnaf_spec (w4_unint_z3 []));
+
+/* -- the main loop, a position at a time --------------------------------------------------- */
+
+// The table of eight EdCached points, by reference (any contents).
+let tab_in = do {
+    es <- for (eval_list {{ [0 .. 7] : [8][8] }}) (\_ -> do {
+        a <- llvm_fresh_var "t0" (llvm_array 5 i64);
+        b <- llvm_fresh_var "t1" (llvm_array 5 i64);
+        c <- llvm_fresh_var "t2" (llvm_array 5 i64);
+        d <- llvm_fresh_var "t3" (llvm_array 5 i64);
+        return ({{ (a, b, c, d) }}, llvm_struct_value [fe_val a, fe_val b, fe_val c, fe_val d]);
+    });
+    let t = term_apply {{ \(e0 : Ext) e1 e2 e3 e4 e5 e6 e7 -> [e0, e1, e2, e3, e4, e5, e6, e7] }} (map (\(tm, sv) -> tm) es);
+    p <- llvm_alloc_readonly_aligned 1 (llvm_alias "struct.a8_bignum_EdCached_g6");
+    llvm_points_to p (llvm_struct_value [llvm_array_value (map (\(tm, sv) -> sv) es)]);
+    return (t, p);
+};
+let digits_in name = do {
+    d <- llvm_fresh_var name (llvm_array 256 byte);
+    p <- s1 (llvm_alias "struct.a256_i8");
+    llvm_points_to p (llvm_struct_value [llvm_term d]);
+    return (d, p);
+};
+// The cut's arguments (build/ed25519d.cut-dmloop.txt): the result, then
+// the function's allocas: tab_g (%10), gs_sp (%13), kn (%16), sn (%18),
+// i (%20), r (%27); the others are scratch the loop writes before it
+// reads. The skip's cut has the same arguments.
+let dm_cut_spec skip p = do {
+    (soft, tab, bn, bn128) <- frame_pre;
+    out <- s1 (ext_t pt);                                                  // %0
+    a8 <- s8 ptr_t; a9 <- s8 i64;
+    (t, tp) <- tab_in;
+    tabpp <- s1 ptr_t;                                                     // %10 tab_g
+    llvm_points_to tabpp tp;
+    a11 <- s8 ptr_t; a12 <- s8 i64;
+    gsp <- llvm_fresh_var "gs_sp" i64;                                     // %13 gs_sp
+    gspp <- s8 i64;
+    llvm_points_to gspp (llvm_term gsp);
+    a14 <- s1 (llvm_alias "struct.sl_u8"); a15 <- s1 (llvm_alias "struct.sl_u8");
+    (kn, knp) <- digits_in "kn";                                           // %16 kn
+    a17 <- s1 (llvm_alias "struct.a256_i8");
+    (sn, snp) <- digits_in "sn";                                           // %18 sn
+    a19 <- s1 (llvm_alias "struct.a256_i8");
+    ip <- s1 i64;                                                          // %20 i
+    llvm_points_to ip (llvm_term p);
+    a21 <- s1 (ext_t pt); a22 <- s1 (ext_t pt); a23 <- s1 (ext_t p2t);
+    a24 <- s1 fe_t; a25 <- s1 fe_t; a26 <- s1 fe_t;
+    (r, rp) <- if skip then (do { q <- s1 (ext_t p2t); return ({{ p2Id }}, q); }) else three_inout p2t "r";   // %27 r
+    rest <- for [(llvm_alias "struct.bignum_EdP1P1_g6"), (llvm_alias "struct.bignum_EdP1P1_g6"), i64, i64, (llvm_alias "struct.bignum_EdPoint_g6"), (llvm_alias "struct.bignum_EdPoint_g6"), i64, (llvm_alias "struct.bignum_EdP1P1_g6"), (llvm_alias "struct.bignum_EdPoint_g6"), (llvm_alias "struct.bignum_EdPoint_g6"), i64, i64, (llvm_alias "struct.bignum_EdP1P1_g6"), (llvm_alias "struct.bignum_EdPoint_g6"), (llvm_alias "struct.bignum_EdPoint_g6"), (llvm_alias "struct.bignum_EdNiels_g6"), (llvm_alias "struct.bignum_EdNiels_g6"), (llvm_alias "struct.bignum_EdP1P1_g6"), (llvm_alias "struct.bignum_EdPoint_g6"), (llvm_alias "struct.bignum_EdPoint_g6"), (llvm_alias "struct.bignum_EdNiels_g6"), i64, (llvm_alias "struct.bignum_EdNiels_g6"), (llvm_alias "struct.bignum_EdP1P1_g6"), (llvm_alias "struct.bignum_EdPoint_g6"), (llvm_alias "struct.bignum_EdPoint_g6"), (llvm_alias "struct.bignum_EdP2_g6"), (llvm_alias "struct.bignum_EdPoint_g6"), (llvm_alias "struct.bignum_EdPoint_g6"), (llvm_alias "struct.bignum_EdPoint_g6"), (llvm_alias "struct.a256_i8"), (llvm_alias "struct.a256_i8"), (llvm_alias "struct.bignum_EdPoint_g6"), (llvm_alias "struct.bignum_Fe_g6"), (llvm_alias "struct.bignum_Fe_g6"), (llvm_alias "struct.bignum_Fe_g6"), (llvm_alias "struct.bignum_EdP1P1_g6"), (llvm_alias "struct.bignum_EdPoint_g6"), (llvm_alias "struct.bignum_EdP1P1_g6"), (llvm_alias "struct.bignum_EdPoint_g6"), (llvm_alias "struct.bignum_EdP1P1_g6"), (llvm_alias "struct.bignum_EdPoint_g6"), (llvm_alias "struct.bignum_EdNiels_g6"), (llvm_alias "struct.bignum_EdP1P1_g6"), (llvm_alias "struct.bignum_EdPoint_g6"), (llvm_alias "struct.bignum_EdNiels_g6"), (llvm_alias "struct.bignum_EdP1P1_g6"), (llvm_alias "struct.bignum_EdPoint_g6"), (llvm_alias "struct.bignum_EdP2_g6"), (llvm_alias "struct.bignum_EdPoint_g6")] s1;                                        // %28 .. %77
+    llvm_precond {{ digitsOK kn sn }};
+    llvm_execute_func (concat [out, a8, a9, tabpp, a11, a12, gspp, a14, a15, knp, a17, snp, a19, ip, a21, a22, a23, a24, a25, a26, rp] rest);
+    frame_post soft tab bn bn128;
+    llvm_points_to out (ext_val (if skip then {{ skipFrom t bn kn sn p }} else {{ strausFrom t bn kn sn p r }}));
+};
+let dm_loop = "__cutpoint__dmloop#bignum_ed_double_mul_tab_vartime_g6";
+let dm_skip = "__cutpoint__dmskip#bignum_ed_double_mul_tab_vartime_g6";
+let norm t = rewrite (cryptol_ss ()) t;
+let pos p = norm {{ `p : [64] }};
+
+// strausFrom at p is strausFrom at p - 1 after the pass at p (the pass
+// opaque), at each p, the literals as the goals have them.
+let straus_rule p = do {
+    let p1 = eval_int {{ `p - 1 : [16] }};
+    prove_print (do { unfolding ["strausFrom"]; w4_unint_z3 ["strausPass", "edToP2", "edToP3"]; })
+        (norm {{ \t bn kn sn r -> strausFrom t bn kn sn (`p : [64]) r == strausFrom t bn kn sn (`p1 : [64]) (edToP2 (strausPass t bn kn sn r `p)) }});
+};
+let pt_ops = ["edDblP1P1", "edToP3", "edToP2", "edAddP1P1", "edSubP1P1", "edMaddP1P1", "edMsubP1P1", "bnafEntry"];
+let loop_ovs = [stop3, stop2, sdblp, saddp, ssubp, smaddp, smsubp, sbnaf];
+rec loop_chain ps prev acc = if null ps then return acc else do {
+    let p = eval_int (head ps);
+    rules <- if eval_bool {{ (`p : [16]) == 0 }} then return [] else (do { r <- straus_rule p; return [r]; });
+    let tac = do {
+        simplify (cryptol_ss ());
+        simplify (addsimps rules empty_ss);
+        unfolding (if eval_bool {{ (`p : [16]) == 0 }} then ["strausFrom", "strausPass"] else ["strausPass"]);
+        w4_unint_z3 (concat ["strausFrom"] pt_ops);
+    };
+    th <- cstep (str_concat "ed_double_mul_tab_vartime's loop, position " (show p))
+        (llvm_verify md dm_loop (concat prev loop_ovs) true (dm_cut_spec false (pos p)) tac);
+    loop_chain (tail ps) [th] (concat acc [th]);
+};
+loop_cuts <- loop_chain (eval_list {{ [0 .. 255] : [256][16] }}) [] [];
+
+/* -- the skip of the leading zero digits, a position at a time --------------------------- */
+
+// skipFrom at p is skipFrom at p - 1 when both digits at p are zero, the
+// main loop from p otherwise (at each p, the literals as the goals have
+// them).
+let skip_rule p = do {
+    let p1 = eval_int {{ `p - 1 : [16] }};
+    prove_print (do { unfolding ["skipFrom", "topNZ"]; w4_unint_z3 ["strausFrom"]; })
+        (norm {{ \t bn kn sn -> skipFrom t bn kn sn (`p : [64]) == (if kn @ (`p : [64]) == 0 /\ sn @ (`p : [64]) == 0 then skipFrom t bn kn sn ((`p : [64]) - 1) else strausFrom t bn kn sn `p p2Id) }});
+};
+// i = -1: the neutral element.
+skip_none <- cstep "ed_double_mul_tab_vartime's skip, i = -1" (llvm_verify md dm_skip [] true (dm_cut_spec true {{ (0 - 1) : [64] }})
+    (do { unfolding ["skipFrom", "topNZ"]; w4_unint_z3 (concat ["strausFrom"] pt_ops); }));
+rec skip_chain ps prev = if null ps then return prev else do {
+    let p = eval_int (head ps);
+    rule <- skip_rule p;
+    th <- cstep (str_concat "ed_double_mul_tab_vartime's skip, i = " (show p))
+        (llvm_verify md dm_skip (concat [prev, nth loop_cuts p] loop_ovs) true (dm_cut_spec true (pos p))
+            (do { simplify (cryptol_ss ()); simplify (addsimps [rule] empty_ss); unfolding ["p2Id"]; w4_unint_z3 (concat ["strausFrom", "skipFrom"] pt_ops); }));
+    skip_chain (tail ps) th;
+};
+skip_top <- skip_chain (eval_list {{ [0 .. 255] : [256][16] }}) skip_none;
+
+/* -- the whole function ------------------------------------------------------------------- */
+
+// ed_naf_vartime at w = 5 and 8: proofs/ed25519_naf.saw (cited).
+let naf_spec w = do {
+    k <- llvm_fresh_var "k" (llvm_array 32 byte);
+    kp <- llvm_alloc_readonly_aligned 1 (llvm_array 32 byte);
+    llvm_points_to kp (llvm_term k);
+    llvm_precond {{ k @ 31 < 128 }};
+    out <- s1 (llvm_alias "struct.a256_i8");
+    llvm_execute_func [out, kp, llvm_term {{ 32 : [64] }}, llvm_term {{ `w : [64] }}];
+    llvm_points_to out (llvm_struct_value [llvm_term {{ nafL k `w }}]);
+};
+naf5 <- llvm_unsafe_assume_spec md "bignum_ed_naf_vartime_g6_141" (naf_spec 5);
+naf8 <- llvm_unsafe_assume_spec md "bignum_ed_naf_vartime_g6_141" (naf_spec 8);
+digits_ok <- cite "proofs/ed25519_naf_value.saw: the NAFs' digits index the tables in range" (norm {{ \k s -> digitsOK (nafL k 5) (nafL s 8) == True }});
+
+// ed_double_mul_tab_vartime(k, tab, s): k and s of 32 bytes below 2^255
+// (ed_naf_vartime's asserts), tab any eight EdCached points: from i =
+// 255, skipFrom over the two NAFs.
+let dm_spec = do {
+    (soft, tab, bn, bn128) <- frame_pre;
+    k <- llvm_fresh_var "k" (llvm_array 32 byte);
+    kp <- llvm_alloc_readonly_aligned 1 (llvm_array 32 byte);
+    llvm_points_to kp (llvm_term k);
+    s <- llvm_fresh_var "s" (llvm_array 32 byte);
+    sp <- llvm_alloc_readonly_aligned 1 (llvm_array 32 byte);
+    llvm_points_to sp (llvm_term s);
+    llvm_precond {{ k @ 31 < 128 /\ s @ 31 < 128 }};
+    (t, tp) <- tab_in;
+    gsp <- llvm_fresh_var "gs_sp" i64;
+    out <- s1 (ext_t pt);
+    llvm_execute_func [out, kp, llvm_term {{ 32 : [64] }}, tp, sp, llvm_term {{ 32 : [64] }}, llvm_term gsp];
+    frame_post soft tab bn bn128;
+    llvm_points_to out (ext_val {{ skipFrom t bn (nafL k 5) (nafL s 8) 255 }});
+};
+sdm <- cstep "ed_double_mul_tab_vartime" (llvm_verify md "bignum_ed_double_mul_tab_vartime_g6" [naf5, naf8, skip_top] true dm_spec
+    (do { simplify (cryptol_ss ()); simplify (addsimps [digits_ok] empty_ss); w4_unint_z3 ["skipFrom", "nafL"]; }));
+
+print "Proved: the C of ed_double_mul_tab_vartime computes Ed25519Straus.cry's skipFrom over the NAFs of k (width 5) and s (width 8), each of its loops a pass at a time; given mulInt";

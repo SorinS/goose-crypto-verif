@@ -67,3 +67,42 @@ rangeInv w st = st.0 <= 1 /\ all (digitW w) st.2
 
 nafRangeOK : [5][64] -> [64] -> Bit
 nafRangeOK x w = rangeInv w (nafSt x w 256)
+
+/* -- the digits' value ------------------------------------------------------------------------ */
+
+// Bit b of the limbs, 0 or 1 (b below 320).
+xBitI : [5][64] -> Integer -> Integer
+xBitI x b = if ((x @ (b / 64)) >> (b % 64)) && 1 == (1 : [64]) then 1 else 0
+
+// The limbs' n low bits as an integer.
+lowSum : [5][64] -> Integer -> Integer
+lowSum x n = sum [ if b < n then xBitI x b * 2 ^^ b else 0 | b <- [0 .. 319 : Integer] ]
+
+// The digits' value.
+nafSum : [256][8] -> Integer
+nafSum naf = sum [ toSignedInteger d * 2 ^^ j | d <- naf | j <- [0 .. 255 : Integer] ]
+
+// The limbs of a scalar below 2^255.
+xOK : [5][64] -> Bit
+xOK x = x @ 4 == 0 /\ x @ 3 < 2 ^^ 63
+
+// Before position i: the carry 0 or 1, no digit at i or above, and with
+// nxt = i + o (o below w), the digits and the carry at nxt are the low
+// nxt bits, the carry 0 once nxt reaches 256.
+valInv : [64] -> Integer -> NSt -> Bit
+valInv w i (c, nxt, naf) = c <= 1 /\ zeroFrom
+  where zeroFrom = and [ j < i \/ d == 0 | d <- naf | j <- [0 .. 255 : Integer] ]
+
+valAt : [5][64] -> [64] -> Integer -> NSt -> Bit
+valAt x w i (c, nxt, naf) = valInv w i (c, nxt, naf) /\ or [ o < toInteger w /\ toInteger nxt == i + o /\ nafSum naf + toInteger c * 2 ^^ (i + o) == lowSum x (i + o) /\ (i + o >= 256 ==> c == 0) | o <- [0 .. 7 : Integer] ]
+
+// A byte's bits.
+byteBits : [8] -> Bit
+byteBits b = toInteger b == sum [ (if (b >> t) && 1 == 1 then 1 else 0) * 2 ^^ t | t <- [0 .. 7 : Integer] ]
+
+// The theorem: the NAF's value is the scalar's.
+nafValue : [32][8] -> [64] -> Bit
+nafValue k w = k @ 31 < 128 ==> nafSum (nafL k w) == leIntN k
+
+leIntN : [32][8] -> Integer
+leIntN k = sum [ toInteger b * 256 ^^ i | b <- k | i <- [0 .. 31 : Integer] ]
