@@ -171,7 +171,7 @@ list:
 	row p384_prime       $(call group,p384_prime)       "15 s"     "P-384's p and n prime (Pocklington certificates), n G = inf, Hasse's window (by evaluation)"; \
 	row p384_mul         $(call group,p384_mul)         "15 min"     "P-384's scalar multiplications fx_mul_jac, fx_mul_base_jac (the comb) and the vartime additions (C) against their limb forms; the recodings exact"; \
 	row p384_smul        $(call group,p384_smul)        "?"        "P-384's fx_mul_jac and fx_mul_base_jac (Cryptol) are [s]P and [s]G in the group, given fermat, multiples, orderN"; \
-	row p384_ecdh        $(call group,p384_ecdh)        "?"        "P-384's ecdh_shared_into (C) against its Cryptol form, given mulInt and ct_barrier_u32"; \
+	row p384_ecdh        $(call group,p384_ecdh)        "10 min"     "P-384's ecdh_shared_into (C) against its Cryptol form, given mulInt and ct_barrier_u32"; \
 	row p384_ecdh_fips   $(call group,p384_ecdh_fips)   "?"        "P-384 ECDH (Cryptol) against SEC 1 / SP 800-56A with the key checks, given fermat, multiples, orderN"
 
 status:
