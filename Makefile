@@ -168,7 +168,7 @@ list:
 	row p384_point       $(call group,p384_point)       "4 min"    "P-384's Jacobian point formulas (C) against the group law in Z p, given mulInt and ct_barrier_u32"; \
 	row p384_pow         $(call group,p384_pow)         "8 min"    "P-384's fx_pow (C) is x^(p - 2) and x^((p + 1) / 4) in Z p, given mulInt"; \
 	row p384_curve       $(call group,p384_curve)       "1 min"     "P-384's ec_build_p384 (C) makes the curve structure the ECDH proofs take, given ct_barrier_u32"; \
-	row p384_ninv        $(call group,p384_ninv)        "?"        "P-384's arithmetic mod n for ECDSA (Cryptol): fx_pow at n - 2 is x^(n - 2) mod n, nmul a b mod n"; \
+	row p384_ninv        $(call group,p384_ninv)        "2 min"     "P-384's arithmetic mod n for ECDSA (Cryptol): fx_pow at n - 2 is x^(n - 2) mod n, nmul a b mod n"; \
 	row p384_prime       $(call group,p384_prime)       "15 s"     "P-384's p and n prime (Pocklington certificates), n G = inf, Hasse's window (by evaluation)"; \
 	row p384_mul         $(call group,p384_mul)         "15 min"     "P-384's scalar multiplications fx_mul_jac, fx_mul_base_jac (the comb) and the vartime additions (C) against their limb forms; the recodings exact"; \
 	row p384_smul        $(call group,p384_smul)        "?"        "P-384's fx_mul_jac and fx_mul_base_jac (Cryptol) are [s]P and [s]G in the group, given fermat, multiples, orderN"; \
