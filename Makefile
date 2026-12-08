@@ -134,11 +134,11 @@ list:
 	row mont_r2          $(call group,mont_r2)          "1 h"      "R^2 mod m at 512, 1024 and 2048 bits (C) against its Cryptol form, and that form (Cryptol) is R^2 mod m"; \
 	row rsa_public       $(call group,rsa_public)       "15 min"   "RSA-2048's raw public operation, e = 65537 (C), against I2OSP(RSAEP(OS2IP x)) with its range check"; \
 	row ffdh             $(call group,ffdh)             "15 min"   "FFDH's base^x mod p on bytes, 2048-bit p, 256-bit x (C), against x's power mod p"; \
-	row mont32           $(call group,mont32)           "7 min"    "Montgomery multiplication on 32-bit limbs at 32 and 64 limbs (C) against a b / R mod m, no admit"; \
+	row mont32           $(call group,mont32)           "9 min"    "Montgomery multiplication on 32-bit limbs at 32 and 64 limbs (C) against a b / R mod m, no admit"; \
 	row rsa_crt          $(call group,rsa_crt)          "1 h"      "RSA-2048's private operation through the CRT (C) against c^d mod n, given fermatPow, crtUnique, powDiv"; \
 	row rsa_pkcs1        $(call group,rsa_pkcs1)        "10 min"   "RSA-2048 PKCS #1 v1.5 verification over a SHA-256 digest (C) against RFC 8017's RSASSA-PKCS1-V1_5-VERIFY"; \
 	row mul_int          $(call group,mul_int)          "1 s"      "mulInt, the integer value of a 64 x 64 product (the proofs that admit it can cite this)"; \
-	row mont_rsa4k       $(call group,mont_rsa4k)       "hours"    "Montgomery multiplication and squaring on 48 and 64 64-bit limbs (C) against a b / R mod m, given mulInt"
+	row mont_rsa4k       $(call group,mont_rsa4k)       "1 h 40 min" "Montgomery multiplication and squaring on 48 and 64 64-bit limbs (C) against a b / R mod m, given mulInt"
 
 status:
 	@for p in $(PROOFS); do \
