@@ -34,6 +34,11 @@ lines = open(path).read().split("\n")
 start = next(i for i, l in enumerate(lines) if l.startswith("define ") and re.search(r"@" + re.escape(func) + r"\(", l))
 end = next(i for i in range(start, len(lines)) if lines[i] == "}")
 head = next(i for i in range(start, end) if re.match(r"^" + block + r":", lines[i]))
+# A loop's head has two predecessors (the entry and the back edge): a
+# block number that no longer names one (the IR changed) is refused.
+preds = re.findall(r"%\d+", lines[head].split("preds =")[-1]) if "preds =" in lines[head] else []
+if len(preds) < 2:
+    sys.exit("cutpoint.py: block %s of %s has %d predecessors, not a loop's head" % (block, func, len(preds)))
 
 params = re.findall(r"%(\d+)(?=[,)])", lines[start][lines[start].index("("):])
 after = "\n".join(lines[head:end])
