@@ -1,23 +1,69 @@
 /*
  * goose-crypto's ed_naf_vartime (bignum/ed25519.goose), the width-w NAF
- * of a scalar below 2^255, as its loop computes it: a position at a time,
- * a digit where the window (with the carry) is odd, then w positions on.
- * No proof uses it yet: SAW did not finish executing the C's loop against
- * it (VERIFIED.md, Ed25519's row under "Not verified yet"); it is the form
- * the next step targets.
+ * of a scalar below 2^255, as its loop computes it, by its states: at
+ * each position i the C has carry, the position it will look at next
+ * (nxt), and the digits so far; at a position below nxt it does nothing,
+ * else it reads the window of w bits at i (with the carry): even, it
+ * moves on a position; odd, it writes a digit (the window, or the window
+ * less 2^w with a carry of 1) and moves on w positions. The loop stops
+ * at 256. proofs/ed25519_naf.saw proves the C a position at a time
+ * against these states (nafSt) and the digits' properties.
  */
 module Ed25519Naf where
 
-// nafL k w: the digits, as the C's i8[256].
-nafL : [32][8] -> [64] -> [256][8]
-nafL k w = (foldl step (0, 0, zero) [0 .. 255 : [64]]).2
+// The state at a position: (carry, nxt, digits).
+type NSt = ([64], [64], [256][8])
+
+// The scalar's 32 bytes as the C's five little-endian limbs (the last 0).
+nafLimbs : [32][8] -> [5][64]
+nafLimbs k = [ join (reverse ws) | ws <- split k : [4][8][8] ] # [0]
+
+// The window's bits at position i, as the C reads them: x[i/64] >> (i %
+// 64), with x[i/64 + 1]'s low bits above when the window crosses limbs.
+nafBuf : [5][64] -> [64] -> [64] -> [64]
+nafBuf x w i = if bit > 64 - w then b0 || ((x @ (idx + 1)) << (64 - bit)) else b0
   where
-    x = zext (join (reverse k)) : [320]
+    idx = i / 64
+    bit = i % 64
+    b0 = (x @ idx) >> bit
+
+nafStep : [5][64] -> [64] -> NSt -> [64] -> NSt
+nafStep x w (carry, nxt, naf) i =
+    if i < nxt then (carry, nxt, naf)
+    else if window && 1 == 0 then (carry, i + 1, naf)
+    else if window < width / 2 then (0, i + w, update naf i (drop window))
+    else (1, i + w, update naf i (drop (window - width)))
+  where
     width = (1 : [64]) << w
-    step : ([64], [64], [256][8]) -> [64] -> ([64], [64], [256][8])
-    step (carry, nxt, naf) pos =
-        if pos < nxt then (carry, nxt, naf)
-        else if window && 1 == 0 then (carry, pos + 1, naf)
-        else if window < width / 2 then (0, pos + w, update naf pos (drop window))
-        else (1, pos + w, update naf pos (drop (window - width)))
-      where window = carry + (drop`{256} (x >> pos) && (width - 1))
+    window = carry + (nafBuf x w i && (width - 1))
+
+nafSts : [5][64] -> [64] -> [257]NSt
+nafSts x w = sts
+  where sts = [(0, 0, zero)] # [ nafStep x w st i | st <- sts | i <- [0 .. 255 : [64]] ]
+
+// The state before position i (from 256 on, the last).
+nafSt : [5][64] -> [64] -> [64] -> NSt
+nafSt x w i = nafSts x w @ (if i <= 256 then i else 256)
+
+// The digits ed_naf_vartime returns.
+nafL : [32][8] -> [64] -> [256][8]
+nafL k w = (nafSt (nafLimbs k) w 256).2
+
+// The C's state at the loop's head at position p is the scan's there:
+// its nxt is p (the C looks at p).
+nafAt : [5][64] -> [64] -> [64] -> [64] -> [256][8] -> Bit
+nafAt x w p carry naf = st.0 == carry /\ st.1 == p /\ st.2 == naf
+  where st = nafSt x w p
+
+/* -- the digits' range ----------------------------------------------------------------------- */
+
+// A width-w digit: 0, or odd and below 2^(w-1) in magnitude.
+digitW : [64] -> [8] -> Bit
+digitW w d = d == 0 \/ ((d && 1) == 1 /\ (sext d : [64]) <$ (1 << (w - 1)) /\ (sext d : [64]) >$ 0 - (1 << (w - 1)))
+
+// Along the scan: the carry 0 or 1, every digit of width w.
+rangeInv : [64] -> NSt -> Bit
+rangeInv w st = st.0 <= 1 /\ all (digitW w) st.2
+
+nafRangeOK : [5][64] -> [64] -> Bit
+nafRangeOK x w = rangeInv w (nafSt x w 256)
