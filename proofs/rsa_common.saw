@@ -229,6 +229,18 @@ let ct_mod_double_spec n = do {
     llvm_points_to rp (llvm_term {{ ctModDouble r mm }});
 };
 
+// mont_mul(r, a, b, m, m0i, t), t scratch of n + 2 limbs.
+let mont_mul32_spec n = do {
+    rp <- slice_out n i32;
+    (a, ap) <- slice_in n i32 "a";
+    (b, bp) <- slice_in n i32 "b";
+    (mm, mp) <- slice_in n i32 "m";
+    m0i <- llvm_fresh_var "m0i" i32;
+    let n2 = eval_int {{ `n + 2 : [64] }};
+    tp <- slice_out n2 i32;
+    llvm_execute_func [rp, len n, ap, len n, bp, len n, mp, len n, llvm_term m0i, tp, len n2];
+    llvm_points_to rp (llvm_term {{ montMul32 a b mm m0i }});
+};
 /* -- mont_r2 ------------------------------------------------------------------------ */
 
 // mont_square64(r, m, s, z) at N 64-bit limbs (r and m 2N 32-bit limbs), s

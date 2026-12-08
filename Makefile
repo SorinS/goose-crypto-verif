@@ -26,7 +26,7 @@ endif
 SAW ?= saw
 
 QUICK := chacha20 sha256 sha256_hash sha256_hash_fips sha512 sha512_hash sha512_hash_fips sha1 sha1_hash sha1_hash_fips poly1305_fips keccak mlkem mlkem_cbd mlkem_rej x25519_field p256_field p256_point p256_pow p256_scalar p256_mul x25519_inv ed25519_point p256_prime p256_ecdh_fips mont mont_exp_pub mont_modexp
-SLOW := sha512_hash_lengths chacha20_aead sha3 mlkem_hash mlkem_ntt mlkem_basemul mlkem_kpke mlkem_kpke_fips mlkem_kem mlkem_kem_fips x25519 ed25519_mul ed25519_group p256_smul p256_ecdh mont_rsa mont_exp mont_exp_rsa mont_exp_rsa_c mont_r2 rsa_public ffdh mont32
+SLOW := sha512_hash_lengths chacha20_aead sha3 mlkem_hash mlkem_ntt mlkem_basemul mlkem_kpke mlkem_kpke_fips mlkem_kem mlkem_kem_fips x25519 ed25519_mul ed25519_group p256_smul p256_ecdh mont_rsa mont_exp mont_exp_rsa mont_exp_rsa_c mont_r2 rsa_public ffdh mont32 rsa_crt
 PROOFS := $(QUICK) $(SLOW)
 
 # The harnesses whose proofs need every function kept a function: built at
@@ -134,7 +134,8 @@ list:
 	row mont_r2          $(call group,mont_r2)          "1 h"      "R^2 mod m at 512, 1024 and 2048 bits (C) against its Cryptol form, and that form (Cryptol) is R^2 mod m"; \
 	row rsa_public       $(call group,rsa_public)       "15 min"   "RSA-2048's raw public operation, e = 65537 (C), against I2OSP(RSAEP(OS2IP x)) with its range check"; \
 	row ffdh             $(call group,ffdh)             "15 min"   "FFDH's base^x mod p on bytes, 2048-bit p, 256-bit x (C), against x's power mod p"; \
-	row mont32           $(call group,mont32)           "1 h"      "Montgomery multiplication on 32-bit limbs at 32 and 64 limbs (C) against a b / R mod m, no admit"
+	row mont32           $(call group,mont32)           "7 min"    "Montgomery multiplication on 32-bit limbs at 32 and 64 limbs (C) against a b / R mod m, no admit"; \
+	row rsa_crt          $(call group,rsa_crt)          "1 h"      "RSA-2048's private operation through the CRT (C) against c^d mod n, given fermatPow, crtUnique, powDiv"
 
 status:
 	@for p in $(PROOFS); do \

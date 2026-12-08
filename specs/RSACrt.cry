@@ -1,0 +1,229 @@
+/*
+ * RSA's private operation through the primes (bignum/rsa.goose's rsa_crt,
+ * Garner's recombination) and the reduction under it (bignum/mont.goose's
+ * mont_reduce), as the C computes them over the 32-bit-limb Montgomery
+ * multiplication (Mont32.cry) and the constant-time arithmetic
+ * (CtLimbs.cry), and what they compute.
+ */
+module RSACrt where
+
+import Poly1305Proof (ti)
+import MontProof (modI, pr)
+import MontExpProof (val32)
+import CtLimbs
+import CtProof (wide)
+import Mont32 (montMul32, mulRow32)
+import MontExp (modExp64)
+import MontExpProof (powMod)
+
+/* -- ct_mod_add, ct_mod_sub ----------------------------------------------------------- */
+
+// The sum's limbs and carry as one number.
+ctAddBV : {n} (fin n) => [n][32] -> [n][32] -> Bit
+ctAddBV a b = (ctAdd a b).1 <= 1 /\ drop`{31} (ctAdd a b).1 # wide (ctAdd a b).0 == (zext (wide a) : [32 * n + 1]) + zext (wide b)
+
+ctModAddI : {n} (fin n) => [n][32] -> [n][32] -> [n][32] -> Bit
+ctModAddI a b m = (val32 a < val32 m /\ val32 b < val32 m) ==> val32 (ctModAdd a b m) == modI (val32 a + val32 b) (val32 m)
+
+/* -- mont_reduce ------------------------------------------------------------------------ */
+
+// mont_reduce(r, x, m, m0i, r2) for x of k <= 2 n limbs: x's low and high
+// halves (zero-padded), lo R^2 / R = lo R, times 1 / R = lo, hi R^2 / R =
+// hi R, their sum mod m.
+reduceLo : {n, k} (fin n, fin k, 2 * n >= k) => [k][32] -> [n][32]
+reduceLo x = take`{n} (x # (zero : [2 * n - k][32]))
+
+reduceHi : {n, k} (fin n, fin k, 2 * n >= k) => [k][32] -> [n][32]
+reduceHi x = drop`{n} (x # (zero : [2 * n - k][32]))
+
+montReduceC : {n, k} (fin n, n >= 1, fin k, 2 * n >= k) => [k][32] -> [n][32] -> [32] -> [n][32] -> [n][32]
+montReduceC x m m0i r2 = ctModAdd (montMul32 (montMul32 (reduceLo x) r2 m m0i) ([1] # zero) m m0i) (montMul32 (reduceHi x) r2 m m0i) m
+
+// It is x mod m, for m0i = -1/m mod 2^32 and r2 = R^2 mod m (m > 1).
+montReduceI : {n, k} (fin n, n >= 1, fin k, 2 * n >= k) => [k][32] -> [n][32] -> [32] -> [n][32] -> Bit
+montReduceI x m m0i r2 = (m0i * (m @ 0) == 0 - 1 /\ 1 < val32 m /\ val32 r2 == modI (2 ^^ (32 * `n) * 2 ^^ (32 * `n)) (val32 m))
+    ==> val32 (montReduceC`{n, k} x m m0i r2) == modI (val32 x) (val32 m)
+
+// The halves' values.
+reduceSplit : {n, k} (fin n, fin k, 2 * n >= k) => [k][32] -> Bit
+reduceSplit x = val32 x == val32 (reduceLo`{n} x) + 2 ^^ (32 * `n) * val32 (reduceHi`{n} x)
+
+// R is invertible mod m: a R = b R mod m means a = b mod m (ri: R ri = 1).
+cancelR : Integer -> Integer -> Integer -> Integer -> Integer -> Bit
+cancelR a b r ri m = (m > 0 /\ modI (r * ri) m == modI 1 m /\ modI (a * r) m == modI (b * r) m) ==> modI a m == modI b m
+
+/* -- ct_mod_sub ------------------------------------------------------------------------- */
+
+// The difference's limbs and borrow as one number, and m added back.
+ctSubBV : {n} (fin n) => [n][32] -> [n][32] -> Bit
+ctSubBV a b = (ctSub a b).1 <= 1 /\ (zext (wide (ctSub a b).0) : [32 * n + 1]) + zext (wide b) == drop`{31} (ctSub a b).1 # wide a
+
+// m masked by the borrow: m when it borrowed, else zero.
+maskBV : {n} (fin n) => [n][32] -> [32] -> Bit
+maskBV m w = w <= 1 ==> wide [ y && ctMask w | y <- m ] == (if w == 1 then wide m else 0)
+
+ctModSubI : {n} (fin n) => [n][32] -> [n][32] -> [n][32] -> Bit
+ctModSubI a b m = (val32 a < val32 m /\ val32 b < val32 m) ==>
+    (val32 (ctModSub a b m) == modI (val32 a - val32 b) (val32 m) /\ val32 (ctModSub a b m) < val32 m)
+
+/* -- ct_mul ------------------------------------------------------------------------------- */
+
+// ct_mul(r, a, b) for a of k limbs and b of n: row i adds a_i b at limb i
+// (the row's carry into limb i + n, which is still zero).
+ctMulRow : {n, k} (fin n, fin k, k >= 1, 64 >= width (k + n)) => [n][32] -> [k + n][32] -> [32] -> [64] -> [k + n][32]
+ctMulRow b r ai i = [ if j < i then r @ j
+                      else if j < i + `n then (mulRow32 b ai rs).0 @ (j - i)
+                      else if j == i + `n then drop`{32} (mulRow32 b ai rs).1
+                      else r @ j
+                    | j <- (take`{k + n} [0 ...] : [k + n][64]) ]
+  where rs = [ r @ (i + j) | j <- (take`{n} [0 ...] : [n][64]) ]
+
+ctMulC : {n, k} (fin n, fin k, k >= 1, 64 >= width (k + n)) => [k][32] -> [n][32] -> [k + n][32]
+ctMulC a b = foldl (\r (ai, i) -> ctMulRow b r ai i) zero (zip a (take`{k} [0 ...] : [k][64]))
+
+// The states before each row; a row adds a_i b at limb i, the limb it
+// carries into (i + n) still zero.
+ctMulStates : {n, k} (fin n, fin k, k >= 1, 64 >= width (k + n)) => [k][32] -> [n][32] -> [k + 1][k + n][32]
+ctMulStates a b = scanl (\r (ai, i) -> ctMulRow b r ai i) zero (zip a (take`{k} [0 ...] : [k][64]))
+
+ctMulRowI : {n, k} (fin n, fin k, k >= 1, 64 >= width (k + n)) => [n][32] -> [k + n][32] -> [32] -> [64] -> Bit
+ctMulRowI b r ai i = (r @ (i + `n) == 0) ==> val32 (ctMulRow b r ai i) == val32 r + 2 ^^ (32 * toInteger i) * pr (val32 b) (ti ai)
+
+ctMulI : {n, k} (fin n, fin k, k >= 1, 64 >= width (k + n)) => [k][32] -> [n][32] -> Bit
+ctMulI a b = val32 (ctMulC a b) == val32 a * val32 b
+
+/* -- rsa_crt ------------------------------------------------------------------------------ */
+
+// mont_m0i(m0): -1/m0 mod 2^32 by four Newton steps.
+m0i32 : [32] -> [32]
+m0i32 m0 = 0 - (iterate (\x -> x * (2 - m0 * x)) m0 @ (4 : [3]))
+
+// rsa_crt(key, mb, cb) for p and q of 2N limbs (dp, dq and qinv at the
+// primes' width, as goose-crypto's keys hold them), n of 4N, r2p and r2q
+// R^2 mod p and mod q (the key's cached copies, or mont_r2's): Garner's
+// h = qinv (m1 - m2) mod p, then m2 + h q, the limbs of n's width.
+crtC : {N} (fin N, N >= 1, 64 >= width (64 * N)) =>
+       [2 * N][32] -> [2 * N][32] -> [2 * N][32] -> [2 * N][32] -> [2 * N][32] -> [2 * N][32] -> [2 * N][32]
+       -> [4 * N][32] -> [4 * N][32]
+crtC p q dp dq qinv r2p r2q cb = (ctAdd prod (m2 # zero)).0
+  where
+    p0i = m0i32 (p @ 0)
+    q0i = m0i32 (q @ 0)
+    cp = montReduceC`{2 * N, 4 * N} cb p p0i r2p
+    m1 = modExp64`{N, 2 * N} cp dp p r2p
+    cq = montReduceC`{2 * N, 4 * N} cb q q0i r2q
+    m2 = modExp64`{N, 2 * N} cq dq q r2q
+    m2p = montReduceC`{2 * N, 2 * N} m2 p p0i r2p
+    diff = ctModSub m1 m2p p
+    h = montMul32 (montMul32 qinv diff p p0i) r2p p p0i
+    prod = ctMulC`{2 * N, 2 * N} h q
+
+// Garner's recombination in integers.
+garner : Integer -> Integer -> Integer -> Integer -> Integer -> Integer
+garner m1 m2 p q qinv = m2 + q * modI (qinv * (m1 - m2)) p
+
+// The key facts the CRT needs (checked by rsa_key_from_limbs when the key
+// is loaded): p and q odd, above 1, their top limbs nonzero; qinv below p
+// with qinv q = 1 mod p; r2p and r2q R^2 mod p and mod q; cb below n = p q.
+crtPre : {N} (fin N, N >= 1, 64 >= width (64 * N)) =>
+         [2 * N][32] -> [2 * N][32] -> [2 * N][32] -> [2 * N][32] -> [2 * N][32] -> [4 * N][32] -> Bit
+crtPre p q qinv r2p r2q cb =
+    p @ 0 @ 31 /\ q @ 0 @ 31 /\ p ! 0 != 0 /\ q ! 0 != 0
+    /\ val32 qinv < val32 p /\ modI (val32 qinv * val32 q) (val32 p) == 1
+    /\ val32 r2p == modI (2 ^^ (64 * `N) * 2 ^^ (64 * `N)) (val32 p)
+    /\ val32 r2q == modI (2 ^^ (64 * `N) * 2 ^^ (64 * `N)) (val32 q)
+    /\ val32 cb < val32 p * val32 q
+
+// rsa_crt computes Garner's recombination of c^dp mod p and c^dq mod q.
+crtI : {N} (fin N, N >= 1, 64 >= width (64 * N)) =>
+       [2 * N][32] -> [2 * N][32] -> [2 * N][32] -> [2 * N][32] -> [2 * N][32] -> [2 * N][32] -> [2 * N][32]
+       -> [4 * N][32] -> Bit
+crtI p q dp dq qinv r2p r2q cb = crtPre`{N} p q qinv r2p r2q cb ==>
+    val32 (crtC`{N} p q dp dq qinv r2p r2q cb)
+      == garner (powMod (modI (val32 cb) (val32 p)) dp (val32 p)) (powMod (modI (val32 cb) (val32 q)) dq (val32 q))
+                (val32 p) (val32 q) (val32 qinv)
+
+/* -- the lemmas the CRT's proof goes through --------------------------------------------- */
+
+// mont_m0i: -1/m0 mod 2^32 for odd m0, by MontExpProof.cry's argument at
+// 32 bits: a Newton step squares e = 1 - q x, an odd q has q^2 = 1 mod 8,
+// and three zero bits doubled four times are 48.
+mulq32 : [32] -> [32] -> [32]
+mulq32 x y = x * y
+
+m0i32Q : [32] -> [32]
+m0i32Q m0 = 0 - (iterate (\x -> mulq32 x (2 - mulq32 m0 x)) m0 @ (4 : [3]))
+
+nstep32 : [32] -> [32] -> Bit
+nstep32 q x = 1 - mulq32 q (mulq32 x (2 - mulq32 q x)) == mulq32 (1 - mulq32 q x) (1 - mulq32 q x)
+
+odd8_32 : [32] -> Bit
+odd8_32 q = q @ 31 ==> ((1 - mulq32 q q) && 7) == 0
+
+lowZeros32 : [32] -> [32] -> Bit
+lowZeros32 k x = (x && ((1 << k) - 1)) == 0 ==> (mulq32 x x && ((1 << (2 * k)) - 1)) == 0
+
+negMul32 : [32] -> [32] -> Bit
+negMul32 x q = mulq32 (0 - x) q == 0 - mulq32 q x
+
+m0i32OK : [32] -> Bit
+m0i32OK m0 = m0 @ 31 ==> mulq32 (m0i32Q m0) m0 == 0 - 1
+
+m0i32Same : [32] -> Bit
+m0i32Same m0 = m0i32 m0 == m0i32Q m0
+
+// A power mod m is below m.
+powRange : {L} (fin L, L >= 1) => Integer -> [L][32] -> Integer -> Bit
+powRange x e m = m > 0 ==> (0 <= powMod x e m /\ powMod x e m < m)
+
+// Limbs zero-extended keep their value.
+valPad : {n, k} (fin n, fin k) => [n][32] -> Bit
+valPad x = val32 (x # (zero : [k][32])) == val32 x
+
+/* -- from Garner's recombination to c^d mod n --------------------------------------------- */
+
+// Garner's value is m1 mod p, m2 mod q, and below p q (for m1 < p, m2 < q).
+garnerI : Integer -> Integer -> Integer -> Integer -> Integer -> Bit
+garnerI m1 m2 p q qinv = (p > 1 /\ q > 1 /\ 0 <= m1 /\ m1 < p /\ 0 <= m2 /\ m2 < q /\ modI (qinv * q) p == 1)
+    ==> (modI g p == m1 /\ modI g q == m2 /\ 0 <= g /\ g < p * q)
+  where g = garner m1 m2 p q qinv
+
+// A prime, as a predicate on w-bit numbers (only stated: the admitted facts
+// below take it as a hypothesis, no proof evaluates it).
+isPrime : {w} (fin w, w >= 2) => [w] -> Bit
+isPrime p = p > 1 /\ and [ d < 2 \/ d >= p \/ p % d != 0 | d <- (take`{2 ^^ w} [0 ...] : [2 ^^ w][w]) ]
+
+// ADMITTED (Fermat's little theorem, as RSA's CRT uses it): for a prime p
+// and exponents e1, e2 of at least 1, equal mod p - 1, (c mod p)^e1 =
+// c^e2 mod p. (For c = 0 mod p both are 0, the exponents being nonzero;
+// otherwise c^(p - 1) = 1 mod p.)
+fermatPow : {w, L1, L2} (fin w, w >= 2, fin L1, fin L2) => [w] -> Integer -> [L1][32] -> [L2][32] -> Bit
+fermatPow p c e1 e2 = (isPrime p /\ 0 <= c /\ 1 <= val32 e1 /\ 1 <= val32 e2
+                       /\ modI (val32 e1) (ti p - 1) == modI (val32 e2) (ti p - 1))
+    ==> powMod (modI c (ti p)) e1 (ti p) == powMod c e2 (ti p)
+
+// ADMITTED (the Chinese remainder theorem's uniqueness): two numbers below
+// p q, equal mod p and mod q, are equal, when p and q are coprime (qinv q
+// = 1 mod p witnesses it).
+crtUnique : Integer -> Integer -> Integer -> Integer -> Integer -> Bit
+crtUnique x y p q qinv = (p > 1 /\ q > 1 /\ modI (qinv * q) p == 1 /\ 0 <= x /\ x < p * q /\ 0 <= y /\ y < p * q
+                          /\ modI x p == modI y p /\ modI x q == modI y q) ==> x == y
+
+// ADMITTED (reduction mod a divisor): x^e mod n, reduced mod a divisor p of
+// n, is x^e mod p (each step of powMod reduces mod n, and p divides n).
+powDiv : {L} (fin L) => Integer -> [L][32] -> Integer -> Integer -> Bit
+powDiv c e n p = (p > 0 /\ n > 0 /\ modI n p == 0) ==> modI (powMod c e n) p == powMod c e p
+
+// RSA's private operation through the CRT is RSADP's c^d mod n (RFC 8017
+// §5.1.2, its second form computing the first), for a key whose p and q are
+// distinct primes with n = p q, dp = d mod (p - 1), dq = d mod (q - 1)
+// (nonzero, as for any valid key), qinv = 1/q mod p, and c below n.
+rsaCrtI : {N} (fin N, N >= 1, 64 >= width (64 * N)) =>
+          [2 * N][32] -> [2 * N][32] -> [2 * N][32] -> [2 * N][32] -> [2 * N][32] -> [2 * N][32] -> [2 * N][32]
+          -> [4 * N][32] -> [4 * N][32] -> [4 * N][32] -> Bit
+rsaCrtI p q dp dq qinv r2p r2q cb n d =
+    (crtPre`{N} p q qinv r2p r2q cb /\ val32 n == val32 p * val32 q /\ isPrime (wide p) /\ isPrime (wide q)
+     /\ 1 <= val32 dp /\ 1 <= val32 dq /\ 1 <= val32 d
+     /\ modI (val32 dp) (val32 p - 1) == modI (val32 d) (val32 p - 1)
+     /\ modI (val32 dq) (val32 q - 1) == modI (val32 d) (val32 q - 1))
+    ==> val32 (crtC`{N} p q dp dq qinv r2p r2q cb) == powMod (val32 cb) d (val32 n)
