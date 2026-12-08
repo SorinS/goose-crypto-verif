@@ -1,0 +1,41 @@
+/*
+ * RFC 8017 §8.1.1 RSASSA-PSS-SIGN for SHA-256, MGF1-SHA-256 and a given
+ * 32-byte salt (PSS.cry's emsaPssEncode, pssSignValue), and goose-crypto's
+ * computation of it (bignum/rsa.goose's rsa_sign_pss_digest_with_salt)
+ * over the checked private operation (RSAPriv.cry), for RSA-2048.
+ */
+module PSSSign where
+
+import Poly1305Proof (ti)
+import MontExpProof (val32, powMod)
+import CtProof (wide)
+import CtLimbs (ctLt)
+import RSAOps (limbsFromBe, beFromLimbs)
+import RSAPriv (privC, privPre)
+import PSS (emsaPssEncode, emsaPssEncodeC, pssSignValue)
+
+// rsa_sign_pss_digest_with_salt(key, h, salt, 256) for RSA-2048 with the
+// draws r, ri: the signature's bytes, and the check.
+signPssC : [64][32] -> [64][32] -> [32][32] -> [32][32] -> [32][32] -> [32][32] -> [32][32] -> [32][32] -> [32][32]
+           -> [32][8] -> [32][8] -> [64][32] -> [64][32] -> [256][8]
+signPssC n r2 p q dp dq qinv r2p r2q h salt r ri =
+    beFromLimbs (privC n [65537] r2 p q dp dq qinv r2p r2q (limbsFromBe`{64} (emsaPssEncodeC h salt)) r ri).0
+
+signPssCheck : [64][32] -> [64][32] -> [32][32] -> [32][32] -> [32][32] -> [32][32] -> [32][32] -> [32][32] -> [32][32]
+               -> [32][8] -> [32][8] -> [64][32] -> [64][32] -> [32]
+signPssCheck n r2 p q dp dq qinv r2p r2q h salt r ri =
+    (privC n [65537] r2 p q dp dq qinv r2p r2q (limbsFromBe`{64} (emsaPssEncodeC h salt)) r ri).1
+
+// EM's top bit is clear: it is below any 2048-bit n.
+emsaPssBelow : [64][32] -> [32][8] -> [32][8] -> Bit
+emsaPssBelow n h salt = n ! 0 @ 0 ==> join (emsaPssEncodeC h salt) < wide n
+
+// The signature is I2OSP (OS2IP (EM)^d mod n, 256) for RFC 8017's EM, and
+// the check passes, for a valid key (privPre, with c = OS2IP (EM)).
+signPssI : [64][32] -> [64][32] -> [32][32] -> [32][32] -> [32][32] -> [32][32] -> [32][32] -> [32][32] -> [32][32]
+           -> [32][8] -> [32][8] -> [64][32] -> [64][32] -> [64][32] -> Bit
+signPssI n r2 p q dp dq qinv r2p r2q h salt r ri d =
+    (n ! 0 @ 0 /\ privPre n r2 p q dp dq qinv r2p r2q (limbsFromBe`{64} (emsaPssEncodeC h salt)) r ri d)
+    ==> (ti (join (signPssC n r2 p q dp dq qinv r2p r2q h salt r ri)) == pssSignValue (val32 n) d h salt
+         /\ signPssCheck n r2 p q dp dq qinv r2p r2q h salt r ri == 1
+         /\ ctLt (limbsFromBe`{64} (emsaPssEncodeC h salt)) n == 1)

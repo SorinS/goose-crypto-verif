@@ -111,3 +111,54 @@ let private_checked_c sp = do {
             (w4_unint_z3 ["modExpPub64", "montMul32", "crtC", "ti", "modI"]));
 };
 
+
+/* -- signing's overrides ------------------------------------------------------- */
+
+import "../specs/RSAOps.cry" (limbsFromBe);
+import "../specs/CtLimbs.cry" (ctLt);
+
+// ASSUMED (libc): __memmove_chk(dst, src, n, size), what clang's
+// fortified memmove calls, copies n bytes from src to dst and returns dst;
+// here, as signing calls it, the signature's 256 bytes moved down over EM
+// in the caller's region (the two halves of it, disjoint).
+let memmove_spec = do {
+    dp <- llvm_alloc (llvm_array 256 i8);
+    (b, bp) <- slice_in 256 i8 "src";
+    sz <- llvm_fresh_var "size" i64;
+    llvm_execute_func [dp, bp, llvm_term {{ 256 : [64] }}, llvm_term sz];
+    llvm_points_to dp (llvm_term b);
+    llvm_return dp;
+};
+
+// limbs_from_be(dst, b) for 256 bytes into 64 limbs, ct_lt(a, b) at 64
+// limbs and rsa_size, as overrides: the lengths concrete, and the private
+// operation's input and the branches on it terms the spec's precondition
+// names (the proof runs without path-satisfiability checks, which would
+// unfold the whole private operation; the branches the precondition rules
+// out are ruled out in the final goal, where it stays opaque).
+let limbs_spec = do {
+    dp <- slice_out 64 i32;
+    (b, bp) <- slice_in 256 i8 "b";
+    llvm_execute_func [dp, len 64, bp, len 256];
+    llvm_points_to dp (llvm_term {{ limbsFromBe`{64} b }});
+};
+let ct_lt_spec = do {
+    (a, ap) <- slice_in 64 i32 "a";
+    (b, bp) <- slice_in 64 i32 "b";
+    llvm_execute_func [ap, len 64, bp, len 64];
+    llvm_return (llvm_term {{ ctLt a b }});
+};
+// rsa_size(key) and rsa_bits(key) for a private key with a 2048-bit n: 256
+// and 2048.
+let size_spec = do {
+    (kp, (n, d, r2, p, q, dp, dq, qinv, r2p, r2q)) <- priv_key_e;
+    llvm_precond {{ n ! 0 @ 0 }};
+    llvm_execute_func [kp];
+    llvm_return (llvm_term {{ 256 : [64] }});
+};
+let bits_spec = do {
+    (kp, (n, d, r2, p, q, dp, dq, qinv, r2p, r2q)) <- priv_key_e;
+    llvm_precond {{ n ! 0 @ 0 }};
+    llvm_execute_func [kp];
+    llvm_return (llvm_term {{ 2048 : [64] }});
+};

@@ -22,7 +22,7 @@ import RSAPriv (privC, privOut, privPre)
 signC : [64][32] -> [64][32] -> [32][32] -> [32][32] -> [32][32] -> [32][32] -> [32][32] -> [32][32] -> [32][32]
         -> [32][8] -> [64][32] -> [64][32] -> [256][8]
 signC n r2 p q dp dq qinv r2p r2q h r ri =
-    beFromLimbs (privOut n [65537] r2 p q dp dq qinv r2p r2q (limbsFromBe`{64} (emsaPkcs1`{256} h)) r ri)
+    beFromLimbs (privC n [65537] r2 p q dp dq qinv r2p r2q (limbsFromBe`{64} (emsaPkcs1`{256} h)) r ri).0
 
 signCheck : [64][32] -> [64][32] -> [32][32] -> [32][32] -> [32][32] -> [32][32] -> [32][32] -> [32][32] -> [32][32]
             -> [32][8] -> [64][32] -> [64][32] -> [32]

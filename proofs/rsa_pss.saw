@@ -1,0 +1,101 @@
+// goose-crypto's RSASSA-PSS verification (bignum/rsa.goose's
+// rsa_verify_pss_digest with SHA-256, MGF1-SHA-256 and a 32-byte salt, the
+// message's digest given) for RSA-2048 keys with e = 65537 and r2 cached:
+//
+//   1. the C computes specs/PSS.cry's forms: mgf1 (bignum/hmac.goose) is
+//      mgf1C, the mask from hash2(256, seed, counter) a block at a time;
+//      pss_hash is hashI (0^8 || mHash || salt); rsa_verify_pss_digest is
+//      pssVerifyC, over the public operation (rsa_public_op over
+//      rsa_public_op_ct, cited from proofs/rsa_pkcs1.saw at the same
+//      stacks), SHA-256 as proofs/rsa_sha256.saw proves its C here (the CPU
+//      queries ASSUMED as in proofs/sha256_hash.saw) and ct_eq_bytes;
+//   2. pssVerifyC is RFC 8017 §8.1.2's RSASSA-PSS-VERIFY with §9.1.2's
+//      EMSA-PSS-VERIFY and §B.2.1's MGF1 over cryptol-specs' SHA-256
+//      (pssVerify), from rsa_public.saw's rsaPublicI (cited) and hashI being
+//      cryptol-specs' SHA-256 at the lengths hashed here (36 and 72 bytes:
+//      proved here as proofs/sha256_hash_fips.saw proves other lengths, from
+//      its two compression theorems, cited).
+//
+// Build: GOOSE_FLAGS="--no-inline-fns -O0" scripts/bitcode.sh rsa
+
+include "rsa_common.saw";
+include "rsa_math.saw";
+include "ct_math.saw";
+import "../specs/RSAOps.cry";
+import "../specs/RSAPrim.cry" (rsaep);
+include "rsa_public_specs.saw";
+include "rsa_sha256.saw";
+
+/* -- part 1: the C ------------------------------------------------------------------- */
+
+// The public operation at gs_sp 1, its result on stack 0 (as verify calls it).
+pub_ok <- cite_spec "bignum_rsa_public_op_ct_g6_115" (public_op_spec_at true 0 1 true true);    // proofs/rsa_pkcs1.saw
+pub_no <- cite_spec "bignum_rsa_public_op_ct_g6_115" (public_op_spec_at true 0 1 true false);   // proofs/rsa_pkcs1.saw
+pubw <- cstep "rsa_public_op, at gs_sp 1, result on stack 0" (for [true, false] (\b ->
+    llvm_verify m "bignum_rsa_public_op_g6" [pub_ok, pub_no] true (public_op_spec_at true 0 1 true b) (w4_unint_z3 ["rsaPublicC"])));
+
+// rsa_verify_pss_digest(key, digest, sig, 32, 256) at gs_sp = 0: stacks 0
+// (m), 1 (DB; the public operation's 1 .. 4), 2 (the mask's blocks, then
+// H'), 3 (M'), 4.
+let verify_spec = do {
+    soft <- globals_pre;
+    st <- stacks_at 0 5 528;
+    (n, r2, kp) <- pub_key true;
+    (h, hp) <- slice_in 32 i8 "digest";
+    (s, sp_) <- slice_in 256 i8 "sig";
+    llvm_execute_func [kp, hp, len 32, sp_, len 256, llvm_term {{ 32 : [64] }}, llvm_term {{ 256 : [64] }}, llvm_term {{ 0 : [64] }}];
+    llvm_return (llvm_term {{ if pssVerifyC n [65537] r2 s h then 1 else 0 : [8] }});
+    stacks_at_post 0 5 st;
+    globals_post soft;
+};
+
+h2m <- hash2_c 32 4 2 3;
+mgf_v <- cstep "mgf1, SHA-256, 223 bytes from a 32-byte seed, at gs_sp 2"
+    (llvm_verify m "bignum_mgf1_g6_521" [h2m] true (mgf1_spec 223 32 2) (w4_unint_z3 ["hashI"]));
+hb72 <- hash_bits_c 72 2 4;
+psh <- cstep "pss_hash, SHA-256, a 32-byte salt, at gs_sp 3"
+    (llvm_verify m "bignum_pss_hash_g6_328" [hb72] true (pss_hash_spec 2 3) (w4_unint_z3 ["hashI"]));
+ver <- cstep "rsa_verify_pss_digest, RSA-2048, e = 65537, SHA-256, salt 32"
+    (llvm_verify m "bignum_rsa_verify_pss_digest_g6" (concat pubw [mgf_v, psh, barrier]) false verify_spec
+        (w4_unint_z3 ["rsaPublicC", "hashI", "mgf1C"]));
+
+/* -- part 2: RSASSA-PSS-VERIFY -------------------------------------------------------- */
+
+// SHA-256 as the C computes it is cryptol-specs' at 36 and 72 bytes
+// (proofs/rsa_sha256.saw's hash_at).
+(impl_is_fips, fips_is_copy) <- sha_fips_cites;
+h36 <- hash_at impl_is_fips fips_is_copy 36;
+h72 <- hash_at impl_is_fips fips_is_copy 72;
+
+// The checks on EM: the C's are the RFC's (the mask's seven blocks and H'
+// hashed by cryptol-specs' SHA-256).
+emsa_i <- step "the C's EMSA-PSS-VERIFY is §9.1.2's" (do {
+    mh <- goal_intro "mHash"; em <- goal_intro "em";
+    let hh = {{ take`{32} (drop`{223} em) }};
+    for (eval_list {{ [0 .. 6] : [7][8] }}) (\c ->
+        goal_insert_and_specialize h36 [{{ hh # i2osp4 (toInteger c) }}]);
+    let db0 = {{ take`{223} em ^ mgf1C`{223} hh }};
+    let db = {{ [db0 @ 0 && 0x7f] # drop`{1} db0 }};
+    goal_insert_and_specialize h72 [{{ (zero : [8][8]) # mh # drop`{191} db }}];
+    unfolding ["emsaPssVerifyC", "emsaPssVerify", "mgf1C", "mgf1", "i2osp4"];
+    w4_unint_z3 ["hashI", "specHash"];
+  }) {{ \mHash em -> emsaPssVerifyC mHash em == emsaPssVerify mHash em }};
+
+pub_i <- cite "proofs/rsa_public.saw: rsaPublicI at 32 limbs, e = 65537" {{ \n r2 x -> rsaPublicI`{32, 1} n [65537] r2 x }};
+vw64 <- val_wide 64;
+lt2048 <- lt_i 2048;
+i2o <- step "I2OSP of a 2048-bit number's value" (do { unfolding ["ti", "i2osp256"]; w4_unint_z3 []; })
+    {{ \(x : [2048]) -> i2osp256 (ti x) == split x }};
+verify_i <- step "rsa_verify_pss_digest is RSASSA-PSS-VERIFY, RSA-2048, SHA-256, salt 32" (do {
+    n <- goal_intro "n"; r2 <- goal_intro "r2"; s <- goal_intro "s"; h <- goal_intro "h";
+    let c = {{ rsaPublicC`{32, 1} n [65537] r2 s }};
+    goal_insert_and_specialize pub_i [n, r2, s];
+    goal_insert_and_specialize vw64 [n];
+    goal_insert_and_specialize lt2048 [{{ join s }}, {{ wide n }}];
+    goal_insert_and_specialize i2o [{{ join c }}];
+    goal_insert_and_specialize emsa_i [h, c];
+    unfolding ["pssVerifyC", "pssVerify", "rsaPublicI", "valWide", "ltI"];
+    beta_reduce_goal;
+    w4_unint_z3 ["ti", "val32", "wide", "modI", "rsaPublicC", "emsaPssVerifyC", "emsaPssVerify", "rsaep", "i2osp256"];
+  }) {{ \n r2 s h -> (n @ 0 @ 31 /\ n ! 0 != 0 /\ n ! 0 @ 0 /\ val32 r2 == modI (2 ^^ 2048 * 2 ^^ 2048) (val32 n))
+                     ==> pssVerifyC n [65537] r2 s h == pssVerify (val32 n) [65537] s h }};
