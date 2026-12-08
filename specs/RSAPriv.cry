@@ -1,0 +1,142 @@
+/*
+ * RSA's checked private operation (bignum/rsa.goose's rsa_private_checked)
+ * as the C computes it, given its random blinding factor r and r's inverse,
+ * and what it computes: c^d mod n, and a check of the result against e
+ * that passes for a valid key.
+ *
+ * The C draws r (random_below, in a loop until rsa_blind_inverse inverts
+ * it), blinds c to c r^e, runs the CRT (rsa_crt), unblinds with 1/r and
+ * checks out^e = c. The proofs take r and 1/r as the values the two
+ * functions return (assumed: proofs/rsa_private.saw says how), so the
+ * statements below hold for every r below n with an inverse.
+ *
+ * The algebra: powMod (MontExpProof.cry: x^e mod m by e's bits) is
+ * multiplicative and depends on its base mod m only, proved here a bit at a
+ * time and then for runs of bits (powMulRun, powCongRun); with those, (c
+ * r^e)^d = c^d (r^e)^d, and (r^e)^d = r mod n follows, through the CRT's
+ * powDiv and crtUnique, from one fact about a prime (fermatInverse,
+ * ADMITTED: Fermat's little theorem with the exponents' product 1 mod p - 1).
+ */
+module RSAPriv where
+
+import Poly1305Proof (ti)
+import MontProof (modI)
+import MontExp (modExpPub64)
+import MontExpProof (val32, powMod, bitStep, yb)
+import CtLimbs (ctEqL)
+import Mont32 (montMul32)
+import RSACrt (crtC, m0i32, isPrime)
+import CtProof (wide)
+
+/* -- the C's form ------------------------------------------------------------------------ */
+
+// rsa_private_checked(key, out, c) for RSA-2048 (n 64 limbs, p and q 32,
+// the CRT's constants cached, e as one limb), the blinding factor r and
+// its inverse ri: out, and 1 when out^e = c.
+privC : [64][32] -> [1][32] -> [64][32] -> [32][32] -> [32][32] -> [32][32] -> [32][32] -> [32][32] -> [32][32] -> [32][32]
+        -> [64][32] -> [64][32] -> [64][32] -> ([64][32], [32])
+privC n e r2 p q dp dq qinv r2p r2q c r ri = (out, ctEqL (modExpPub64`{32, 1} out e n r2) c)
+  where
+    out = privOut n e r2 p q dp dq qinv r2p r2q c r ri
+
+// Its steps: r^e, c r^e (blinded), the CRT's (c r^e)^d, out (unblinded).
+privRe : [64][32] -> [1][32] -> [64][32] -> [64][32] -> [64][32]
+privRe n e r2 r = modExpPub64`{32, 1} r e n r2
+
+privCb : [64][32] -> [1][32] -> [64][32] -> [64][32] -> [64][32] -> [64][32]
+privCb n e r2 c r = montMul32 (montMul32 c (privRe n e r2 r) n (m0i32 (n @ 0))) r2 n (m0i32 (n @ 0))
+
+privMb : [64][32] -> [1][32] -> [64][32] -> [32][32] -> [32][32] -> [32][32] -> [32][32] -> [32][32] -> [32][32] -> [32][32]
+         -> [64][32] -> [64][32] -> [64][32]
+privMb n e r2 p q dp dq qinv r2p r2q c r = crtC`{16} p q dp dq qinv r2p r2q (privCb n e r2 c r)
+
+privOut : [64][32] -> [1][32] -> [64][32] -> [32][32] -> [32][32] -> [32][32] -> [32][32] -> [32][32] -> [32][32] -> [32][32]
+          -> [64][32] -> [64][32] -> [64][32] -> [64][32]
+privOut n e r2 p q dp dq qinv r2p r2q c r ri =
+    montMul32 (montMul32 (privMb n e r2 p q dp dq qinv r2p r2q c r) ri n (m0i32 (n @ 0))) r2 n (m0i32 (n @ 0))
+
+/* -- powMod's algebra ---------------------------------------------------------------------- */
+
+// Runs of bits: the specification's steps over bs from s.
+powRun : {k} (fin k) => Integer -> Integer -> Integer -> [k] -> Integer
+powRun x m s bs = foldl (bitStep x m) s bs
+
+// x3 = x1 x2 mod m, then the runs from s3 = s1 s2 mod m stay so.
+powMulRun : {k} (fin k) => Integer -> Integer -> Integer -> Integer -> Integer -> Integer -> Integer -> [k] -> Bit
+powMulRun m x1 x2 x3 s1 s2 s3 bs = (m > 0 /\ modI x3 m == modI (x1 * x2) m /\ modI s3 m == modI (s1 * s2) m)
+    ==> modI (powRun x3 m s3 bs) m == modI (powRun x1 m s1 bs * powRun x2 m s2 bs) m
+
+// x = x' mod m, then the runs from s = s' mod m stay so.
+powCongRun : {k} (fin k) => Integer -> Integer -> Integer -> Integer -> Integer -> [k] -> Bit
+powCongRun m x x' s s' bs = (m > 0 /\ modI x m == modI x' m /\ modI s m == modI s' m)
+    ==> modI (powRun x m s bs) m == modI (powRun x' m s' bs) m
+
+// Runs split.
+runSplit : {a, b} (fin a, fin b) => Integer -> Integer -> Integer -> [a] -> [b] -> Bit
+runSplit x m s xs ys = powRun x m s (xs # ys) == powRun x m (powRun x m s xs) ys
+
+// powMod as a run.
+powIsRun : {L} (fin L) => Integer -> [L][32] -> Integer -> Bit
+powIsRun x e m = powMod x e m == powRun x m (modI 1 m) (join (reverse e))
+
+// (x1 x2)^e = x1^e x2^e and x^e depends on x mod m only (powMod values
+// are reduced, so equal mod m is equal).
+powMul : {L} (fin L, L >= 1) => Integer -> Integer -> Integer -> Integer -> [L][32] -> Bit
+powMul m x1 x2 x3 e = (m > 1 /\ modI x3 m == modI (x1 * x2) m)
+    ==> powMod x3 e m == modI (powMod x1 e m * powMod x2 e m) m
+
+powCong : {L} (fin L, L >= 1) => Integer -> Integer -> Integer -> [L][32] -> Bit
+powCong m x x' e = (m > 1 /\ modI x m == modI x' m) ==> powMod x e m == powMod x' e m
+
+/* -- RSA's inverse exponents ----------------------------------------------------------------- */
+
+// ADMITTED (Fermat's little theorem): for a prime p and exponents whose
+// product is 1 mod p - 1, (x^e1)^e2 = x mod p. (For x = 0 mod p both sides
+// are 0, the exponents being nonzero mod p - 1; otherwise x^(p - 1) = 1.)
+fermatInverse : {w, L1, L2} (fin w, w >= 2, fin L1, fin L2) => [w] -> Integer -> [L1][32] -> [L2][32] -> Bit
+fermatInverse p x e1 e2 = (isPrime p /\ 0 <= x /\ modI (val32 e1 * val32 e2) (ti p - 1) == 1)
+    ==> powMod (powMod x e1 (ti p)) e2 (ti p) == modI x (ti p)
+
+// x mod n, reduced mod a divisor p of n, is x mod p.
+modDivisor : Integer -> Integer -> Integer -> Integer -> Bit
+modDivisor x n p q = (p > 0 /\ q > 0 /\ n == p * q) ==> modI (modI x n) p == modI x p
+
+// The same at n = p q for distinct primes (coprime: qinv q = 1 mod p): RSA's
+// correctness, (x^e1)^e2 = x mod n.
+rsaInverse : {w, L1, L2} (fin w, w >= 2, fin L1, L1 >= 1, fin L2, L2 >= 1) =>
+             [w] -> [w] -> Integer -> Integer -> Integer -> [L1][32] -> [L2][32] -> Bit
+rsaInverse p q qinv n x e1 e2 =
+    (isPrime p /\ isPrime q /\ 1 < ti p /\ 1 < ti q /\ n == ti p * ti q /\ modI (qinv * ti q) (ti p) == 1 /\ 0 <= x
+     /\ modI (val32 e1 * val32 e2) (ti p - 1) == 1 /\ modI (val32 e1 * val32 e2) (ti q - 1) == 1)
+    ==> powMod (powMod x e1 n) e2 n == modI x n
+
+/* -- the whole ---------------------------------------------------------------------------------- */
+
+// rsa_private_checked's out is c^d mod n (RSADP / RSASP1), and its check
+// passes, for a valid RSA-2048 key with e = 65537 and r2 = R^2 mod n
+// cached, c below n, and r in [1, n) with ri r = 1 mod n.
+privPre : [64][32] -> [64][32] -> [32][32] -> [32][32] -> [32][32] -> [32][32] -> [32][32] -> [32][32] -> [32][32]
+          -> [64][32] -> [64][32] -> [64][32] -> [64][32] -> Bit
+privPre n r2 p q dp dq qinv r2p r2q c r ri d =
+    n @ 0 @ 31 /\ n ! 0 != 0 /\ val32 r2 == modI (2 ^^ 2048 * 2 ^^ 2048) (val32 n)
+    /\ p @ 0 @ 31 /\ q @ 0 @ 31 /\ p ! 0 != 0 /\ q ! 0 != 0
+    /\ val32 qinv < val32 p /\ modI (val32 qinv * val32 q) (val32 p) == 1
+    /\ val32 r2p == modI (2 ^^ 1024 * 2 ^^ 1024) (val32 p) /\ val32 r2q == modI (2 ^^ 1024 * 2 ^^ 1024) (val32 q)
+    /\ val32 n == val32 p * val32 q /\ isPrime (wide p) /\ isPrime (wide q)
+    /\ 1 <= val32 dp /\ 1 <= val32 dq /\ 1 <= val32 d
+    /\ modI (val32 dp) (val32 p - 1) == modI (val32 d) (val32 p - 1)
+    /\ modI (val32 dq) (val32 q - 1) == modI (val32 d) (val32 q - 1)
+    /\ modI (65537 * val32 d) (val32 p - 1) == 1 /\ modI (65537 * val32 d) (val32 q - 1) == 1
+    /\ modI (val32 d * 65537) (val32 p - 1) == 1 /\ modI (val32 d * 65537) (val32 q - 1) == 1
+    /\ val32 c < val32 n /\ 1 <= val32 r /\ val32 r < val32 n /\ val32 ri < val32 n
+    /\ modI (val32 r * val32 ri) (val32 n) == 1
+
+// rsa_private_checked's out is c^d mod n (RSADP / RSASP1), and its check
+// passes, for a valid RSA-2048 key with e = 65537 and r2 = R^2 mod n
+// cached, c below n, and r in [1, n) with ri r = 1 mod n.
+privI : [64][32] -> [64][32] -> [32][32] -> [32][32] -> [32][32] -> [32][32] -> [32][32] -> [32][32] -> [32][32]
+        -> [64][32] -> [64][32] -> [64][32] -> [64][32] -> Bit
+privI n r2 p q dp dq qinv r2p r2q c r ri d = privPre n r2 p q dp dq qinv r2p r2q c r ri d
+    ==> (val32 out == powMod (val32 c) d (val32 n) /\ flag == 1)
+  where
+    (out, flag) = privC n [65537] r2 p q dp dq qinv r2p r2q c r ri
