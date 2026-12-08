@@ -1,0 +1,16 @@
+/*
+ * HKDF.cry over goose-crypto's SHA-384 and HMAC-SHA-384 as the C proofs
+ * conclude them (SHA512Hash.cry's hash384I, HMACAny.cry's
+ * hmac384AnyI): what goose-crypto's hkdf_extract, hkdf_expand,
+ * hkdf_expand_label and derive_secret compute with SHA-384
+ * (proofs/hkdf.saw), which proofs/hkdf_fips.saw proves equal to
+ * HKDF_SHA384.cry's at the lengths proved.
+ */
+module HKDFImpl384 = HKDF where
+
+import SHA512Hash (hash384I)
+import HMACAny (hmac384AnyI)
+
+type HashLen = 48
+Hash m = hash384I m
+HMAC k m = hmac384AnyI k m

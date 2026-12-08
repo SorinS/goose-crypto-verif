@@ -1,0 +1,14 @@
+/*
+ * HKDF.cry over cryptol-specs' SHA-384 and HMAC-SHA-384 (FIPS 180-4, FIPS
+ * 198-1 / RFC 2104): the standards' HKDF, HKDF-Expand-Label and
+ * Derive-Secret with SHA-384, which proofs/hkdf_fips.saw proves
+ * HKDFImpl384.cry's forms of goose-crypto's equal to.
+ */
+module HKDF_SHA384 = HKDF where
+
+import Primitive::Keyless::Hash::SHA2::Instantiations::SHA384 as S
+import Primitive::Symmetric::MAC::HMAC::Instantiations::HMAC_SHA384 as H
+
+type HashLen = 48
+Hash m = S::hashBytes m
+HMAC k m = H::hmac k m

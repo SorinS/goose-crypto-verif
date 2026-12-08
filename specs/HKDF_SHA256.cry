@@ -1,0 +1,14 @@
+/*
+ * HKDF.cry over cryptol-specs' SHA-256 and HMAC-SHA-256 (FIPS 180-4, FIPS
+ * 198-1 / RFC 2104): the standards' HKDF, HKDF-Expand-Label and
+ * Derive-Secret with SHA-256, which proofs/hkdf_fips.saw proves
+ * HKDFImpl256.cry's forms of goose-crypto's equal to.
+ */
+module HKDF_SHA256 = HKDF where
+
+import Primitive::Keyless::Hash::SHA2::Instantiations::SHA256 as S
+import Primitive::Symmetric::MAC::HMAC::Instantiations::HMAC_SHA256 as H
+
+type HashLen = 32
+Hash m = S::hashBytes m
+HMAC k m = H::hmac k m

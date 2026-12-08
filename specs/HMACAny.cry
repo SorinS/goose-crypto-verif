@@ -1,0 +1,23 @@
+/*
+ * HMAC for a key of any length (RFC 2104: a key longer than the block is
+ * hashed first), over SHA256Hash.cry's and SHA512Hash.cry's forms of
+ * goose-crypto's SHA-256, SHA-384 and SHA-512: the HMACs HKDFImpl*.cry
+ * instantiate HKDF.cry with. Each is, at a given key length, hmacI or
+ * hmacLongI (and the SHA-512 family's), by unfolding.
+ */
+module HMACAny where
+
+import SHA256Hash (hashI)
+import SHA512Hash (hash384I, hash512I)
+
+hmac256AnyI : {k, n} (fin k, 32 >= width k, fin n, 32 >= width n) => [k][8] -> [n][8] -> [32][8]
+hmac256AnyI key msg = hashI ((kp ^ (repeat 0x5c : [64][8])) # hashI ((kp ^ (repeat 0x36 : [64][8])) # msg))
+  where kp = if `k > (64 : [64]) then hashI key # (zero : [32][8]) else take`{64} (key # (zero : [64][8]))
+
+hmac384AnyI : {k, n} (fin k, 32 >= width k, fin n, 32 >= width n) => [k][8] -> [n][8] -> [48][8]
+hmac384AnyI key msg = hash384I ((kp ^ (repeat 0x5c : [128][8])) # hash384I ((kp ^ (repeat 0x36 : [128][8])) # msg))
+  where kp = if `k > (128 : [64]) then hash384I key # (zero : [80][8]) else take`{128} (key # (zero : [128][8]))
+
+hmac512AnyI : {k, n} (fin k, 32 >= width k, fin n, 32 >= width n) => [k][8] -> [n][8] -> [64][8]
+hmac512AnyI key msg = hash512I ((kp ^ (repeat 0x5c : [128][8])) # hash512I ((kp ^ (repeat 0x36 : [128][8])) # msg))
+  where kp = if `k > (128 : [64]) then hash512I key # (zero : [64][8]) else take`{128} (key # (zero : [128][8]))

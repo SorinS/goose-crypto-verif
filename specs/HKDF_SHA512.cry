@@ -1,0 +1,14 @@
+/*
+ * HKDF.cry over cryptol-specs' SHA-512 and HMAC-SHA-512 (FIPS 180-4, FIPS
+ * 198-1 / RFC 2104): the standards' HKDF, HKDF-Expand-Label and
+ * Derive-Secret with SHA-512, which proofs/hkdf_fips.saw proves
+ * HKDFImpl512.cry's forms of goose-crypto's equal to.
+ */
+module HKDF_SHA512 = HKDF where
+
+import Primitive::Keyless::Hash::SHA2::Instantiations::SHA512 as S
+import Primitive::Symmetric::MAC::HMAC::Instantiations::HMAC_SHA512 as H
+
+type HashLen = 64
+Hash m = S::hashBytes m
+HMAC k m = H::hmac k m
