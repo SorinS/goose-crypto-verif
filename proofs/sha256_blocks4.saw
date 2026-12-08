@@ -1,0 +1,87 @@
+// SHA-256 four blocks at a time, in C: goose-crypto's sha256_blocks4
+// (x86-64's path for an update of four blocks or more where the CPU has
+// neither SHA instructions nor AVX2: the four blocks' schedules computed
+// first, interleaved, K added, then each block's 64 rounds over sha256_8)
+// computes SHA256Impl.cry's compressBlocksImpl, the compression
+// proofs/sha256.saw proves to be FIPS 180-4's, block after block.
+//
+// The schedule's step is written there as s1(w[t-2]) + w[t-7] +
+// s0(w[t-15]) + w[t-16], and the round constant added after it: the same
+// sums in another order than sha256_sched's (and SHA256Impl.cry's
+// schedImpl and kws16). The proof leaves the rounds (eight, proved here as
+// in proofs/sha256.saw) and s0, s1 uninterpreted; the sums are the same
+// sums of the same terms on both sides.
+//
+// Build: GOOSE_FLAGS="--no-inline-fns -O0" scripts/bitcode.sh sha256h
+
+enable_experimental;
+import "../specs/SHA256Compress.cry";
+import "../specs/SHA256Impl.cry";
+import "../specs/SHA256Hash.cry";
+
+m <- llvm_load_module "../build/sha256h.bc";
+include "sha256_c_common.saw";
+
+// sha256_s0(x), sha256_s1(x): the schedule's small sigmas.
+let sigma_spec f = do {
+    x <- llvm_fresh_var "x" i32;
+    llvm_execute_func [llvm_term x];
+    llvm_return (llvm_term {{ f x }});
+};
+// sha256_blocks4(st, data): 4 q blocks of data into the state at st.
+let blocks4_spec q = do {
+    soft <- globals_pre;
+    st <- llvm_fresh_var "st" (llvm_array 8 i32);
+    st_p <- llvm_alloc_aligned 1 (llvm_array 8 i32);
+    llvm_points_to st_p (llvm_term st);
+    (data, data_p) <- array_in "data" (eval_int {{ `q * 256 : [64] }}) i8;
+    llvm_execute_func [st_p, data_p, llvm_term {{ `q * 256 : [64] }}];
+    llvm_points_to st_p (llvm_term {{ compressBlocksImpl`{4 * q} st (split data) }});
+    globals_post soft;
+};
+
+round <- llvm_verify m "bignum_sha256_round_g6" [] true round_spec (w4_unint_z3 []);
+eight8 <- llvm_verify m "bignum_sha256_8_g6" [round] true eight_spec (w4_unint_z3 ["newA", "newE"]);
+s0_ov <- llvm_verify m "bignum_sha256_s0_g6" [] true (sigma_spec {{ s0 }}) (w4_unint_z3 []);
+s1_ov <- llvm_verify m "bignum_sha256_s1_g6" [] true (sigma_spec {{ s1 }}) (w4_unint_z3 []);
+// The schedule's sums and the round constants' come out of the simulator
+// as What4 builds them (a sum's terms in its own order); the specification's,
+// built by What4 too with s0 and s1 uninterpreted, come out the same.
+let b4_tactic = w4_unint_z3 ["eight", "s0", "s1"];
+b4_ovs <- for [1, 2] (\q ->
+    step (str_concat "sha256_blocks4, blocks: " (show (eval_int {{ 4 * `q : [16] }})))
+        (llvm_verify m "bignum_sha256_blocks4_g6_27" [eight8, s0_ov, s1_ov] true (blocks4_spec q) b4_tactic));
+
+/* -- the dispatcher and the hasher, four blocks or more -------------------------- */
+
+// sha256_blocks at n blocks, n = 4 to 8: on the path that does not read
+// the rotation counts from memory, sha256_blocks4 over the first 4 (n / 4)
+// blocks and sha256_blocks1 over the rest; on the other, sha256_blocks1
+// over all n. The CPU queries ASSUMED as in proofs/sha256_hash.saw.
+sixt <- llvm_verify m "bignum_sha256_16_g6" [eight8] true sixteen_spec (w4_unint_z3 ["eight"]);
+sched <- llvm_verify m "bignum_sha256_sched_g6" [] true sched_spec (w4_unint_z3 []);
+let ns = [1, 2, 4, 5, 6, 8];
+// (The path that reads the counts from memory passes the C a pointer to
+// a copy of them, which the spec with the counts in a local matches.)
+b1_ovs <- step "sha256_blocks1" (for ns (\n ->
+    llvm_verify m "bignum_sha256_blocks1_g6_16" [sixt, sched] true (blocks1_spec n false) (w4_unint_z3 ["sixteen", "schedImpl"])));
+no_sha <- llvm_unsafe_assume_spec m "cpu_hardware_sha256_g3" no_sha_spec;
+no_avx2 <- for ns (\n -> llvm_unsafe_assume_spec m "cpu_sha256_blocks_avx2_g3_12" (no_avx2_spec n));
+rot_counts <- llvm_unsafe_assume_spec m "bignum_sha_rot_counts_g6" rot_counts_spec;
+blocks_ovs <- step "sha256_blocks" (for ns (\n ->
+    llvm_verify m "bignum_sha256_blocks_g6_5" (concat [no_sha, rot_counts] (concat no_avx2 (concat b4_ovs b1_ovs))) true (blocks_spec n) (w4_unint_z3 ["compressImpl"])));
+
+// sha256(data) for an n-byte message, into out (as in proofs/sha256_hash.saw).
+let hash_spec n = do {
+    soft <- globals_pre;
+    (data, pd) <- array_in "data" n i8;
+    out <- llvm_alloc_aligned 1 (llvm_array 32 i8);
+    llvm_execute_func [pd, llvm_term {{ `n : [64] }}, out];
+    llvm_points_to out (llvm_term {{ hashI`{n} data }});
+    globals_post soft;
+};
+// Messages of 4 to 8 whole blocks in one update, and the padding's one or
+// two blocks after them.
+for [256, 300, 383, 447, 512, 575] (\n ->
+    step (str_concat "sha256, bytes: " (show n)) (llvm_verify m "sha256_g" blocks_ovs true (hash_spec n) (w4_unint_z3 ["compressImpl"])));
+print "Proved: sha256_blocks4 computes compressBlocksImpl at 4 and 8 blocks; sha256_blocks at 4 to 8 blocks, sha256 at 256 to 575 bytes, over it";
