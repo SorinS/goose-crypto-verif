@@ -101,6 +101,11 @@ else in the IR differs from clang's.
 | RSA-2048 OAEP encryption, SHA-256, MGF1-SHA-256, the empty label, the seed given, messages of 0, 32, 190 bytes (`rsa_encrypt_oaep_with_seed`) | `rsa_oaep` | RFC 8017 §7.1.1 RSAES-OAEP-ENCRYPT over cryptol-specs' SHA-256 (`OAEP.cry`; OpenSSL decrypts its ciphertexts, `OAEPCheck.icry`) | as for `rsa_pss`; cites `rsa_public` (the kernel's C); `ct_barrier_u32` | 2026-12-08, Linux x86-64, 2 min 0 s |
 | Finite-field DH exponentiation (`ffdh_modexp`) for a 2048-bit prime with a 256-byte exponent | `ffdh_full` | as `ffdh` | as `ffdh`; the kernel's C (32 limbs, 64-limb exponent) proved again for `build/rsa.bc` | running (Linux x86-64, about 9 h expected) |
 | `mulInt` (a 64 × 64 product's integer value) | `mul_int` | integers | none: proved (SBV's z3, `mul128` unfolded); the files that admit it could cite this instead | 2026-12-08, macOS arm64, 3 s |
+| AES-128, AES-192, AES-256 (C): `aes_init`, `aes_encrypt_block`, `aes_decrypt_block` on the bitsliced, fixsliced code and every function under them | `aes` | `AesImpl.cry`'s forms | **assumes** `cpu::hardware_aes()` returns false (a CPU without AES instructions; the AES-NI/ARMv8 path is tested, not proved) | 2026-12-08, macOS arm64, 2 min 42 s |
+| AES-128, AES-192, AES-256 (Cryptol level): the key schedule, aes_encrypt4/aes_decrypt4 on four blocks, one block each way | `aes_fips` | FIPS 197 (cryptol-specs' `keyExpansion`, `encrypt`, `decrypt`) for every key and block | none | TIME_AES_FIPS |
+| AES-GCM (C): GHASH's pieces, `ghash_update`, `aes_ctr_xor` with inc32, `gcm_init`, `gcm_encrypt`, `gcm_decrypt` (12-byte nonce, 16-byte tag), AES-128 and AES-256, aad/data lengths (0, 0), (13, 0), (0, 1), (13, 1), (13, 16), (13, 17), (0, 64), (13, 64), (13, 65), (13, 128), (13, 129) | `gcm` (includes `aes`) | `GcmImpl.cry`'s forms; decryption: false and the data zeroed on a bad tag | **assumes** `cpu::hardware_aes()` and `cpu::hardware_clmul()` return false (the one-pass `cpu::gcm_blocks` kernel and PMULL/PCLMULQDQ GHASH tested, not proved), `ct_barrier_u32` returns its input | 2026-12-08, Linux x86-64, 6 min 17 s |
+| AES-GCM (Cryptol level): `gcmEncryptC`, `gcmDecryptC` on `gcm_init`'s state, at the C proof's lengths | `gcm_fips` | SP 800-38D GCM-AE and GCM-AD (Algorithms 4, 5) as cryptol-specs writes them (through `GcmCopy.cry`, proved equal to cryptol-specs' at each length: GCM_AE the same, GCM_AD's (ok, P) its Some P / None) | cites `aes_fips` (AES-128/256 on four blocks and on one); GF(2^128) associativity and distributivity proved (`rme`), no admit | TIME_GCM_FIPS |
+| AES-CTR (C and Cryptol level): `aes_ctr` (128-bit counter) over `aes_ctr_xor`, AES-128 and AES-256, at 16, 32, 64, 80, 128 bytes | `aes_ctr` (includes `aes`) | SP 800-38A §6.5 CTR encryption (cryptol-specs' `CTR::encrypt`, whole blocks) | **assumes** `cpu::hardware_aes()` returns false (through `aes`); cites `aes_fips` | 2026-12-08, macOS arm64, 9 min 12 s (the Mac under load; 3 admits in its log, the citations of `aes_fips`) |
 
 "Linux x86-64": SAW 1.6 with its solvers, in an Ubuntu 24.04 container on
 the Linux test machine, four proofs at a time (so times there are under
@@ -131,7 +136,9 @@ is a multiple of G (the group has prime order n, so any point other than
 inf generates it: Lagrange), and [k]([d]G) = [k d]G (a power of a
 power); it replaces an associativity and commutativity of the law for two
 points. Beside admits, some proofs **assume** a function's behaviour (an
-`llvm_unsafe_assume_spec`): the CPU queries under SHA-256,
+`llvm_unsafe_assume_spec`): the CPU queries under SHA-256 (and AES's and
+GHASH's: `cpu::hardware_aes()` and `cpu::hardware_clmul()` false under
+AES, AES-GCM and AES-CTR),
 `ct_barrier_u32`, and for RSA's checked private operation what
 `random_below` and `rsa_blind_inverse` return (an r with an inverse ri
 mod n), and libc's `__memmove_chk` under signing. `mulInt` is proved
@@ -218,7 +225,7 @@ the Linux box as they are written):
 | RSA | `rsa`, `mont` | RSA-2048's public operation, the CRT, the checked private operation, PKCS #1 v1.5 verification and signing, PSS verification and signing, OAEP encryption are proved (above); next OAEP decryption, `rsa_blind_inverse` (BigInt), keys loaded without cached constants, RSA-3072/4096 |
 | Finite-field DH | `ffdh` | `ffdh_modexp` at group 14's length with 32- and 256-byte exponents is proved (above); next `ffdh_value_ok` (BigInt), groups 15 and 16 |
 | P-521, secp256k1, X448, Ed448 | `ec`, `x448`, `ed448` | after P-256 and Curve25519 |
-| AES, AES-GCM, CTR, CBC | `aes`, `gcm`, `modes` | cryptol-specs has AES; GCM to write |
+| AES-GCM at other lengths and nonce sizes, CTR, CBC and the other modes | `gcm`, `modes` | AES and AES-GCM at TLS record lengths are proved (above); next GCM at more lengths (the C proofs take a second a length; the Cryptol ones grow with the blocks), nonces other than 12 bytes (`gcm_j0`'s GHASH path), `aes_gcm_seal`/`_open`, CTR at partial blocks, and CBC (`aes_encrypt_words`, `aes_decrypt_n`) against cryptol-specs' SP 800-38A modes |
 | SHA-3 and SHAKE at every length | `sha3` | proved today at ML-KEM's lengths only |
 | ML-DSA, SLH-DSA | `mldsa`, `slhdsa` | after ML-KEM |
 | HKDF, PBKDF2, scrypt, Argon2, bcrypt | `kdf`, `argon2`, `bcrypt` | over the proved hashes |

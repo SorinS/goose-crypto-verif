@@ -1,0 +1,103 @@
+// AES-CTR (SP 800-38A §6.5) in C and at the Cryptol level: goose-crypto's
+// aes_ctr (the counter block the whole 16 bytes, big-endian, over the
+// bitsliced aes_ctr_xor, four blocks a pass) at 16 to 128 bytes, for
+// AES-128 and AES-256, computes specs/GcmImpl.cry's ctrXor (C, over the
+// AES overrides of proofs/aes.saw, included), and that is cryptol-specs'
+// CTR encryption (whole blocks: cryptol-specs' CTR takes no partial
+// block), AES through aes_fips' theorems (cited).
+//
+// Build: GOOSE_FLAGS="--no-inline-fns -O0" scripts/bitcode.sh aes
+
+include "aes.saw";
+import "../specs/GcmImpl.cry";
+import "../specs/cryptol-specs/Primitive/Symmetric/Cipher/Block/AES/Instantiations/AES128.cry" as A;
+import "../specs/cryptol-specs/Primitive/Symmetric/Cipher/Block/AES/Instantiations/AES256.cry" as A256;
+import "../specs/cryptol-specs/Primitive/Symmetric/Cipher/Block/Modes/Instantiations/AES128_CTR.cry" as CTR128;
+import "../specs/cryptol-specs/Primitive/Symmetric/Cipher/Block/Modes/Instantiations/AES256_CTR.cry" as CTR256;
+import "../specs/AesProof.cry" (planesBlocksL);
+
+let bytes_io name n = do {
+    x <- llvm_fresh_var name (llvm_array n i8);
+    p <- llvm_alloc_aligned 1 (llvm_array n i8);
+    llvm_points_to p (llvm_term x);
+    return (x, p);
+};
+let lens = [16, 32, 64, 80, 128];
+
+/* -- the C ------------------------------------------------------------------------------ */
+
+// aes_ctr_add(hi, lo, n, 0, &lo'): the 128-bit sum (cpu::add_carry's C
+// executed).
+let ctr_add_spec = do {
+    hi <- llvm_fresh_var "hi" i64;
+    lo <- llvm_fresh_var "lo" i64;
+    n <- llvm_fresh_var "n" i64;
+    out <- llvm_alloc_aligned 1 i64;
+    llvm_execute_func [llvm_term hi, llvm_term lo, llvm_term n, llvm_term {{ 0 : [8] }}, out];
+    let r = {{ ctrAdd (hi, lo) n False }};
+    llvm_points_to out (llvm_term {{ r.1 }});
+    llvm_return (llvm_term {{ r.0 }});
+};
+// aes_ctr_xor(k, cb, 16, data, n, 0) and aes_ctr(k, iv, 16, data, n).
+let ctr_xor_spec nr n = do {
+    (sk, kp) <- aes_in nr;
+    (cb, cbp) <- bytes_io "cb" 16;
+    (data, dp) <- bytes_io "data" n;
+    llvm_execute_func [kp, cbp, llvm_term {{ 16 : [64] }}, dp, llvm_term {{ `n : [64] }}, llvm_term {{ 0 : [8] }}];
+    let r = {{ ctrXor`{nr, n} (take`{nr + 1} (split sk : [15]Planes)) cb data False }};
+    llvm_points_to dp (llvm_term {{ r.0 }});
+    llvm_points_to cbp (llvm_term {{ r.1 }});
+};
+let ctr_spec nr n = do {
+    (sk, kp) <- aes_in nr;
+    (iv, ivp) <- bytes_in "iv" 16;
+    (data, dp) <- bytes_io "data" n;
+    llvm_execute_func [kp, ivp, llvm_term {{ 16 : [64] }}, dp, llvm_term {{ `n : [64] }}];
+    llvm_points_to dp (llvm_term {{ (ctrXor`{nr, n} (take`{nr + 1} (split sk : [15]Planes)) iv data False).0 }});
+};
+
+ctr_add <- step "aes_ctr_add, 128 bits" (llvm_verify m "bignum_aes_ctr_add_g6" [] true ctr_add_spec z3_);
+let cz3 = w4_unint_z3 ["encrypt4", "bitslice", "unbitslice"];
+for [10, 14] (\nr -> for lens (\n -> do {
+    let l = show (eval_int {{ `nr * 1000 + `n : [64] }});
+    xor <- step (str_concat "aes_ctr_xor, 128-bit counter, rounds and bytes: " l)
+      (llvm_verify m "bignum_aes_ctr_xor_g6" [nth (nth aes_ovs (eval_int {{ (`nr - 10) / 2 : [64] }})) 3, bitslice, unbitslice, ctr_add] true (ctr_xor_spec nr n) cz3);
+    step (str_concat "aes_ctr, rounds and bytes: " l) (llvm_verify m "bignum_aes_ctr_g6" [xor] true (ctr_spec nr n) (w4_unint_z3 ["ctrXor"]));
+    return ();
+}));
+
+/* -- SP 800-38A ------------------------------------------------------------------------- */
+
+let fstep name tac goal = do { print (str_concat "-- " name); time (prove_print tac goal); };
+let cite file goal = prove_print (admit file) goal;
+aes4_128 <- cite "proofs/aes_fips.saw: aes_encrypt4 on four blocks is FIPS 197's encryption of each, AES-128"
+  {{ \(key : [16][8]) bs -> unbitslice (encrypt4`{10} (keySchedule`{4} key) (bitslice (loadPlanes bs))) == loadPlanes [ split (A::encrypt (join key) (join b)) | b <- bs ] }};
+aes4_256 <- cite "proofs/aes_fips.saw: aes_encrypt4 on four blocks is FIPS 197's encryption of each, AES-256"
+  {{ \(key : [32][8]) bs -> unbitslice (encrypt4`{14} (keySchedule`{8} key) (bitslice (loadPlanes bs))) == loadPlanes [ split (A256::encrypt (join key) (join b)) | b <- bs ] }};
+planes_blocks <- cite "proofs/aes_fips.saw: four blocks read back" (beta_reduce_term (unfold_term ["planesBlocksL"] {{ planesBlocksL }}));
+
+// At n bytes (whole blocks), for nr rounds (nk key words): the passes'
+// AES enter as hypotheses, specialized to the counters, and z3 matches the
+// rest with AES uninterpreted.
+let ctr_fips nr nk n aes4 enc enc_n spec = fstep (str_concat "aes_ctr's form is SP 800-38A CTR, rounds and bytes: " (show (eval_int {{ `nr * 1000 + `n : [64] }}))) (do {
+    key <- goal_intro "key";
+    iv <- goal_intro "iv";
+    data <- goal_intro "data";
+    let c = {{ (ldBe64 (take iv), ldBe64 (drop iv)) }};
+    let np = eval_int {{ (`n + 63) / 64 : [64] }};
+    for (eval_list {{ [0 .. np] : [_][64] }}) (\t -> do {
+        let bs = {{ ctrBlocks (ctrAdd c (4 * t) False) False }};
+        goal_insert_and_specialize aes4 [key, bs];
+        goal_insert_and_specialize planes_blocks [{{ [ split (enc (join key) (join b)) | b <- bs ] : [4][16][8] }}];
+        return ();
+    });
+    w4_unint_z3 [enc_n, "encrypt4", "bitslice", "unbitslice", "keySchedule", "loadPlanes", "planesBlocks"];
+  }) spec;
+for lens (\n -> do {
+    ctr_fips 10 4 n aes4_128 {{ A::encrypt }} "A::encrypt"
+      {{ \(key : [16][8]) iv (data : [n][8]) -> join (ctrXor`{10, n} (keySchedule`{4} key) iv data False).0 == join (CTR128::encrypt (join key) (join iv) (split (join data))) }};
+    ctr_fips 14 8 n aes4_256 {{ A256::encrypt }} "A256::encrypt"
+      {{ \(key : [32][8]) iv (data : [n][8]) -> join (ctrXor`{14, n} (keySchedule`{8} key) iv data False).0 == join (CTR256::encrypt (join key) (join iv) (split (join data))) }};
+    return ();
+});
+print "Proved: aes_ctr (AES-128, AES-256) at 16, 32, 64, 80, 128 bytes is SP 800-38A CTR encryption (cryptol-specs')";

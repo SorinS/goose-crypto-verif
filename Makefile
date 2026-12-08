@@ -26,7 +26,7 @@ endif
 SAW ?= saw
 
 QUICK := chacha20 sha256 sha256_hash sha256_hash_fips sha512 sha512_hash sha512_hash_fips sha1 sha1_hash sha1_hash_fips poly1305_fips keccak mlkem mlkem_cbd mlkem_rej x25519_field p256_field p256_point p256_pow p256_scalar p256_mul x25519_inv ed25519_point p256_prime p256_ecdh_fips mont mont_exp_pub mont_modexp mul_int ed25519_codec ed25519_codec_rfc ed25519_scalar p256_ninv p256_curve p256_ecdsa_sign_fips aes
-SLOW := sha512_hash_lengths chacha20_aead sha3 mlkem_hash mlkem_ntt mlkem_basemul mlkem_kpke mlkem_kpke_fips mlkem_kem mlkem_kem_fips x25519 ed25519_mul ed25519_group p256_smul p256_ecdh mont_rsa mont_exp mont_exp_rsa mont_exp_rsa_c mont_r2 rsa_public ffdh mont32 rsa_crt rsa_pkcs1 mont_rsa4k ed25519_sign_rfc ed25519_sign_rfc2 ed25519_sign_rfc3 ed25519_sign_rfc4 ed25519_sign ed25519_verify p256_wnaf p256_mul2 p256_ecdsa p256_wnaf_value p256_ecdsa_fips rsa_private ffdh_full rsa_sign rsa_pss rsa_pss_sign rsa_oaep p256_ecdsa_sign
+SLOW := sha512_hash_lengths chacha20_aead sha3 mlkem_hash mlkem_ntt mlkem_basemul mlkem_kpke mlkem_kpke_fips mlkem_kem mlkem_kem_fips x25519 ed25519_mul ed25519_group p256_smul p256_ecdh mont_rsa mont_exp mont_exp_rsa mont_exp_rsa_c mont_r2 rsa_public ffdh mont32 rsa_crt rsa_pkcs1 mont_rsa4k ed25519_sign_rfc ed25519_sign_rfc2 ed25519_sign_rfc3 ed25519_sign_rfc4 ed25519_sign ed25519_verify p256_wnaf p256_mul2 p256_ecdsa p256_wnaf_value p256_ecdsa_fips rsa_private ffdh_full rsa_sign rsa_pss rsa_pss_sign rsa_oaep p256_ecdsa_sign aes_fips gcm gcm_fips aes_ctr
 PROOFS := $(QUICK) $(SLOW)
 
 # The harnesses whose proofs need every function kept a function: built at
@@ -164,7 +164,11 @@ list:
 	row rsa_oaep         $(call group,rsa_oaep)         "2 min"    "RSA-2048 OAEP encryption, SHA-256, empty label, seed given, messages of 0, 32, 190 bytes (C) against RSAES-OAEP-ENCRYPT"; \
 	row p256_ecdsa_sign  $(call group,p256_ecdsa_sign)  "10 min"      "P-256's ecdsa_sign_digest_into (C) against FIPS 186-5 signing with RFC 6979's k, when it returns (the retry loop by induction), given mulInt, ct_barrier_u32, the CPU queries"; \
 	row p256_ecdsa_sign_fips $(call group,p256_ecdsa_sign_fips) "5 min" "P-256 ECDSA signing's steps (Cryptol): the C's seed, try and reseed are FIPS 186-5 with RFC 6979's, given orderN"; \
-	row aes              $(call group,aes)              "3 min"    "AES-128/192/256's key schedule, block encryption and decryption (C, the bitsliced code) against their Cryptol forms, given the CPU query"
+	row aes              $(call group,aes)              "3 min"    "AES-128/192/256's key schedule, block encryption and decryption (C, the bitsliced code) against their Cryptol forms, given the CPU query"; \
+	row aes_fips         $(call group,aes_fips)         "?"        "AES-128/192/256's key schedule, encryption and decryption (Cryptol, the bitsliced and fixsliced forms) against FIPS 197 (cryptol-specs)"; \
+	row gcm              $(call group,gcm)              "6 min"    "AES-GCM's GHASH, CTR, set-up, encryption and decryption (C) against their Cryptol forms, AES-128/256, TLS record lengths"; \
+	row gcm_fips         $(call group,gcm_fips)         "?"        "AES-GCM (Cryptol) against SP 800-38D's GCM-AE and GCM-AD (cryptol-specs), AES-128/256, 12-byte nonces, 16-byte tags"; \
+	row aes_ctr          $(call group,aes_ctr)          "9 min"    "AES-CTR (C, and Cryptol against SP 800-38A's CTR, cryptol-specs), AES-128/256, whole blocks"
 
 status:
 	@for p in $(PROOFS); do \

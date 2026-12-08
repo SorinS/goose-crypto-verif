@@ -31,8 +31,10 @@ Copyright Galois Inc., BSD 3-Clause (LICENSE, beside this file).
   (`Primitive/Symmetric/Cipher/Authenticated/GCM/`: the specification and
   its AES-128 and AES-256 instantiations, with the block-cipher interface
   `Primitive/Symmetric/Cipher/Block/CipherInterface.cry` it imports) were
-  added for `proofs/aes_fips.saw` and `proofs/gcm_fips.saw`, from the same
-  source.
+  added for `proofs/aes_fips.saw` and `proofs/gcm_fips.saw`, and SP
+  800-38A's CTR (`Primitive/Symmetric/Cipher/Block/Modes/CTR.cry` and its
+  AES-128 and AES-256 instantiations) for `proofs/aes_ctr.saw`, from the
+  same source.
 - To update: copy the same paths from a newer cryptol-specs, rerun the
   proofs, and refresh the hashes below (`shasum -a 256`).
 
@@ -83,4 +85,7 @@ d549ed9fc52792e338180848036c2dcac6e5ffa6cb778d8d087690160acee188  Primitive/Symm
 c8d4868256952a8052785b15bc484cc8004fcf7d7590cbb5bac1e55d0c74eb36  Primitive/Symmetric/Cipher/Authenticated/GCM/Specification.cry
 18fbb15b3c5c85249171757e3c642a6894f905bca163c530a494daa5fd32c67f  Primitive/Symmetric/Cipher/Authenticated/GCM/Instantiations/AES128_GCM.cry
 08535e066719b7233dc70c41724886661ba602fca01c8f5893a44730c94f5e78  Primitive/Symmetric/Cipher/Authenticated/GCM/Instantiations/AES256_GCM.cry
+29dc2785d7bba56892fd74055caee3c6e40697eaef7f0ce3decdc840997efcac  Primitive/Symmetric/Cipher/Block/Modes/CTR.cry
+1f29bc5b7e536adb6a6d471ef3cd726ef2b020cb3cf49f2cbdc3bf4663408f5b  Primitive/Symmetric/Cipher/Block/Modes/Instantiations/AES128_CTR.cry
+b734fe1a9822c8204a8bfeb7559dae59db8fdab2b18d776b73f9859aa62e1dfa  Primitive/Symmetric/Cipher/Block/Modes/Instantiations/AES256_CTR.cry
 ```
