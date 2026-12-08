@@ -1,0 +1,9 @@
+:l Ed25519RfcCheck.cry
+:eval sqrtM1OK
+:eval refusalsOK
+:eval vecOK rfcTest1
+:eval vecOK rfcTest2
+:eval vecOK rfcTest3
+:eval vecOK vec32
+:eval vecOK vec64
+:eval vecOK vec200

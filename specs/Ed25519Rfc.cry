@@ -1,0 +1,170 @@
+/*
+ * Ed25519 as RFC 8032 §5.1 defines it: the encoding and decoding of points
+ * (§5.1.2, §5.1.3), the key (§5.1.5), signing (§5.1.6) and verification
+ * (§5.1.7), transcribed here because cryptol-specs (as SAW 1.6 bundles it)
+ * has no EdDSA. What it is built on is the repository's: SHA-512 is
+ * cryptol-specs' (SHA512Hash.cry's specHash512, its hashBytes), the group
+ * Ed25519Group.cry's, whose point_add and point_mul are RFC 8032 §6's
+ * (Ed25519Point.cry's pointAdd, Ed25519Group.cry's pointMul and modp_inv
+ * as inv). Ed25519RfcCheck.cry checks the whole against RFC 8032 §7.1's
+ * test vectors by evaluation.
+ *
+ * Decoding follows §5.1.3's text, which is what goose-crypto does: the
+ * candidate root u v^3 (u v^7)^((p - 5)/8), then v x^2 = u, or v x^2 = -u
+ * and x times 2^((p - 1)/4), else no root. (§6's recover_x computes
+ * (u/v)^((p + 3)/8) instead; decodePy is it, and the check compares the
+ * two on its keys.)
+ *
+ * Verification is §5.1.7's cofactored check, [8][S]B = [8]R + [8][k]A', k
+ * the digest's integer (verifyRfc), and the cofactorless one §5.1.7 says
+ * is sufficient and §6's code makes, [S]B = R + [k]A' with k reduced mod
+ * L (verifyRfc6).
+ */
+module Ed25519Rfc where
+
+import X25519Proof (P)
+import Ed25519Point (dRfc, ExtZ, pointAdd)
+import Ed25519Group (Aff, powBits, inv, pointMul, pointO, bAff, ext, affOf, affO)
+import SHA512Hash (specHash512)
+
+// The group's order, L in RFC 8032.
+type L = 2 ^^ 252 + 27742317777372353535851937790883648493
+
+/* -- integers and points as octets (§5.1.2) ------------------------------------------------ */
+
+// A little-endian octet string's integer, and an integer below 2^256 as 32
+// octets.
+decodeInt : {n} (fin n) => [n][8] -> Integer
+decodeInt b = toInteger (join (reverse b))
+
+encodeInt : Integer -> [32][8]
+encodeInt x = reverse (split (fromInteger x : [256]))
+
+// (x, y): y in 255 bits, little-endian, and x's least significant bit as
+// bit 255.
+encodePoint : Aff -> [32][8]
+encodePoint (x, y) = reverse (split ([fromZ x % 2 == 1] # (fromInteger (fromZ y) : [255])))
+
+// §6's point_compress: a point in extended coordinates (X : Y : Z : T),
+// divided by Z (modp_inv), encoded.
+compress : ExtZ -> [32][8]
+compress p = encodePoint (affOf p)
+
+/* -- decoding (§5.1.3) --------------------------------------------------------------------- */
+
+// 2^((p - 1)/4), a square root of -1.
+sqrtM1Rfc : Z P
+sqrtM1Rfc = powBits 2 (fromInteger ((`P - 1) / 4))
+
+// Whether the 32 octets decode, and the point (x, y) they decode to (the
+// neutral element when they do not).
+decodePoint : [32][8] -> (Bit, Aff)
+decodePoint s =
+    if yI >= `P then (False, affO)
+    else if ~ (vx2 == u \/ vx2 == - u) then (False, affO)
+    else if x1 == 0 /\ x0 then (False, affO)
+    else (True, (x2, y))
+  where
+    w = join (reverse s) : [256]
+    x0 = w @ 0
+    yI = toInteger (drop`{1} w)
+    y = fromInteger yI : Z P
+    u = y * y - 1
+    v = dRfc * y * y + 1
+    v3 = v * v * v
+    v7 = v3 * v3 * v
+    x = u * v3 * powBits (u * v7) (fromInteger ((`P - 5) / 8))
+    vx2 = v * x * x
+    x1 = if vx2 == u then x else x * sqrtM1Rfc
+    x2 = if (fromZ x1 % 2 == 1) != x0 then - x1 else x1
+
+// §6's point_decompress, through recover_x: x^2 = u / v, x =
+// (x^2)^((p + 3)/8), times sqrt(-1) when that does not square to x^2.
+decodePy : [32][8] -> (Bit, Aff)
+decodePy s =
+    if yI >= `P then (False, affO)
+    else if x2 == 0 then (if x0 then (False, affO) else (True, (0, y)))
+    else if xb * xb != x2 then (False, affO)
+    else (True, (if (fromZ xb % 2 == 1) != x0 then - xb else xb, y))
+  where
+    w = join (reverse s) : [256]
+    x0 = w @ 0
+    yI = toInteger (drop`{1} w)
+    y = fromInteger yI : Z P
+    x2 = (y * y - 1) * inv (dRfc * y * y + 1)
+    xa = powBits x2 (fromInteger ((`P + 3) / 8))
+    xb = if xa * xa == x2 then xa else xa * sqrtM1Rfc
+
+/* -- keys (§5.1.5) ------------------------------------------------------------------------- */
+
+// The first half of the seed's digest, pruned: the lowest three bits of
+// the first octet cleared, the highest of the last cleared and the second
+// highest set.
+prune : [32][8] -> [32][8]
+prune b = [b @ 0 && 0xf8] # b @@ [1 .. 30 : [8]] # [(b @ 31 && 0x7f) || 0x40]
+
+// The secret scalar s and the prefix of the seed's digest.
+expand : [32][8] -> (Integer, [32][8])
+expand seed = (decodeInt (prune (take`{32} h)), drop`{32} h)
+  where h = specHash512 seed
+
+// [n] B, n below 2^256.
+mulB : Integer -> ExtZ
+mulB n = pointMul (fromInteger n) (ext bAff)
+
+// The public key: [s] B encoded.
+publicKey : [32][8] -> [32][8]
+publicKey seed = compress (mulB (expand seed).0)
+
+/* -- signing (§5.1.6) ---------------------------------------------------------------------- */
+
+// SHA-512 of m, as an integer mod L.
+hashModL : {l} (fin l, 61 >= width l) => [l][8] -> Integer
+hashModL m = decodeInt (specHash512 m) % `L
+
+// R || S: r = SHA-512(prefix || M) mod L, R = [r] B, k = SHA-512(R || A ||
+// M) mod L, S = (r + k s) mod L.
+sign : {n} (fin n, 61 >= width (64 + n)) => [32][8] -> [n][8] -> [64][8]
+sign seed msg = rs # encodeInt ((r + k * a) % `L)
+  where
+    (a, prefix) = expand seed
+    pk = compress (mulB a)
+    r = hashModL (prefix # msg)
+    rs = compress (mulB r)
+    k = hashModL (rs # pk # msg)
+
+/* -- verification (§5.1.7) ----------------------------------------------------------------- */
+
+// §6's point_equal: X1 Z2 = X2 Z1 and Y1 Z2 = Y2 Z1.
+pointEqual : ExtZ -> ExtZ -> Bit
+pointEqual (x1, y1, z1, t1) (x2, y2, z2, t2) = x1 * z2 == x2 * z1 /\ y1 * z2 == y2 * z1
+
+// point_mul over a scalar of any width (the digest's 512 bits).
+pointMulW : {w} (fin w) => [w] -> ExtZ -> ExtZ
+pointMulW s p = (foldl step (pointO, p) (reverse s)).0
+  where step (q, r) b = (if b then pointAdd q r else q, pointAdd r r)
+
+mul8 : ExtZ -> ExtZ
+mul8 p = pointMul 8 p
+
+// §5.1.7: A and R decode, S < L, and [8][S]B = [8]R + [8][k]A', k the
+// digest of R || A || M as an integer.
+verifyRfc : {n} (fin n, 61 >= width (64 + n)) => [32][8] -> [n][8] -> [64][8] -> Bit
+verifyRfc pk msg sig = okA /\ okR /\ sI < `L /\ pointEqual (mul8 (mulB sI)) (pointAdd (mul8 (ext r)) (mul8 (pointMulW k (ext a))))
+  where
+    (okA, a) = decodePoint pk
+    rs = take`{32} sig
+    (okR, r) = decodePoint rs
+    sI = decodeInt (drop`{32} sig)
+    k = join (reverse (specHash512 (rs # pk # msg)))
+
+// The check §5.1.7 says is sufficient, as §6's verify makes it: [S]B = R
+// + [k]A', k reduced mod L.
+verifyRfc6 : {n} (fin n, 61 >= width (64 + n)) => [32][8] -> [n][8] -> [64][8] -> Bit
+verifyRfc6 pk msg sig = okA /\ okR /\ sI < `L /\ pointEqual (mulB sI) (pointAdd (ext r) (pointMul (fromInteger k) (ext a)))
+  where
+    (okA, a) = decodePoint pk
+    rs = take`{32} sig
+    (okR, r) = decodePoint rs
+    sI = decodeInt (drop`{32} sig)
+    k = hashModL (rs # pk # msg)
