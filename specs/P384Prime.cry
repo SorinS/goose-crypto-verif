@@ -1,0 +1,71 @@
+/*
+ * Facts about P-384's numbers that the proofs' admitted facts rest on
+ * (P384Ec.cry), checked by evaluation (proofs/p384_prime.saw), as
+ * P256Prime.cry's for P-256 (which explains how fermat and orderN follow
+ * from them by textbook theorems):
+ *
+ *   - p and n are prime, by Pocklington certificates (Pocklington.cry's
+ *     certOK), written out by scripts/safecurves_certs.py from SafeCurves'
+ *     published chains of proofs and checked here, every condition by
+ *     evaluation (factors below 2^32 by trial division): P-384's p - 1
+ *     and n - 1 have large factors no tool here factors in reasonable
+ *     time, which rules out Pratt certificates (whole factorizations);
+ *     Pocklington's test needs only a factored part above sqrt n;
+ *   - G is on the curve and n G = inf, for the group law of P384Ec.cry
+ *     (by mulA, evaluated);
+ *   - Hasse's window holds only one multiple of n: 2n > p + 1 + 2 sqrt p.
+ */
+module P384Prime where
+
+import P384Proof (P)
+import P384Ec
+import Pocklington
+
+/* -- Pocklington certificates ----------------------------------------------------------- */
+
+pCert : [10](Integer, Integer, [2]Integer)
+pCert = [
+    (529709925838459440593, 2, [105957871, 246608641]),
+    (44925942675193, 2, [532247449, 1]),
+    (35581458644053887931343, 2, [44925942675193, 1]),
+    (23964610537191310276190549303, 2, [35581458644053887931343, 1]),
+    (862725979338887169942859774909, 2, [23964610537191310276190549303, 1]),
+    (20705423504133292078628634597817, 2, [862725979338887169942859774909, 1]),
+    (413244619895455989650825325680172591660047, 2, [20705423504133292078628634597817, 1]),
+    (12397338596863679689524759770405177749801411, 2, [413244619895455989650825325680172591660047, 1]),
+    (19173790298027098165721053155794528970226934547887232785722672956982046098136719667167519737147526097, 2, [529709925838459440593, 12397338596863679689524759770405177749801411]),
+    (39402006196394479212279040100143613805079739270465446667948293404245721771496870329047266088258938001861606973112319, 2, [19173790298027098165721053155794528970226934547887232785722672956982046098136719667167519737147526097, 1])
+  ]
+
+nCert : [10](Integer, Integer, [2]Integer)
+nCert = [
+    (37344768852931, 2, [9863677, 1]),
+    (55942463741690639, 2, [37344768852931, 1]),
+    (228572385721, 2, [272109983, 1]),
+    (23314383343543, 2, [228572385721, 1]),
+    (426632512014427833817, 2, [23314383343543, 1]),
+    (1495199339761412565498084319, 2, [426632512014427833817, 1]),
+    (17942392077136950785977011829, 2, [1495199339761412565498084319, 1]),
+    (1059392654943455286185473617842338478315215895509773412096307, 2, [55942463741690639, 17942392077136950785977011829]),
+    (3055465788140352002733946906144561090641249606160407884365391979704929268480326390471, 2, [1059392654943455286185473617842338478315215895509773412096307, 1]),
+    (39402006196394479212279040100143613805079739270465446667946905279627659399113263569398956308152294913554433653942643, 2, [3055465788140352002733946906144561090641249606160407884365391979704929268480326390471, 1])
+  ]
+
+pPrime : Bit
+pPrime = certOK pCert /\ (last pCert).0 == `P
+
+nPrime : Bit
+nPrime = certOK nCert /\ (last nCert).0 == `N
+
+/* -- n G = inf, and Hasse's window -------------------------------------------------- */
+
+gOnCurve : Bit
+gOnCurve = onCurveA gA
+
+nG : Bit
+nG = mulA `N gA == inf
+
+// 2n > p + 1 + 2 sqrt p: 2n - p - 1 > 0 and its square > 4p.
+hasse : Bit
+hasse = t > 0 /\ t * t > 4 * `P
+  where t = 2 * `N - `P - 1 : Integer
