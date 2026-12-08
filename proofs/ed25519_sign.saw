@@ -1,0 +1,609 @@
+// Ed25519's public key and signing in C, whole: goose-crypto's
+// ed25519_public and ed25519_sign (bignum/ed25519.goose: ed25519_key,
+// ed_expand, ed_sign_key_dom, ed_hram) compute specs/Ed25519Sign.cry's
+// publicL and signL at the message lengths below, which
+// proofs/ed25519_sign_rfc.saw proves are RFC 8032's public key and
+// signature. On harness/ed25519d.goose's bitcode, with every function
+// under them proved here or included as an override:
+//
+//   - the field operations, ed_encode (proofs/ed25519_codec.saw, included);
+//   - SHA-512's compression and dispatcher (as proofs/sha512_hash.saw
+//     proves them, on a CPU with neither SHA-512 instructions nor AVX2:
+//     the CPU queries and the FMA test ASSUMED as there), ed_expand and
+//     ed_hram at the shapes signing makes;
+//   - the point formulas ed_mul_base uses, ed_digits, ed_base_select and
+//     ed_mul_base (as proofs/ed25519_point.saw and ed25519_mul.saw prove
+//     them; ct_barrier_u32 ASSUMED to return its input, as there);
+//   - the scalars mod L (as proofs/ed25519_scalar.saw).
+//
+// Every specification that has goose's struct of globals states the
+// whole frame that signing reads (SHA-512's constants and switches,
+// ED_BTAB, L's constants), before and after: SAW takes a writable
+// allocation that an override does not restate as overwritten, the whole
+// of it, so the specifications the other proofs use (each with its own
+// fields) do not compose here and are proved again with the frame.
+//
+// ASSUMED: libc's memcmp (through ed25519_codec.saw, for ed_decode; not
+// on signing's path), the CPU queries and ct_barrier_u32, as above.
+// Admits only mulInt (through the included field proofs).
+//
+// Build: GOOSE_FLAGS="--no-inline-fns -O0" scripts/bitcode.sh ed25519d
+
+include "ed25519_codec.saw";
+import "../specs/SHA512Compress.cry";
+import "../specs/SHA512Impl.cry";
+import "../specs/SHA512Hash.cry" (hash512I, hashFullI, padMsg);
+import "../specs/Ed25519Point.cry";
+import "../specs/Ed25519Mul.cry";
+import "../specs/MontLimbs.cry" (addCarry3, subBorrow3, condSub64);
+import "../specs/Ed25519Scalar.cry";
+import "../specs/Ed25519Sign.cry";
+import "../specs/Ed25519SignC.cry";
+
+let i32 = llvm_int 32;
+let array_in name n ty = do {
+    x <- llvm_fresh_var name (llvm_array n ty);
+    p <- llvm_alloc_readonly_aligned 1 (llvm_array n ty);
+    llvm_points_to p (llvm_term x);
+    return (x, p);
+};
+
+/* -- the frame -------------------------------------------------------------------- */
+
+let rot_value = llvm_struct_value [ llvm_term {{ 14 : [32] }}, llvm_term {{ 18 : [32] }}, llvm_term {{ 41 : [32] }},
+                                    llvm_term {{ 28 : [32] }}, llvm_term {{ 34 : [32] }}, llvm_term {{ 39 : [32] }} ];
+let frame_fixed = do {
+    llvm_points_to (llvm_field (glob "bignum_SHA512_K_g6") "e") (llvm_term {{ K }});
+    llvm_points_to (llvm_field (glob "bignum_SHA512_IV_g6") "e") (llvm_term {{ H0_512 }});
+    llvm_points_to (glob "bignum_SHA512_ROT_MEM_g6") rot_value;
+    llvm_points_to (llvm_field (glob "bignum_SC_L_g6") "e") (llvm_term {{ scL }});
+    llvm_points_to (glob "bignum_SC_M0I_g6") (llvm_term {{ scM0I }});
+    llvm_points_to (llvm_field (glob "bignum_SC_R_g6") "e") (llvm_term {{ scR }});
+    llvm_points_to (llvm_field (glob "bignum_SC_R2_g6") "e") (llvm_term {{ scR2 }});
+};
+// The software-only switch (either value) and the table ED_BTAB (any
+// contents).
+let frame_pre = do {
+    llvm_alloc_global "gs_globals_main";
+    frame_fixed;
+    soft <- llvm_fresh_var "soft" byte;
+    llvm_points_to (glob "bignum_sha512_soft_only_g6") (llvm_term soft);
+    tab <- llvm_fresh_var "tab" (llvm_array 3840 i64);
+    llvm_points_to (glob "bignum_ED_BTAB_g6") (llvm_struct_value [llvm_term tab]);
+    return (soft, tab);
+};
+let frame_post soft tab = do {
+    frame_fixed;
+    llvm_points_to (glob "bignum_sha512_soft_only_g6") (llvm_term soft);
+    llvm_points_to (glob "bignum_ED_BTAB_g6") (llvm_struct_value [llvm_term tab]);
+};
+
+/* -- SHA-512's compression (as proofs/sha512_hash.saw) -------------------------- */
+
+let word name = do {
+    x <- llvm_fresh_var name i64;
+    p <- llvm_alloc_aligned 1 i64;
+    llvm_points_to p (llvm_term x);
+    return (x, p);
+};
+
+// The rotation counts, a ShaRot passed by pointer (a copy, on arm64).
+let rot = do {
+    p <- llvm_alloc_readonly_aligned 1 (llvm_alias "struct.bignum_ShaRot_g6");
+    llvm_points_to p rot_value;
+    return p;
+};
+
+// sha512_round(a, b, c, &d, e, f, g, &h, kw, &xab, xbc, r): d and h get
+// the new e and the new a, xab gets a ^ b. xbc must be b ^ c (the last
+// round's a ^ b), as every caller arranges.
+let round_spec = do {
+    a <- llvm_fresh_var "a" i64;
+    b <- llvm_fresh_var "b" i64;
+    c <- llvm_fresh_var "c" i64;
+    (d, dp) <- word "d";
+    e <- llvm_fresh_var "e" i64;
+    f <- llvm_fresh_var "f" i64;
+    g <- llvm_fresh_var "g" i64;
+    (h, hp) <- word "h";
+    kw <- llvm_fresh_var "kw" i64;
+    xabp <- llvm_alloc_aligned 1 i64;
+    xbc <- llvm_fresh_var "xbc" i64;
+    llvm_precond {{ xbc == b ^ c }};
+    rp <- rot;
+    llvm_execute_func [ llvm_term a, llvm_term b, llvm_term c, dp, llvm_term e, llvm_term f
+                      , llvm_term g, hp, llvm_term kw, xabp, llvm_term xbc, rp ];
+    let v = {{ [a, b, c, d, e, f, g, h] }};
+    llvm_points_to dp (llvm_term {{ newE v kw }});
+    llvm_points_to hp (llvm_term {{ newA v kw }});
+    llvm_points_to xabp (llvm_term {{ a ^ b }});
+};
+
+// sha512_8(&a, ..., &h, &x0, &x1, r, k0, ..., k7): eight rounds. x1 holds
+// b ^ c on entry; x0 is written before it is read.
+let eight_spec = do {
+    (a, ap) <- word "a";
+    (b, bp) <- word "b";
+    (c, cp) <- word "c";
+    (d, dp) <- word "d";
+    (e, ep) <- word "e";
+    (f, fp) <- word "f";
+    (g, gp) <- word "g";
+    (h, hp) <- word "h";
+    x0p <- llvm_alloc_aligned 1 i64;
+    (x1, x1p) <- word "x1";
+    llvm_precond {{ x1 == b ^ c }};
+    rp <- rot;
+    k0 <- llvm_fresh_var "k0" i64;
+    k1 <- llvm_fresh_var "k1" i64;
+    k2 <- llvm_fresh_var "k2" i64;
+    k3 <- llvm_fresh_var "k3" i64;
+    k4 <- llvm_fresh_var "k4" i64;
+    k5 <- llvm_fresh_var "k5" i64;
+    k6 <- llvm_fresh_var "k6" i64;
+    k7 <- llvm_fresh_var "k7" i64;
+    llvm_execute_func [ ap, bp, cp, dp, ep, fp, gp, hp, x0p, x1p, rp, llvm_term k0, llvm_term k1, llvm_term k2, llvm_term k3, llvm_term k4, llvm_term k5, llvm_term k6, llvm_term k7 ];
+    let r = {{ eight [a, b, c, d, e, f, g, h] [k0, k1, k2, k3, k4, k5, k6, k7] }};
+    llvm_points_to ap (llvm_term {{ r @ 0 }});
+    llvm_points_to bp (llvm_term {{ r @ 1 }});
+    llvm_points_to cp (llvm_term {{ r @ 2 }});
+    llvm_points_to dp (llvm_term {{ r @ 3 }});
+    llvm_points_to ep (llvm_term {{ r @ 4 }});
+    llvm_points_to fp (llvm_term {{ r @ 5 }});
+    llvm_points_to gp (llvm_term {{ r @ 6 }});
+    llvm_points_to hp (llvm_term {{ r @ 7 }});
+    llvm_points_to x0p (llvm_term {{ xBefore r }});
+    llvm_points_to x1p (llvm_term {{ xLast r }});
+};
+
+// sha512_16(&a, ..., &h, &x0, &x1, r, w0, ..., w15, k): sixteen rounds,
+// k the sixteen round constants (a slice of K).
+let sixteen_spec = do {
+    (a, ap) <- word "a";
+    (b, bp) <- word "b";
+    (c, cp) <- word "c";
+    (d, dp) <- word "d";
+    (e, ep) <- word "e";
+    (f, fp) <- word "f";
+    (g, gp) <- word "g";
+    (h, hp) <- word "h";
+    x0p <- llvm_alloc_aligned 1 i64;
+    (x1, x1p) <- word "x1";
+    llvm_precond {{ x1 == b ^ c }};
+    rp <- rot;
+    w0 <- llvm_fresh_var "w0" i64;
+    w1 <- llvm_fresh_var "w1" i64;
+    w2 <- llvm_fresh_var "w2" i64;
+    w3 <- llvm_fresh_var "w3" i64;
+    w4 <- llvm_fresh_var "w4" i64;
+    w5 <- llvm_fresh_var "w5" i64;
+    w6 <- llvm_fresh_var "w6" i64;
+    w7 <- llvm_fresh_var "w7" i64;
+    w8 <- llvm_fresh_var "w8" i64;
+    w9 <- llvm_fresh_var "w9" i64;
+    w10 <- llvm_fresh_var "w10" i64;
+    w11 <- llvm_fresh_var "w11" i64;
+    w12 <- llvm_fresh_var "w12" i64;
+    w13 <- llvm_fresh_var "w13" i64;
+    w14 <- llvm_fresh_var "w14" i64;
+    w15 <- llvm_fresh_var "w15" i64;
+    k <- llvm_fresh_var "k" (llvm_array 16 i64);
+    kp <- llvm_alloc_readonly_aligned 1 (llvm_array 16 i64);
+    llvm_points_to kp (llvm_term k);
+    llvm_execute_func [ ap, bp, cp, dp, ep, fp, gp, hp, x0p, x1p, rp, llvm_term w0, llvm_term w1, llvm_term w2, llvm_term w3, llvm_term w4, llvm_term w5, llvm_term w6, llvm_term w7, llvm_term w8, llvm_term w9, llvm_term w10, llvm_term w11, llvm_term w12, llvm_term w13, llvm_term w14, llvm_term w15, kp, llvm_term {{ 16 : [64] }} ];
+    let r = {{ sixteen [a, b, c, d, e, f, g, h] (kws16 k [w0, w1, w2, w3, w4, w5, w6, w7, w8, w9, w10, w11, w12, w13, w14, w15]) }};
+    llvm_points_to ap (llvm_term {{ r @ 0 }});
+    llvm_points_to bp (llvm_term {{ r @ 1 }});
+    llvm_points_to cp (llvm_term {{ r @ 2 }});
+    llvm_points_to dp (llvm_term {{ r @ 3 }});
+    llvm_points_to ep (llvm_term {{ r @ 4 }});
+    llvm_points_to fp (llvm_term {{ r @ 5 }});
+    llvm_points_to gp (llvm_term {{ r @ 6 }});
+    llvm_points_to hp (llvm_term {{ r @ 7 }});
+    llvm_points_to x0p (llvm_term {{ xBefore r }});
+    llvm_points_to x1p (llvm_term {{ xLast r }});
+};
+
+// sha512_sched(&w0, w1, w9, w14): w0 becomes the next schedule word.
+let sched_spec = do {
+    (w0, w0p) <- word "w0";
+    w1 <- llvm_fresh_var "w1" i64;
+    w9 <- llvm_fresh_var "w9" i64;
+    w14 <- llvm_fresh_var "w14" i64;
+    llvm_execute_func [w0p, llvm_term w1, llvm_term w9, llvm_term w14];
+    llvm_points_to w0p (llvm_term {{ schedImpl w0 w1 w9 w14 }});
+};
+
+// sha512_blocks1(st, data, r): n blocks, the rotation counts in a local
+// copy or in goose's globals.
+let blocks1_spec n mem = do {
+    (soft, tab) <- frame_pre;
+    st <- llvm_fresh_var "st" (llvm_array 8 i64);
+    st_p <- llvm_alloc_aligned 1 (llvm_array 8 i64);
+    llvm_points_to st_p (llvm_term st);
+    (data, data_p) <- array_in "data" (eval_int {{ `n * 128 : [64] }}) byte;
+    rp <- if mem then return (glob "bignum_SHA512_ROT_MEM_g6") else rot;
+    llvm_execute_func [st_p, data_p, llvm_term {{ `n * 128 : [64] }}, rp];
+    llvm_points_to st_p (llvm_term {{ compressBlocksImpl`{n} st (split data) }});
+    frame_post soft tab;
+};
+// ASSUMED: the CPU queries (C shims under them) and the FMA test.
+let no_sha_spec = do {
+    llvm_execute_func [];
+    llvm_return (llvm_term {{ 0 : [8] }});
+};
+let no_avx2_spec n = do {
+    st <- llvm_fresh_var "st" (llvm_array 8 i64);
+    st_p <- llvm_alloc_aligned 1 (llvm_array 8 i64);
+    llvm_points_to st_p (llvm_term st);
+    (data, data_p) <- array_in "data" (eval_int {{ `n * 128 : [64] }}) byte;
+    llvm_execute_func [st_p, data_p, llvm_term {{ `n * 128 : [64] }}];
+    llvm_points_to st_p (llvm_term st);
+    llvm_return (llvm_term {{ 0 : [64] }});
+};
+let rot_counts_spec = do {
+    llvm_execute_func [];
+    r <- llvm_fresh_var "r" byte;
+    llvm_postcond {{ r == 0 \/ r == 1 }};
+    llvm_return (llvm_term r);
+};
+// sha512_blocks(st, data): n blocks of data into st.
+let blocks_spec n = do {
+    (soft, tab) <- frame_pre;
+    st <- llvm_fresh_var "st" (llvm_array 8 i64);
+    st_p <- llvm_alloc_aligned 1 (llvm_array 8 i64);
+    llvm_points_to st_p (llvm_term st);
+    (data, data_p) <- array_in "data" (eval_int {{ `n * 128 : [64] }}) byte;
+    llvm_execute_func [st_p, data_p, llvm_term {{ `n * 128 : [64] }}];
+    llvm_points_to st_p (llvm_term {{ compressBlocksImpl`{n} st (split data) }});
+    frame_post soft tab;
+};
+srnd <- cstep "sha512_round" (llvm_verify md "bignum_sha512_round_g6" [] true round_spec (w4_unint_z3 []));
+s8 <- cstep "sha512_8" (llvm_verify md "bignum_sha512_8_g6" [srnd] true eight_spec (w4_unint_z3 ["newA", "newE"]));
+s16 <- cstep "sha512_16" (llvm_verify md "bignum_sha512_16_g6" [s8] true sixteen_spec (w4_unint_z3 ["eight"]));
+ssched <- cstep "sha512_sched" (llvm_verify md "bignum_sha512_sched_g6" [] true sched_spec (w4_unint_z3 []));
+sb1 <- for [(1, false), (2, false), (3, false), (1, true), (2, true), (3, true)] (\(n, mem) ->
+    cstep (str_concat "sha512_blocks1, blocks: " (show n)) (llvm_verify md "bignum_sha512_blocks1_g6_58" [s16, ssched] true (blocks1_spec n mem) (w4_unint_z3 ["sixteen", "schedImpl"])));
+no_sha <- llvm_unsafe_assume_spec md "cpu_hardware_sha512_g3" no_sha_spec;
+no_avx2 <- for [1, 2, 3] (\n -> llvm_unsafe_assume_spec md "cpu_sha512_blocks_avx2_g3_54" (no_avx2_spec n));
+rot_counts <- llvm_unsafe_assume_spec md "bignum_sha_rot_counts_g6" rot_counts_spec;
+sblocks <- for [1, 2, 3] (\n -> cstep (str_concat "sha512_blocks, blocks: " (show n))
+    (llvm_verify md "bignum_sha512_blocks_g6_47" (concat [no_sha, rot_counts] (concat no_avx2 sb1)) true (blocks_spec n) (w4_unint_z3 ["compressImpl"])));
+
+// Results that come back through goose's data stacks (gs_stks), from 0
+// up; each top is restored.
+let stacks n size = do {
+    llvm_alloc_global "gs_stks";
+    stks <- llvm_alloc (llvm_array n (llvm_alias "struct.gs_stack"));
+    llvm_points_to (llvm_global "gs_stks") stks;
+    bufs <- for (eval_list {{ [0 .. n - 1] : [n][8] }}) (\i -> do {
+        buf <- llvm_alloc (llvm_array size byte);
+        llvm_points_to (llvm_elem (llvm_elem stks (eval_int i)) 0) (llvm_elem buf 0);
+        return buf;
+    });
+    return (stks, bufs);
+};
+let stacks_post n stks bufs = do {
+    llvm_points_to (llvm_global "gs_stks") stks;
+    for (eval_list {{ [0 .. n - 1] : [n][8] }}) (\i ->
+        llvm_points_to (llvm_elem (llvm_elem stks (eval_int i)) 0) (llvm_elem (nth bufs (eval_int i)) 0));
+    return ();
+};
+
+/* -- ed_mul_base and the point formulas under it ----------------------------------- */
+
+// As proofs/ed25519_point.saw and ed25519_mul.saw specify them.
+dfsubl <- cstep "fe_sub_lazy" (llvm_verify md "bignum_fe_sub_lazy_g6" [] true (fe2_spec {{ feSubLazy }}) ec_tac);
+let ext_t name = llvm_alias name;
+let ext_in_t sname name = do {
+    a <- llvm_fresh_var (str_concat name "0") (llvm_array 5 i64);
+    b <- llvm_fresh_var (str_concat name "1") (llvm_array 5 i64);
+    c <- llvm_fresh_var (str_concat name "2") (llvm_array 5 i64);
+    d <- llvm_fresh_var (str_concat name "3") (llvm_array 5 i64);
+    p <- llvm_alloc_readonly_aligned 1 (ext_t sname);
+    llvm_points_to p (llvm_struct_value [fe_val a, fe_val b, fe_val c, fe_val d]);
+    return ({{ (a, b, c, d) }}, p);
+};
+let three_in sname name = do {
+    a <- llvm_fresh_var (str_concat name "0") (llvm_array 5 i64);
+    b <- llvm_fresh_var (str_concat name "1") (llvm_array 5 i64);
+    c <- llvm_fresh_var (str_concat name "2") (llvm_array 5 i64);
+    p <- llvm_alloc_readonly_aligned 1 (ext_t sname);
+    llvm_points_to p (llvm_struct_value [fe_val a, fe_val b, fe_val c]);
+    return ({{ (a, b, c) }}, p);
+};
+let three_val r = llvm_struct_value [fe_val {{ r.0 }}, fe_val {{ r.1 }}, fe_val {{ r.2 }}];
+let pt = "struct.bignum_EdPoint_g6";
+let p1p1 = "struct.bignum_EdP1P1_g6";
+let to_p3_spec = do {
+    (x, xp) <- ext_in_t p1p1 "p";
+    out <- llvm_alloc_aligned 1 (ext_t pt);
+    llvm_execute_func [out, xp];
+    llvm_points_to out (ext_val {{ edToP3 x }});
+};
+let p3_to_p2_spec = do {
+    (x, xp) <- ext_in_t pt "p";
+    out <- llvm_alloc_aligned 1 (ext_t "struct.bignum_EdP2_g6");
+    llvm_execute_func [out, xp];
+    llvm_points_to out (three_val {{ edP3ToP2 x }});
+};
+let dbl_p1p1_spec = do {
+    (x, xp) <- three_in "struct.bignum_EdP2_g6" "p";
+    out <- llvm_alloc_aligned 1 (ext_t p1p1);
+    llvm_execute_func [out, xp];
+    llvm_points_to out (ext_val {{ edDblP1P1 x }});
+};
+let to_p2_spec = do {
+    (x, xp) <- ext_in_t p1p1 "p";
+    out <- llvm_alloc_aligned 1 (ext_t "struct.bignum_EdP2_g6");
+    llvm_execute_func [out, xp];
+    llvm_points_to out (three_val {{ edToP2 x }});
+};
+let mix_spec f = do {
+    (x, xp) <- ext_in_t pt "p";
+    (y, yp) <- three_in "struct.bignum_EdNiels_g6" "q";
+    out <- llvm_alloc_aligned 1 (ext_t p1p1);
+    llvm_execute_func [out, xp, yp];
+    llvm_points_to out (ext_val {{ f x y }});
+};
+let e_ops = ["feAdd", "feSq", "feSubLazy", "feSub", "feMul"];
+let fe_ovs = [dfmul, dfsq, dfadd, dfsub, dfsubl];
+stop3 <- cstep "ed_to_p3" (llvm_verify md "bignum_ed_to_p3_g6" fe_ovs true to_p3_spec (w4_unint_z3 e_ops));
+sp3p2 <- cstep "ed_p3_to_p2" (llvm_verify md "bignum_ed_p3_to_p2_g6" [] true p3_to_p2_spec (w4_unint_z3 []));
+sdblp <- cstep "ed_dbl_p1p1" (llvm_verify md "bignum_ed_dbl_p1p1_g6" fe_ovs true dbl_p1p1_spec (w4_unint_z3 e_ops));
+stop2 <- cstep "ed_to_p2" (llvm_verify md "bignum_ed_to_p2_g6" fe_ovs true to_p2_spec (w4_unint_z3 e_ops));
+smaddp <- cstep "ed_madd_p1p1" (llvm_verify md "bignum_ed_madd_p1p1_g6_92" fe_ovs true (mix_spec {{ edMaddP1P1 }}) (w4_unint_z3 e_ops));
+
+// ct_barrier_u32: ASSUMED to return its input (an empty inline asm).
+let barrier_spec = do {
+    v <- llvm_fresh_var "v" i32;
+    llvm_execute_func [llvm_term v];
+    llvm_return (llvm_term v);
+};
+sbarrier <- llvm_unsafe_assume_spec md "bignum_ct_barrier_u32_g6" barrier_spec;
+let u32_fn1_spec f = do { x <- llvm_fresh_var "x" i32; llvm_execute_func [llvm_term x]; llvm_return (llvm_term {{ f x }}); };
+let u32_fn2_spec f = do { a <- llvm_fresh_var "a" i32; b <- llvm_fresh_var "b" i32; llvm_execute_func [llvm_term a, llvm_term b]; llvm_return (llvm_term {{ f a b }}); };
+siszero <- cstep "ct_is_zero_u32" (llvm_verify md "bignum_ct_is_zero_u32_g6" [sbarrier] true (u32_fn1_spec {{ ctIsZero }}) (w4_unint_z3 []));
+scteq <- cstep "ct_eq_u32" (llvm_verify md "bignum_ct_eq_u32_g6" [siszero] true (u32_fn2_spec {{ ctEq }}) (w4_unint_z3 ["ctIsZero"]));
+let select_spec = do {
+    (f, fp) <- fe_in "f";
+    (g, gp) <- fe_in "g";
+    mm <- llvm_fresh_var "mask" i64;
+    out <- llvm_alloc_aligned 1 fe_t;
+    llvm_execute_func [out, fp, gp, llvm_term mm];
+    llvm_points_to out (fe_val {{ feSelect f g mm }});
+};
+sfsel <- cstep "fe_select" (llvm_verify md "bignum_fe_select_g6" [] true select_spec (w4_unint_z3 []));
+let scalar_in name = do {
+    k <- llvm_fresh_var name (llvm_array 32 byte);
+    kp <- llvm_alloc_readonly_aligned 1 (llvm_array 32 byte);
+    llvm_points_to kp (llvm_term k);
+    return (k, kp);
+};
+let digits_spec = do {
+    (k, kp) <- scalar_in "k";
+    llvm_precond {{ k @ 31 < 128 }};
+    out <- llvm_alloc_aligned 1 (llvm_alias "struct.a64_i64");
+    llvm_execute_func [kp, llvm_term {{ 32 : [64] }}, out];
+    llvm_points_to out (llvm_struct_value [llvm_term {{ edDigits k }}]);
+    llvm_postcond {{ all (\d -> d <=$ 8 /\ d >=$ -8) (edDigits k) }};
+};
+sdigits <- cstep "ed_digits" (llvm_verify md "bignum_ed_digits_g6" [] true digits_spec (w4_unint_bitwuzla []));
+let base_select_spec i = do {
+    (soft, tab) <- frame_pre;
+    e <- llvm_fresh_var "e" i64;
+    llvm_precond {{ e <=$ 8 /\ e >=$ -8 }};
+    gsp <- llvm_fresh_var "gs_sp" i64;
+    out <- llvm_alloc_aligned 1 (llvm_alias "struct.bignum_EdNiels_g6");
+    llvm_execute_func [out, llvm_term {{ `i : [64] }}, llvm_term e, llvm_term gsp];
+    frame_post soft tab;
+    llvm_points_to out (three_val {{ edBaseSelect tab `i e }});
+};
+sbsels <- for (eval_list {{ [0 .. 31] : [32][8] }}) (\ii -> do {
+    let i = eval_int ii;
+    cstep (str_concat "ed_base_select, row " (show i)) (llvm_verify md "bignum_ed_base_select_g6" [scteq, sfsel, dfneg] true (base_select_spec i) (w4_unint_z3 ["ctEq", "feSelect", "feNeg"]));
+});
+let mul_unint = ["edMaddP1P1", "edToP3", "edToP2", "edP3ToP2", "edDblP1P1", "edDigits", "edBaseSelect", "ctEq"];
+let mul_base_spec = do {
+    (soft, tab) <- frame_pre;
+    (k, kp) <- scalar_in "k";
+    llvm_precond {{ k @ 31 < 128 }};
+    gsp <- llvm_fresh_var "gs_sp" i64;
+    out <- llvm_alloc_aligned 1 (ext_t pt);
+    llvm_execute_func [out, kp, llvm_term {{ 32 : [64] }}, llvm_term gsp];
+    frame_post soft tab;
+    llvm_points_to out (ext_val {{ edMulBaseL tab k }});
+};
+smulbase <- cstep "ed_mul_base" (llvm_verify md "bignum_ed_mul_base_g6" (concat [sdigits, smaddp, stop3, sp3p2, sdblp, stop2] sbsels) true mul_base_spec (w4_unint_z3 mul_unint));
+
+/* -- the scalars mod L (as proofs/ed25519_scalar.saw) ------------------------------ */
+
+let limbs_t = llvm_alias "struct.a4_u64";
+let limbs_val x = llvm_struct_value [llvm_term x];
+let limbs_in name = do {
+    x <- llvm_fresh_var name (llvm_array 4 i64);
+    p <- llvm_alloc_readonly_aligned 1 limbs_t;
+    llvm_points_to p (limbs_val x);
+    return (x, p);
+};
+let carry_spec f = do {
+    a <- llvm_fresh_var "a" i64;
+    b <- llvm_fresh_var "b" i64;
+    c <- llvm_fresh_var "c" i64;
+    k <- llvm_alloc_aligned 1 i64;
+    llvm_execute_func [llvm_term a, llvm_term b, llvm_term c, k];
+    llvm_points_to k (llvm_term {{ (f a b c).1 }});
+    llvm_return (llvm_term {{ (f a b c).0 }});
+};
+sac3 <- cstep "cpu::add_carry, any carry in" (llvm_verify md "cpu_add_carry_g3" [] true (carry_spec {{ addCarry3 }}) (w4_unint_z3 []));
+ssb3 <- cstep "cpu::sub_borrow" (llvm_verify md "cpu_sub_borrow_g3" [] true (carry_spec {{ subBorrow3 }}) (w4_unint_z3 []));
+let cond_sub_spec = do {
+    (soft, tab) <- frame_pre;
+    x <- llvm_fresh_var "r" (llvm_array 4 i64);
+    rp <- llvm_alloc_aligned 1 limbs_t;
+    llvm_points_to rp (limbs_val x);
+    hi <- llvm_fresh_var "hi" i64;
+    llvm_execute_func [rp, llvm_term hi];
+    frame_post soft tab;
+    llvm_points_to rp (limbs_val {{ scCondSub x hi }});
+};
+let limbs2_spec f = do {
+    (soft, tab) <- frame_pre;
+    (a, ap) <- limbs_in "a";
+    (b, bp) <- limbs_in "b";
+    out <- llvm_alloc_aligned 1 limbs_t;
+    llvm_execute_func [out, ap, bp];
+    frame_post soft tab;
+    llvm_points_to out (limbs_val {{ f a b }});
+};
+let mul_glob_spec f c = do {
+    (soft, tab) <- frame_pre;
+    (a, ap) <- limbs_in "a";
+    out <- llvm_alloc_aligned 1 limbs_t;
+    llvm_execute_func [out, ap, glob f];
+    frame_post soft tab;
+    llvm_points_to out (limbs_val {{ scMontMul a c }});
+};
+let load_spec = do {
+    (b, bp) <- scalar_in "b";
+    out <- llvm_alloc_aligned 1 limbs_t;
+    llvm_execute_func [out, bp, llvm_term {{ 32 : [64] }}];
+    llvm_points_to out (limbs_val {{ scLoad b }});
+};
+let store_spec = do {
+    (a, ap) <- limbs_in "a";
+    out <- llvm_alloc_aligned 1 (llvm_alias "struct.a32_u8");
+    llvm_execute_func [out, ap];
+    llvm_points_to (llvm_field out "e") (llvm_term {{ scStore a }});
+};
+let reduce_spec n = do {
+    (soft, tab) <- frame_pre;
+    (x, xp) <- array_in "x" n byte;
+    out <- llvm_alloc_aligned 1 (llvm_alias "struct.a32_u8");
+    llvm_execute_func [out, xp, llvm_term {{ `n : [64] }}];
+    frame_post soft tab;
+    llvm_points_to (llvm_field out "e") (llvm_term {{ edReduceL`{n} x }});
+};
+let muladd_spec = do {
+    (soft, tab) <- frame_pre;
+    (r, rp) <- scalar_in "r";
+    (k, kp) <- scalar_in "k";
+    (a, ap) <- scalar_in "a";
+    out <- llvm_alloc_aligned 1 (llvm_alias "struct.a32_u8");
+    let n32 = llvm_term {{ 32 : [64] }};
+    llvm_execute_func [out, rp, n32, kp, n32, ap, n32];
+    frame_post soft tab;
+    llvm_points_to (llvm_field out "e") (llvm_term {{ edMulAddL r k a }});
+};
+let row_tac = w4_unint_z3 ["mulWide", "addCarry3", "subBorrow3", "condSub64"];
+let sc_tac = w4_unint_z3 ["mulWide", "addCarry3", "subBorrow3", "scCondSub", "scMontMul", "scAdd", "scLoad", "scStore"];
+sscs <- cstep "sc_cond_sub" (llvm_verify md "bignum_sc_cond_sub_g6" [ssb3] true cond_sub_spec (w4_unint_z3 ["subBorrow3"]));
+smm <- cstep "sc_mont_mul" (llvm_verify md "bignum_sc_mont_mul_g6_30" [dmw, sac3, sscs] true (limbs2_spec {{ scMontMul }}) row_tac);
+smm_r <- cstep "sc_mont_mul by SC_R" (llvm_verify md "bignum_sc_mont_mul_g6_30" [dmw, sac3, sscs] true (mul_glob_spec "bignum_SC_R_g6" {{ scR }}) row_tac);
+smm_r2 <- cstep "sc_mont_mul by SC_R2" (llvm_verify md "bignum_sc_mont_mul_g6_30" [dmw, sac3, sscs] true (mul_glob_spec "bignum_SC_R2_g6" {{ scR2 }}) row_tac);
+sadd <- cstep "sc_add" (llvm_verify md "bignum_sc_add_g6" [sac3, sscs] true (limbs2_spec {{ scAdd }}) row_tac);
+sld <- cstep "sc_load" (llvm_verify md "bignum_sc_load_g6_29" [] true load_spec (w4_unint_z3 []));
+sst <- cstep "sc_store" (llvm_verify md "bignum_sc_store_g6" [] true store_spec (w4_unint_z3 []));
+zero_hi <- cstep "the high half of 32 bytes, times R^2 / R" (prove_print (w4_unint_z3 []) {{ scMontMul (scLoad zero) scR2 == zero }});
+sred <- for [32, 64] (\n -> cstep (str_concat "ed_reduce, bytes: " (show n))
+    (llvm_verify md "bignum_ed_reduce_g6_28" [smm_r, smm_r2, sadd, sld, sst] true (reduce_spec n) (do { goal_insert zero_hi; sc_tac; })));
+smuladd <- cstep "ed_muladd" (llvm_verify md "bignum_ed_muladd_g6_37" [smm, smm_r2, sadd, sld, sst] true muladd_spec sc_tac);
+
+/* -- ed_expand and ed_hram ----------------------------------------------------------- */
+
+// ed_expand(seed, &prefix, gs_sp): SHA-512 of the seed on data stack 0,
+// its halves, the first clamped.
+let expand_spec = do {
+    (soft, tab) <- frame_pre;
+    (stks, bufs) <- stacks 4 4096;
+    (seed, sp) <- scalar_in "seed";
+    out <- llvm_alloc_aligned 1 (llvm_alias "struct.a32_u8");
+    pre <- llvm_alloc_aligned 1 (llvm_alias "struct.a32_u8");
+    llvm_execute_func [out, sp, llvm_term {{ 32 : [64] }}, pre, llvm_term {{ 0 : [64] }}];
+    frame_post soft tab;
+    stacks_post 4 stks bufs;
+    llvm_points_to (llvm_field out "e") (llvm_term {{ (expandL seed).0 }});
+    llvm_points_to (llvm_field pre "e") (llvm_term {{ (expandL seed).1 }});
+};
+sexpand <- cstep "ed_expand" (llvm_verify md "bignum_ed_expand_g6" sblocks true expand_spec (w4_unint_z3 ["compressImpl"]));
+
+// ed_hram's result is below L, so ed_mul_base's assert holds of r: a
+// postcondition of ed_hram, proved by rewriting with this (true for every
+// input), from ed_reduce's value (proofs/ed25519_scalar.saw, cited) and
+// L < 2^255.
+let cite file goal = prove_print (admit file) goal;
+reduce64 <- cite "proofs/ed25519_scalar.saw: ed_reduce is x mod L, 64 bytes (reduceOK)" {{ \(x : [64][8]) -> reduceOK x }};
+red_top0 <- step "ed_reduce's top byte is below 128" (do {
+    x <- goal_intro "x";
+    goal_insert_and_specialize reduce64 [x];
+    unfolding ["redTop", "reduceOK", "leI"];
+    w4_unint_z3 ["edReduceL"];
+  }) {{ \(x : [64][8]) -> redTop x }};
+red_top <- step "  as a rewrite" (do { x <- goal_intro "x"; goal_insert_and_specialize red_top0 [x]; w4_unint_z3 ["redTop"]; }) {{ \(x : [64][8]) -> redTop x == True }};
+
+// A slice of n bytes; an empty one may point anywhere.
+let slice_in name n = if eval_bool {{ `n == (0 : [16]) }} then (do { p <- llvm_fresh_pointer byte; return ({{ zero : [n][8] }}, p); }) else array_in name n byte;
+
+// ed_hram(dom = "", a, b, c, gs_sp = 0): SHA-512 of a || b || c, reduced
+// mod L. Signing's two shapes: prefix || M ("" for c) and R || A || M.
+let hram_spec na nb nc = do {
+    (soft, tab) <- frame_pre;
+    (stks, bufs) <- stacks 4 4096;
+    dp <- llvm_fresh_pointer byte;
+    (a, ap) <- slice_in "a" na;
+    (b, bp) <- slice_in "b" nb;
+    (c, cp) <- slice_in "c" nc;
+    out <- llvm_alloc_aligned 1 (llvm_alias "struct.a32_u8");
+    llvm_execute_func [out, dp, llvm_term {{ 0 : [64] }}, ap, llvm_term {{ `na : [64] }}, bp, llvm_term {{ `nb : [64] }},
+                       cp, llvm_term {{ `nc : [64] }}, llvm_term {{ 0 : [64] }}];
+    frame_post soft tab;
+    stacks_post 4 stks bufs;
+    let r = if eval_bool {{ `nc == (0 : [16]) }} then {{ edReduceL (hash512I (a # b)) }} else {{ edReduceL (hash512I (a # b # c)) }};
+    llvm_points_to (llvm_field out "e") (llvm_term r);
+    llvm_postcond (if eval_bool {{ `nc == (0 : [16]) }} then {{ redTop (hash512I (a # b)) }} else {{ redTop (hash512I (a # b # c)) }});
+};
+let hram_at na nb nc = cstep (str_concat "ed_hram, bytes: " (str_concat (show na) (str_concat " + " (str_concat (show nb) (str_concat " + " (show nc))))))
+    (llvm_verify md "bignum_ed_hram_g6_104" (concat sblocks sred) true (hram_spec na nb nc) (do { simplify (addsimps [red_top] empty_ss); goal_eval_unint ["compressImpl", "edReduceL"]; w4_unint_z3 ["compressImpl", "edReduceL"]; }));
+
+/* -- ed25519_public and ed25519_sign --------------------------------------------- */
+
+let public_spec = do {
+    (soft, tab) <- frame_pre;
+    (stks, bufs) <- stacks 4 4096;
+    (seed, sp) <- scalar_in "seed";
+    out <- llvm_alloc_aligned 1 (llvm_alias "struct.a32_u8");
+    llvm_execute_func [out, sp, llvm_term {{ 32 : [64] }}, llvm_term {{ 0 : [64] }}];
+    frame_post soft tab;
+    stacks_post 4 stks bufs;
+    llvm_points_to (llvm_field out "e") (llvm_term {{ publicL tab seed }});
+};
+let top_un = ["edMulBaseL", "edEncodeL", "edReduceL", "edMulAddL", "hash512I"];
+spublic <- cstep "ed25519_public" (llvm_verify md "bignum_ed25519_public_g6" [sexpand, smulbase, denc] true public_spec
+    (do { goal_eval_unint top_un; w4_unint_z3 top_un; }));
+
+let sign_spec n = do {
+    (soft, tab) <- frame_pre;
+    (stks, bufs) <- stacks 4 4096;
+    (seed, sp) <- scalar_in "seed";
+    (msg, mp) <- slice_in "msg" n;
+    out <- llvm_alloc_aligned 1 (llvm_alias "struct.a64_u8");
+    llvm_execute_func [out, sp, llvm_term {{ 32 : [64] }}, mp, llvm_term {{ `n : [64] }}, llvm_term {{ 0 : [64] }}];
+    frame_post soft tab;
+    stacks_post 4 stks bufs;
+    llvm_points_to (llvm_field out "e") (llvm_term {{ signL tab seed msg }});
+};
+let sign_at n = do {
+    h1 <- hram_at 32 n 0;
+    h2 <- hram_at 32 32 n;
+    cstep (str_concat "ed25519_sign, message bytes: " (show n)) (llvm_verify md "bignum_ed25519_sign_g6"
+        (concat [sexpand, smulbase, denc, h1, h2, smuladd] sred) true (sign_spec n)
+        (do { goal_eval_unint top_un; w4_unint_z3 top_un; }));
+};
+
+// Message lengths around SHA-512's block (128 bytes) and its padding
+// limit (111), up to 447 (R || A || M of 511 bytes, the longest
+// ed25519_sign_rfc covers). (The empty message is left out: its goal did
+// not finish in 25 minutes, where the others take seconds.)
+for [1, 2, 31, 32, 33, 63, 64, 65, 100, 111, 112, 127, 128, 129, 200, 255, 256, 300, 383, 384, 447] (\n -> sign_at n);
+
+print "Proved: the C of ed25519_public computes publicL, and the C of ed25519_sign computes signL at the message lengths above, for any table ED_BTAB (Ed25519Sign.cry; ed25519_sign_rfc.saw proves them RFC 8032's for a table holding the multiples of B, which ED_BTAB does); given mulInt, and ASSUMING the CPU queries (no SHA-512 instructions, no AVX2), the FMA test's boolean and ct_barrier_u32";

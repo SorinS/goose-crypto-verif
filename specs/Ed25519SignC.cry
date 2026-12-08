@@ -1,0 +1,11 @@
+/*
+ * A fact proofs/ed25519_sign.saw states of ed_hram's result, so that
+ * ed_mul_base's assert (k[31] < 128) is known to hold of r.
+ */
+module Ed25519SignC where
+
+import Ed25519Scalar (edReduceL)
+
+// ed_reduce's result's top byte is below 128 (it is below L).
+redTop : [64][8] -> Bit
+redTop x = edReduceL x @ 31 < 128
