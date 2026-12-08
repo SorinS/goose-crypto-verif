@@ -7,3 +7,5 @@
 :eval baseOK
 :eval orderOK
 :eval tableCheck
+:eval bnafCheck
+:eval bnaf128Check
