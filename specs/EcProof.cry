@@ -1,0 +1,66 @@
+/*
+ * What EcLimbs.cry's forms compute, at any width n, as integers (the
+ * values of the limbs, MontProof.cry's valN): fx_add_mod and fx_sub_mod
+ * for inputs below the modulus, and the conversions between bytes and
+ * limbs. The curves' proofs (proofs/p384_field.saw) instantiate them at
+ * their widths and moduli and go on to Z p.
+ *
+ * The steps' integer meanings are MontProof.cry's (addCarryI, subBorrowJ,
+ * subRowI, condSubI, proved in proofs/mont_common.saw); here they are
+ * chained into rows.
+ */
+module EcProof where
+
+import Poly1305Proof (ti)
+import MontLimbs (addCarry3, subBorrow3, condSub64, subRow)
+import MontProof (valN, stateVal)
+import EcLimbs
+
+/* -- addition and subtraction --------------------------------------------------------- */
+
+// add_carry in a chain, its carry in already 0 or 1.
+addCarryJ : [64] -> [64] -> [64] -> Bit
+addCarryJ a b c = ti c <= 1 ==> (ti s + 2 ^^ 64 * ti k == ti a + ti b + ti c /\ ti k <= 1)
+  where (s, k) = addCarry3 a b c
+
+// A row of additions: the sum and the carry above it.
+addRowI : {n} (fin n) => [n][64] -> [n][64] -> Bit
+addRowI a b = valN s + 2 ^^ (64 * `n) * ti c == valN a + valN b /\ ti c <= 1
+  where (s, c) = addRow a b
+
+// A limb of p masked by 0 - borrow, borrow 0 or 1.
+maskLimb : [64] -> [64] -> Bit
+maskLimb k y = k <= 1 ==> y && (0 - k) == (if k == 1 then y else 0)
+
+maskPI : {n} (fin n) => [n][64] -> [64] -> Bit
+maskPI p k = ti k <= 1 ==> valN (maskP p k) == (if ti k == 1 then valN p else 0)
+
+// fx_add_mod and fx_sub_mod at any width: for a and b below m, a + b and
+// a - b brought back below m.
+fxAddI : {n} (fin n) => [n][64] -> [n][64] -> [n][64] -> Bit
+fxAddI a b m = (valN a < valN m /\ valN b < valN m) ==>
+    valN (fxAdd a b m) == (if valN a + valN b >= valN m then valN a + valN b - valN m else valN a + valN b)
+
+fxSubI : {n} (fin n) => [n][64] -> [n][64] -> [n][64] -> Bit
+fxSubI a b m = (valN a < valN m /\ valN b < valN m) ==>
+    valN (fxSub a b m) == (if valN a >= valN b then valN a - valN b else valN a - valN b + valN m)
+
+/* -- bytes ------------------------------------------------------------------------- */
+
+// The value of limbs is the number they make.
+valJoin : {n} (fin n) => [n][64] -> Bit
+valJoin f = valN f == ti (join (reverse f))
+
+// limbs_from_be then load64: the bytes' big-endian value; store64 then
+// be_from_limbs: the value's big-endian bytes (n 64-bit limbs, 8n bytes).
+fromBytesBV : {n} (fin n) => [8 * n][8] -> Bit
+fromBytesBV s = join (reverse (load64`{n} (fromBe`{2 * n} s))) == join s
+
+toBytesBV : {n} (fin n) => [n][64] -> Bit
+toBytesBV f = join (toBe`{2 * n} (store64 f)) == join (reverse f)
+
+fromBytesInt : {n} (fin n) => [8 * n][8] -> Bit
+fromBytesInt s = valN (load64`{n} (fromBe`{2 * n} s)) == ti (join s)
+
+toBytesInt : {n} (fin n) => [n][64] -> Bit
+toBytesInt f = ti (join (toBe`{2 * n} (store64 f))) == valN f
