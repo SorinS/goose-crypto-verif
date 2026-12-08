@@ -254,10 +254,20 @@ let mul_row_at n k i mr = step (str_concat "  a row of ct_mul: " (show i)) (do {
 let mul_zero_at n k i = step (str_concat "  the limb row i carries into is zero: " (show i)) (do {
     unfolding ["ctMulStates", "ctMulRow"]; w4_unint_z3 ["mulRowS"];
   }) {{ \(a : [k][32]) (b : [n][32]) -> (ctMulStates a b @ (`i : [64])) @ ((`i : [64]) + `n) == 0 }};
+// The rows chained with the states kept opaque: each state is the row
+// applied to the one before (a lemma per row, by unfolding), so that the
+// chain's goal holds no nested rows.
+pr_def <- step "pr is the product" (do { unfolding ["pr"]; w4_unint_z3 []; }) {{ \x y -> pr x y == x * y }};
+let mul_step_at n k i = step (str_concat "  a state is the row applied to the one before: " (show i)) (do {
+    unfolding ["ctMulStates"]; w4_unint_z3 ["ctMulRow"];
+  }) {{ \(a : [k][32]) (b : [n][32]) -> ctMulStates a b @ ((`i : [64]) + 1) == ctMulRow b (ctMulStates a b @ (`i : [64])) (a @ (`i : [64])) `i }};
 let ct_mul_i n k mr dr vs = do {
     rows <- for (eval_list {{ [0 .. k - 1] : [k][64] }}) (\i -> mul_row_at n k (eval_int i) mr);
     zs <- for (eval_list {{ [0 .. k - 1] : [k][64] }}) (\i -> mul_zero_at n k (eval_int i));
+    sts <- for (eval_list {{ [0 .. k - 1] : [k][64] }}) (\i -> mul_step_at n k (eval_int i));
     vz <- step "zero's value" (do { unfolding ["val32", "ti"]; w4_unint_z3 []; }) {{ val32 (zero : [k + n][32]) == 0 }};
+    s0 <- step "the first state is zero" (do { unfolding ["ctMulStates"]; w4_unint_z3 ["ctMulRow"]; })
+        {{ \(a : [k][32]) (b : [n][32]) -> ctMulStates a b @ (0 : [64]) == zero }};
     lst <- step "ct_mul is its last state" (do { unfolding ["ctMulC", "ctMulStates"]; w4_unint_z3 ["ctMulRow"]; })
         {{ \(a : [k][32]) (b : [n][32]) -> ctMulC a b == ctMulStates a b ! 0 }};
     step (str_concat "ct_mul's value, limbs: " (show k)) (do {
@@ -266,14 +276,17 @@ let ct_mul_i n k mr dr vs = do {
             let ii = eval_int i;
             goal_insert_and_specialize (nth rows ii) [b, {{ ctMulStates a b @ i }}, {{ a @ i }}];
             goal_insert_and_specialize (nth zs ii) [a, b];
+            goal_insert_and_specialize (nth sts ii) [a, b];
         });
         goal_insert vz;
+        goal_insert_and_specialize s0 [a, b];
         goal_insert_and_specialize lst [a, b];
         goal_insert_and_specialize dr [{{ map ti a }}, {{ val32 b }}];
         goal_insert_and_specialize vs [a];
-        unfolding ["ctMulI", "ctMulStates", "ctMulRowI", "distribR32", "sumW32", "pr"];
+        goal_insert_and_specialize pr_def [{{ val32 a }}, {{ val32 b }}];
+        unfolding ["ctMulI", "ctMulRowI", "distribR32", "sumW32"];
         beta_reduce_goal;
-        w4_unint_z3 ["ti", "val32", "ctMulRow", "ctMulC"];
+        w4_unint_z3 ["ti", "val32", "ctMulRow", "ctMulC", "ctMulStates", "pr"];
       }) {{ \(a : [k][32]) (b : [n][32]) -> ctMulI a b }};
 };
 
