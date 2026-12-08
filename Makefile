@@ -25,13 +25,13 @@ export PATH := $(abspath $(SAW_HOME))/bin:$(PATH)
 endif
 SAW ?= saw
 
-QUICK := chacha20 sha256 sha256_hash sha256_hash_fips sha512 sha512_hash sha512_hash_fips sha1 sha1_hash sha1_hash_fips poly1305_fips keccak mlkem mlkem_cbd mlkem_rej x25519_field p256_field p256_point p256_pow p256_scalar p256_mul x25519_inv ed25519_point p256_prime p256_ecdh_fips mont mont_exp_pub mont_modexp mul_int ed25519_codec ed25519_codec_rfc ed25519_scalar p256_ninv p256_curve p256_ecdsa_sign_fips hmac_sha512_3
+QUICK := chacha20 sha256 sha256_hash sha256_hash_fips sha512 sha512_hash sha512_hash_fips sha1 sha1_hash sha1_hash_fips poly1305_fips keccak mlkem mlkem_cbd mlkem_rej x25519_field p256_field p256_point p256_pow p256_scalar p256_mul x25519_inv ed25519_point p256_prime p256_ecdh_fips mont mont_exp_pub mont_modexp mul_int ed25519_codec ed25519_codec_rfc ed25519_scalar p256_ninv p256_curve p256_ecdsa_sign_fips hmac_sha512_3 sha224_hash sha224_hash_fips
 SLOW := sha512_hash_lengths chacha20_aead sha3 mlkem_hash mlkem_ntt mlkem_basemul mlkem_kpke mlkem_kpke_fips mlkem_kem mlkem_kem_fips x25519 ed25519_mul ed25519_group p256_smul p256_ecdh mont_rsa mont_exp mont_exp_rsa mont_exp_rsa_c mont_r2 rsa_public ffdh mont32 rsa_crt rsa_pkcs1 mont_rsa4k ed25519_sign_rfc ed25519_sign_rfc2 ed25519_sign_rfc3 ed25519_sign_rfc4 ed25519_sign ed25519_verify p256_wnaf p256_mul2 p256_ecdsa p256_wnaf_value p256_ecdsa_fips rsa_private ffdh_full rsa_sign rsa_pss rsa_pss_sign rsa_oaep p256_ecdsa_sign
 PROOFS := $(QUICK) $(SLOW)
 
 # The harnesses whose proofs need every function kept a function: built at
 # goose's -O0 as well as with --no-inline-fns.
-O0_HARNESSES := chacha20h ed25519 ed25519d kem0 p256 sha1h sha256h sha512h x25519 mont rsa hmac3h
+O0_HARNESSES := chacha20h ed25519 ed25519d kem0 p256 sha1h sha256h sha512h x25519 mont rsa hmac3h sha224h
 
 .PHONY: help quick all list status bitcode clean $(PROOFS)
 
@@ -91,6 +91,8 @@ list:
 	row sha256           $(call group,sha256)           "7 s"      "SHA-256's compression (C) against FIPS 180-4"; \
 	row sha256_hash      $(call group,sha256_hash)      "35 s"     "SHA-256 and HMAC-SHA-256 whole (C) against their Cryptol forms"; \
 	row sha256_hash_fips $(call group,sha256_hash_fips) "2 min"    "SHA-256 and HMAC-SHA-256 (Cryptol) against cryptol-specs"; \
+	row sha224_hash      $(call group,sha224_hash)      "25 s"     "SHA-224 and HMAC-SHA-224 whole (C) against their Cryptol forms"; \
+	row sha224_hash_fips $(call group,sha224_hash_fips) "1 min"    "SHA-224 and HMAC-SHA-224 (Cryptol) against cryptol-specs"; \
 	row sha512           $(call group,sha512)           "30 s"     "SHA-512's compression (C) against FIPS 180-4 (SHA-384 and SHA-512/t's too)"; \
 	row sha512_hash      $(call group,sha512_hash)      "2 min"    "SHA-512, -384, -512/224, -512/256, HMAC-SHA-512/384 whole (C) against their Cryptol forms"; \
 	row sha512_hash_fips $(call group,sha512_hash_fips) "7 min"    "SHA-512, -384, -512/224, -512/256, HMAC-SHA-512/384, hmac_sha512_3's forms (Cryptol) against cryptol-specs"; \

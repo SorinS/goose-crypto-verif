@@ -25,6 +25,13 @@ Copyright Galois Inc., BSD 3-Clause (LICENSE, beside this file).
   `Primitive/Keyless/Hash/HashInterface.cry`) were added for
   `specs/P256EcdsaCheck.cry`, which tests P-256 ECDSA verification
   against it, from the same source.
+- `Primitive/Keyless/Hash/SHA2/Instantiations/SHA224.cry` was added for
+  `specs/SHA224Hash.cry` (and `specs/HMAC_SHA224.cry`, which instantiates
+  the HMAC specification with it), and
+  `Primitive/Symmetric/Cipher/Authenticated/ChaChaPolyCryptolIETF.md` (the
+  literate RFC 7539, its AEAD decryption among it) with the
+  `Common/OptionUtils.cry` it imports for `specs/ChaCha20AeadCheck.cry`,
+  which checks RFC 8439's decryption against it, from the same source.
 - To update: copy the same paths from a newer cryptol-specs, rerun the
   proofs, and refresh the hashes below (`shasum -a 256`).
 
@@ -66,4 +73,7 @@ f0cce5030aab00944a67dfde02e187bae692ee091bd334c7378813acba36d7b2  Common/utils.c
 68fef469afe24b84c965db7f844dd3b5a67e7059080089afa81b76e87bd3652a  Primitive/Asymmetric/Signature/ECDSA/Instantiations/ECDSA_P256_SHA256.cry
 3f1aa6e8f0a8fd0e12a1868556f5a378fd622d56b594d7365cf74e774d524f14  Common/EC/ECInterface.cry
 9096d9f835b83fae4d00942f77face2c44ca6ab1d2fdb31676b1e955c5437ad8  Primitive/Keyless/Hash/HashInterface.cry
+53cccc7ab55b1fd7dc12e6667d68f84052bb1fbcb5036b8a9004f7dfa03fb4c4  Primitive/Keyless/Hash/SHA2/Instantiations/SHA224.cry
+0fc6011b29bc5be3862812196b71441a78b9a3c49719b744658fe06aab50e7be  Primitive/Symmetric/Cipher/Authenticated/ChaChaPolyCryptolIETF.md
+0d0aa8f6467f71555c11dd719b15da7591534e79558a1620de5eab8035991f79  Common/OptionUtils.cry
 ```
