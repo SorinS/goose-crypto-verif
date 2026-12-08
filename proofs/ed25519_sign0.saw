@@ -1,0 +1,8 @@
+// ed25519_sign with the empty message, on its own (proofs/ed25519_sign.saw
+// covers the other lengths; this goal took longer than all of them).
+//
+// Build: GOOSE_FLAGS="--no-inline-fns -O0" scripts/bitcode.sh ed25519d
+
+include "ed25519_sign_common.saw";
+sign_at 0;
+print "Proved: the C of ed25519_sign computes signL for the empty message (as proofs/ed25519_sign.saw at the other lengths)";
