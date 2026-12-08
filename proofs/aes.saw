@@ -1,0 +1,246 @@
+// AES in C (FIPS 197; goose-crypto's bignum/aes.goose, the bitsliced
+// code): the key schedule aes_init for 16-, 24- and 32-byte keys, and
+// aes_encrypt_block and aes_decrypt_block for AES-128, AES-192 and
+// AES-256, compute specs/AesImpl.cry's keySchedule, encryptBlockSk and
+// decryptBlockSk, which proofs/aes_fips.saw proves to be cryptol-specs' AES
+// key expansion, cipher and inverse cipher. Each C function is proved
+// against its Cryptol form with the ones below it as overrides.
+//
+// aes_init picks the CPU's AES instructions where cpu::hardware_aes() says
+// they are there; that query is ASSUMED to answer false (a CPU without AES
+// instructions), as the SHA proofs assume theirs, and the instruction path
+// (aes.goose's aes_hw_*, cpu.h's AES-NI and ARMv8 kernels) is tested, not
+// proved. (aes_use_hw's `&& !aes_soft_only` is not in the C: nothing in
+// the program sets aes_soft_only, and goose folds it to false.) The block
+// functions are proved for keys whose hw field is 0, which aes_init then
+// makes.
+//
+// Build: GOOSE_FLAGS="--no-inline-fns -O0" scripts/bitcode.sh aes
+
+enable_experimental;
+import "../specs/AesImpl.cry";
+
+m <- llvm_load_module "../build/aes.bc";
+let i8 = llvm_int 8;
+let i32 = llvm_int 32;
+let i64 = llvm_int 64;
+let step name thing = do { print (str_concat "-- " name); time thing; };
+
+// goose's u64[n] (and u32[n]) is a struct of one array; references to it
+// have 1-byte alignment.
+let arr_t n w = llvm_alias (str_concat "struct.a" (str_concat (show n) (str_concat "_u" (show w))));
+let arr_val x = llvm_struct_value [llvm_term x];
+// Eight planes, as a slice's data (an array) or a reference (u64[8]&).
+let planes_slice name = do {
+    x <- llvm_fresh_var name (llvm_array 8 i64);
+    p <- llvm_alloc_aligned 1 (llvm_array 8 i64);
+    llvm_points_to p (llvm_term x);
+    return (x, p);
+};
+let planes_ref name = do {
+    x <- llvm_fresh_var name (llvm_array 8 i64);
+    p <- llvm_alloc_aligned 1 (arr_t 8 64);
+    llvm_points_to p (arr_val x);
+    return (x, p);
+};
+let bytes_in name n = do {
+    x <- llvm_fresh_var name (llvm_array n i8);
+    p <- llvm_alloc_readonly_aligned 1 (llvm_array n i8);
+    llvm_points_to p (llvm_term x);
+    return (x, p);
+};
+
+/* -- the S-box circuit and the layouts ---------------------------------------- */
+
+// aes_sbox_n<u64>(q, 8, n) and aes_sbox_n<u32>(q, 8, n).
+let sbox64_spec = do {
+    (q, qp) <- planes_slice "q";
+    n <- llvm_fresh_var "n" i64;
+    llvm_execute_func [qp, llvm_term {{ 8 : [64] }}, llvm_term n];
+    llvm_points_to qp (llvm_term {{ sboxN q n }});
+};
+let sbox32_spec = do {
+    q <- llvm_fresh_var "q" (llvm_array 8 i32);
+    qp <- llvm_alloc_aligned 1 (llvm_array 8 i32);
+    llvm_points_to qp (llvm_term q);
+    n <- llvm_fresh_var "n" i32;
+    llvm_execute_func [qp, llvm_term {{ 8 : [64] }}, llvm_term n];
+    llvm_points_to qp (llvm_term {{ sboxN q n }});
+};
+// aes_ortho(q, 8).
+let ortho_spec = do {
+    q <- llvm_fresh_var "q" (llvm_array 8 i32);
+    qp <- llvm_alloc_aligned 1 (llvm_array 8 i32);
+    llvm_points_to qp (llvm_term q);
+    llvm_execute_func [qp, llvm_term {{ 8 : [64] }}];
+    llvm_points_to qp (llvm_term {{ ortho q }});
+};
+// aes_sub_word(x).
+let sub_word_spec = do {
+    x <- llvm_fresh_var "x" i32;
+    llvm_execute_func [llvm_term x];
+    llvm_return (llvm_term {{ subWord x }});
+};
+// aes_bitslice(q) and aes_unbitslice(q).
+let slice_spec f = do {
+    (q, qp) <- planes_ref "q";
+    llvm_execute_func [qp];
+    llvm_points_to qp (arr_val {{ f q }});
+};
+
+/* -- the rounds ---------------------------------------------------------------- */
+
+// aes_shift_rows64(x, k), k = 1 to 4 (the key schedule's 4 - u mod 4).
+let shift_rows64_spec = do {
+    x <- llvm_fresh_var "x" i64;
+    k <- llvm_fresh_var "k" i64;
+    llvm_precond {{ k >= 1 /\ k <= 4 }};
+    llvm_execute_func [llvm_term x, llvm_term k];
+    llvm_return (llvm_term {{ shiftRows64 x k }});
+};
+// aes_rot64(x, rows, cols), rows 1 or 2, cols 0 to 3 (aes_mix64's calls).
+let rot64_spec = do {
+    x <- llvm_fresh_var "x" i64;
+    rows <- llvm_fresh_var "rows" i64;
+    cols <- llvm_fresh_var "cols" i64;
+    llvm_precond {{ (rows == 1 \/ rows == 2) /\ cols <= 3 }};
+    llvm_execute_func [llvm_term x, llvm_term rows, llvm_term cols];
+    llvm_return (llvm_term {{ rot64 x rows cols }});
+};
+// aes_mix64(q, k) and aes_inv_mix64(q, k), k = 0 to 3.
+let mix_spec f = do {
+    (q, qp) <- planes_ref "q";
+    k <- llvm_fresh_var "k" i64;
+    llvm_precond {{ k <= 3 }};
+    llvm_execute_func [qp, llvm_term k];
+    llvm_points_to qp (arr_val {{ f q k }});
+};
+// aes_shift_rows2(q), aes_inv_linear64(q), aes_inv_sbox64(q).
+let planes_fn_spec f = do {
+    (q, qp) <- planes_ref "q";
+    llvm_execute_func [qp];
+    llvm_points_to qp (arr_val {{ f q }});
+};
+// aes_ark64(q, sk, 8 (nr + 1), u), u = 0 to nr: sk the round keys' planes.
+let sk_in nr = do {
+    sk <- llvm_fresh_var "sk" (llvm_array (eval_int {{ 8 * (`nr + 1) : [64] }}) i64);
+    skp <- llvm_alloc_readonly_aligned 1 (llvm_array (eval_int {{ 8 * (`nr + 1) : [64] }}) i64);
+    llvm_points_to skp (llvm_term sk);
+    return (sk, skp);
+};
+let ark_spec nr = do {
+    (q, qp) <- planes_ref "q";
+    (sk, skp) <- sk_in nr;
+    u <- llvm_fresh_var "u" i64;
+    llvm_precond {{ u <= `nr }};
+    llvm_execute_func [qp, skp, llvm_term {{ 8 * (`nr + 1) : [64] }}, llvm_term u];
+    llvm_points_to qp (arr_val {{ ark q ((split sk : [nr + 1]Planes) @ u) }});
+};
+// aes_round64(q, sk, 8 (nr + 1), u, k) and aes_inv_round64, u = 1 to
+// nr - 1, k = 0 to 3.
+let round_spec nr f = do {
+    (q, qp) <- planes_ref "q";
+    (sk, skp) <- sk_in nr;
+    u <- llvm_fresh_var "u" i64;
+    k <- llvm_fresh_var "k" i64;
+    llvm_precond {{ u >= 1 /\ u < `nr /\ k <= 3 }};
+    llvm_execute_func [qp, skp, llvm_term {{ 8 * (`nr + 1) : [64] }}, llvm_term u, llvm_term k];
+    llvm_points_to qp (arr_val {{ f q ((split sk : [nr + 1]Planes) @ u) k }});
+};
+
+/* -- the key structure ---------------------------------------------------------- */
+
+// An Aes for the bitsliced code: rounds nr, sk any 120 words (the first
+// 8 (nr + 1) the round keys), hw 0. ek, dk and lk are not read.
+let aes_t = llvm_alias "struct.bignum_Aes_g6";
+let aes_in nr = do {
+    sk <- llvm_fresh_var "sk" (llvm_array 120 i64);
+    p <- llvm_alloc_readonly_aligned 1 aes_t;
+    llvm_points_to (llvm_field p "rounds_g") (llvm_term {{ `nr : [64] }});
+    llvm_points_to (llvm_field p "sk_g") (arr_val sk);
+    llvm_points_to (llvm_field p "hw_g") (llvm_term {{ 0 : [8] }});
+    return (sk, p);
+};
+let sk_of nr sk = {{ take`{nr + 1} (split sk : [15]Planes) }};
+
+// aes_encrypt4(k, q) and aes_decrypt4(k, q).
+let crypt4_spec nr f = do {
+    (sk, kp) <- aes_in nr;
+    (q, qp) <- planes_ref "q";
+    llvm_execute_func [kp, qp];
+    llvm_points_to qp (arr_val {{ f (take`{nr + 1} (split sk : [15]Planes)) q }});
+};
+
+// aes_encrypt_block(k, blk) and aes_decrypt_block(k, blk): the 16 bytes
+// returned as two little-endian words (the a16_u8 in registers).
+let block_spec nr f = do {
+    (sk, kp) <- aes_in nr;
+    (blk, bp) <- bytes_in "blk" 16;
+    llvm_execute_func [kp, bp, llvm_term {{ 16 : [64] }}];
+    let out = {{ f (take`{nr + 1} (split sk : [15]Planes)) blk }};
+    llvm_return (llvm_term {{ [ld64 (take out), ld64 (drop out)] }});
+};
+
+// cpu::hardware_aes(): ASSUMED false.
+let no_aes_spec = do {
+    llvm_execute_func [];
+    llvm_return (llvm_term {{ 0 : [8] }});
+};
+
+// goose's globals: AES_RCON is the one aes_init reads.
+let glob f = llvm_field (llvm_global "gs_globals_main") f;
+let globals_pre = do {
+    llvm_alloc_global "gs_globals_main";
+    llvm_points_to (llvm_field (glob "bignum_AES_RCON_g6") "e") (llvm_term {{ AES_RCON }});
+};
+let globals_post = llvm_points_to (llvm_field (glob "bignum_AES_RCON_g6") "e") (llvm_term {{ AES_RCON }});
+
+// aes_init(key, len, out) for a 4 nk-byte key: rounds nk + 6, sk the
+// round keys' planes then zeros, hw 0, ek, dk and lk zero.
+let init_spec nk = do {
+    globals_pre;
+    (key, kp) <- bytes_in "key" (eval_int {{ 4 * `nk : [64] }});
+    out <- llvm_alloc_aligned 1 aes_t;
+    llvm_execute_func [kp, llvm_term {{ 4 * `nk : [64] }}, out];
+    llvm_points_to (llvm_field out "rounds_g") (llvm_term {{ `nk + 6 : [64] }});
+    llvm_points_to (llvm_field out "sk_g") (arr_val {{ join (keySchedule`{nk} key) # zero : [120][64] }});
+    llvm_points_to (llvm_field out "hw_g") (llvm_term {{ 0 : [8] }});
+    llvm_points_to (llvm_field out "ek_g") (llvm_term {{ zero : [15][2][64] }});
+    llvm_points_to (llvm_field out "dk_g") (llvm_term {{ zero : [15][2][64] }});
+    llvm_points_to (llvm_field out "lk_g") (llvm_term {{ zero : [2][64] }});
+    globals_post;
+};
+
+let z3_ = w4_unint_z3 [];
+sbox64 <- step "aes_sbox_n<u64>" (llvm_verify m "bignum_aes_sbox_n_g6_40" [] true sbox64_spec z3_);
+sbox32 <- step "aes_sbox_n<u32>" (llvm_verify m "bignum_aes_sbox_n_g6_12" [] true sbox32_spec z3_);
+ortho <- step "aes_ortho" (llvm_verify m "bignum_aes_ortho_g6" [] true ortho_spec z3_);
+sub_word <- step "aes_sub_word" (llvm_verify m "bignum_aes_sub_word_g6" [ortho, sbox32] true sub_word_spec (w4_unint_z3 ["ortho", "sboxN"]));
+bitslice <- step "aes_bitslice" (llvm_verify m "bignum_aes_bitslice_g6" [] true (slice_spec {{ bitslice }}) z3_);
+unbitslice <- step "aes_unbitslice" (llvm_verify m "bignum_aes_unbitslice_g6" [] true (slice_spec {{ unbitslice }}) z3_);
+shift_rows64 <- step "aes_shift_rows64" (llvm_verify m "bignum_aes_shift_rows64_g6" [] true shift_rows64_spec z3_);
+shift_rows2 <- step "aes_shift_rows2" (llvm_verify m "bignum_aes_shift_rows2_g6" [] true (planes_fn_spec {{ shiftRows2 }}) z3_);
+rot64 <- step "aes_rot64" (llvm_verify m "bignum_aes_rot64_g6" [] true rot64_spec z3_);
+mix64 <- step "aes_mix64" (llvm_verify m "bignum_aes_mix64_g6" [rot64] true (mix_spec {{ mix64 }}) (w4_unint_z3 ["rot64"]));
+inv_mix64 <- step "aes_inv_mix64" (llvm_verify m "bignum_aes_inv_mix64_g6" [rot64] true (mix_spec {{ invMix64 }}) (w4_unint_z3 ["rot64"]));
+inv_linear <- step "aes_inv_linear64" (llvm_verify m "bignum_aes_inv_linear64_g6" [] true (planes_fn_spec {{ invLinear64 }}) z3_);
+inv_sbox <- step "aes_inv_sbox64" (llvm_verify m "bignum_aes_inv_sbox64_g6" [inv_linear, sbox64] true (planes_fn_spec {{ invSbox64 }}) (w4_unint_z3 ["invLinear64", "sboxN"]));
+
+let un0 = ["sboxN", "mix64", "invMix64", "invSbox64", "shiftRows2", "ark", "bitslice", "unbitslice"];
+let un = concat ["round64", "invRound64"] un0;
+for [10, 12, 14] (\nr -> do {
+    print (str_concat "== rounds: " (show nr));
+    ark <- step "aes_ark64" (llvm_verify m "bignum_aes_ark64_g6_38" [] true (ark_spec nr) z3_);
+    round <- step "aes_round64" (llvm_verify m "bignum_aes_round64_g6_39" [sbox64, mix64, ark] true (round_spec nr {{ round64 }}) (w4_unint_z3 un0));
+    inv_round <- step "aes_inv_round64" (llvm_verify m "bignum_aes_inv_round64_g6" [inv_sbox, inv_mix64, ark] true (round_spec nr {{ invRound64 }}) (w4_unint_z3 un0));
+    enc4 <- step "aes_encrypt4" (llvm_verify m "bignum_aes_encrypt4_g6_37" [round, sbox64, shift_rows2, ark] true (crypt4_spec nr {{ encrypt4`{nr} }}) (w4_unint_z3 un));
+    dec4 <- step "aes_decrypt4" (llvm_verify m "bignum_aes_decrypt4_g6" [inv_round, inv_sbox, shift_rows2, ark] true (crypt4_spec nr {{ decrypt4`{nr} }}) (w4_unint_z3 un));
+    step "aes_encrypt_block" (llvm_verify m "bignum_aes_encrypt_block_g6_24" [enc4, bitslice, unbitslice] true (block_spec nr {{ encryptBlockSk`{nr} }}) (w4_unint_z3 (concat ["encrypt4"] un)));
+    step "aes_decrypt_block" (llvm_verify m "bignum_aes_decrypt_block_g6" [dec4, bitslice, unbitslice] true (block_spec nr {{ decryptBlockSk`{nr} }}) (w4_unint_z3 (concat ["decrypt4"] un)));
+    return ();
+});
+
+no_aes <- llvm_unsafe_assume_spec m "cpu_hardware_aes_g3" no_aes_spec;
+for [4, 6, 8] (\nk ->
+    step (str_concat "aes_init, key words: " (show nk)) (llvm_verify m "bignum_aes_init_g6" [no_aes, sub_word, bitslice, shift_rows64] true (init_spec nk) (w4_unint_z3 ["subWord"])));
+print "Proved: aes_init is keySchedule; aes_encrypt_block and aes_decrypt_block are encryptBlockSk and decryptBlockSk, 10, 12 and 14 rounds";
