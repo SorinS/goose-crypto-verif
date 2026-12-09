@@ -1,0 +1,780 @@
+// P-521's scalar multiplications in the group (goose-crypto's
+// bignum/ec.goose, its fixed-width engine at T = u64[9], a = -3, bits =
+// 521): fx_mul_jac(k, s, p) returns [s]P, in EcPoint's projective
+// coordinates, for every s below 2^521 (bits = 521 in a 576-bit scalar: the
+// callers' scalars are below n) and every point P of the curve other
+// than infinity, and fx_mul_base_jac(k, tab, s), the comb over the curve's
+// table, returns [s]G for every s < n; the group and [s]P as
+// specs/P521Ec.cry has them (SEC 1 v2 §2.2.1's law, [k]P by
+// double-and-add).
+//
+// proofs/p521_mul.saw proves that the C computes specs/P521Mul.cry's limb
+// forms (mulJacL, mulBaseJacL); this file proves that the limb forms
+// compute [s]P and [s]G, in the layers of proofs/p256_smul.saw (whose
+// sections 1 to 5 this is, at P-521's sizes):
+//
+//   1. the field: no zero divisors, from fermat;
+//   2. the point formulas against the law (polynomial identities with the
+//      inverse as a variable, then fermat);
+//   3. the same on limbs, with the selections around infinity;
+//   4. the multiples: [a]P = [b]P only for a = b mod n, -[k]P = [-k]P;
+//   5. fx_mul_jac: its table holds 0 .. 16 P, each of its 105 windows turns
+//      [A]P into [32 A + digit]P, never adding equal points, and the
+//      accumulator ends at [s]P;
+//   6. fx_mul_base_jac: for a table whose entry c is [E(c)]G (combTab,
+//      E(c) the sum of c's bits times 2^(131 t); P521CombCheck.cry checks
+//      the curve's), each of the 131 columns turns [A]G into [2 A +
+//      E(col)]G, never adding equal points for s < n, and the accumulator
+//      ends at [s]G.
+//
+// ADMITTED, by name (specs/P521Ec.cry says why each holds): fermat (x
+// x^(p - 2) = 1 for x != 0, Fermat's little theorem; p's primality is
+// checked by specs/P521Prime.cry), multiples ([a]P + [b]P = [a + b]P,
+// the group law's associativity) and orderN ([k]P = inf exactly when n
+// divides k, for P != inf: the group's order is n, which FIPS 186-5 says
+// is prime; specs/P521Prime.cry checks n G = inf and Hasse's window, not
+// yet n's primality). The theorems of p521_point.saw are cited, not rerun.
+
+enable_experimental;
+import "../specs/Poly1305Proof.cry" (ti, catB, addZ);
+import "../specs/MontProof.cry" (valN);
+import "../specs/EcLimbs.cry" (fxAdd, fxSub);
+import "../specs/P521Limbs.cry";
+import "../specs/P521Proof.cry";
+import "../specs/P521Point.cry";
+import "../specs/P521Group.cry";
+import "../specs/P521Mul.cry";
+import "../specs/P521Ec.cry";
+import "../specs/P521Smul.cry";
+
+let step name tac goal = do { print (str_concat "-- " name); time (prove_print tac goal); };
+let cite file goal = prove_print (admit file) goal;
+
+/* -- the admitted facts ------------------------------------------------------------- */
+
+fer <- prove_print (admit "P521Ec.cry's fermat, x x^(p - 2) = 1 for x != 0 (Fermat's little theorem; p prime, P521Prime.cry): ADMITTED") {{ \x -> fermat x }};
+mults <- prove_print (admit "P521Ec.cry's multiples, [a]P + [b]P = [a + b]P (the group law's associativity): ADMITTED") {{ \p a b -> multiples p a b }};
+order <- prove_print (admit "P521Ec.cry's orderN, [k]P = inf iff n | k for P != inf (the group's order is n, prime by FIPS 186-5): ADMITTED") {{ \p k -> orderN p k }};
+
+/* -- cited: proved in proofs/p521_point.saw ------------------------------------------- */
+
+let pt_cite name goal = cite (str_concat "proofs/p521_point.saw: " name) goal;
+mul_f <- pt_cite "fxm in Z p" {{ \a b -> mulF a b }};
+sqr_f <- pt_cite "fxq in Z p" {{ \a -> sqrF a }};
+sub_f <- pt_cite "fxs in Z p" {{ \a b -> subF a b }};
+zero_mv <- pt_cite "0's limbs, 0" {{ \f -> zeroMv f }};
+canon_zero <- pt_cite "a canonical 0" {{ \f -> canonZero f }};
+jdbl_zp <- pt_cite "fx_jdbl in Z p" {{ \p -> jdblZp p }};
+jadd_zp <- pt_cite "fx_jadd in Z p" {{ \p q -> jaddZp p q }};
+jmadd_zp <- pt_cite "fx_jmadd in Z p" {{ \p q -> jmaddZp p q }};
+select_ok <- pt_cite "fx_select" {{ \d s -> selectOK d s }};
+jcomp_sel <- pt_cite "fx_jadd_complete's selection" {{ \p q -> jaddCompleteSel p q }};
+to_jac_zp <- pt_cite "fx_to_jac in Z p" {{ \p -> toJacZp p }};
+from_jac_zp <- pt_cite "fx_from_jac in Z p" {{ \p -> fromJacZp p }};
+to_jac_law <- pt_cite "to Jacobian" {{ \x y z -> toJacLaw x y z }};
+from_jac_law <- pt_cite "from Jacobian" {{ \x y z -> fromJacLaw x y z }};
+
+/* -- 1. the field ------------------------------------------------------------------- */
+
+let zu = ["zmul", "zsq", "inv", "jac", "jdblZ", "jaddZ", "jmaddZ"];
+z0 <- step "products by 0" (do { unfolding ["zmul0", "zmul"]; w4_unint_z3 []; }) {{ \a -> zmul0 a }};
+mul_def <- step "a product as zmul" (do { unfolding ["mulDef", "zmul"]; w4_unint_z3 []; }) {{ \a b -> mulDef a b }};
+jac_def <- step "jac" (do { unfolding ["jacDef", "jac", "zmul"]; w4_unint_z3 []; }) {{ \x y z -> jacDef x y z }};
+jac_one <- step "jac at z = 1" (do { unfolding ["jacOne", "jac"]; w4_unint_z3 []; }) {{ \x y -> jacOne x y }};
+nz_id <- step "no zero divisors: the identity" (do { unfolding ["nzId", "zmul"]; w4_unint_cvc5 []; }) {{ \a b ia ib -> nzId a b ia ib }};
+nz_ok <- step "no zero divisors" (do {
+    a <- goal_intro "a"; b <- goal_intro "b";
+    goal_insert_and_specialize fer [a];
+    goal_insert_and_specialize fer [b];
+    goal_insert_and_specialize nz_id [a, b, {{ inv a }}, {{ inv b }}];
+    goal_insert_and_specialize z0 [{{ inv a * inv b }}];
+    goal_insert_and_specialize z0 [{{ b * inv b }}];
+    unfolding ["nz", "fermat", "nzId", "zmul0"];
+    w4_unint_z3 ["zmul", "inv"];
+  }) {{ \a b -> nz a b }};
+
+/* -- 2. the formulas against the law, in Z p ----------------------------------------- */
+
+let id_tac = do { unfolding ["dblXId", "dblYId", "sumXId", "sumYId", "dblXc", "dblYc", "sumXc", "sumYc", "dblXu", "dblYu", "sumXu", "sumYu", "dblNum'", "addNum'", "zmul"]; w4_unint_cvc5 []; };
+dblx_id <- step "the tangent's x, scaled" id_tac {{ \x y w u -> dblXId x y w u }};
+dbly_id <- step "the tangent's y, scaled" id_tac {{ \x y w u -> dblYId x y w u }};
+sumx_id <- step "the chord's x, scaled" id_tac {{ \x1 y1 x2 y2 w u -> sumXId x1 y1 x2 y2 w u }};
+sumy_id <- step "the chord's y, scaled" id_tac {{ \x1 y1 x2 y2 w u -> sumYId x1 y1 x2 y2 w u }};
+
+let ex_tac = do { unfolding ["jdblExact", "jaddExact", "jmaddExact", "dblNum'", "addNum'", "wAdd", "wMadd", "z4", "jac", "jdblZ", "jaddZ", "jaddPreZ", "jaddHrZ", "jmaddZ", "jmaddHrZ", "zmul", "zsq", "zadd", "zsub"]; w4_unint_cvc5 []; };
+jdbl_exact <- step "dbl-2001-b's values" ex_tac {{ \x y z -> jdblExact x y z }};
+jadd_exact <- step "add-2007-bl's values" ex_tac {{ \x1 y1 z1 x2 y2 z2 -> jaddExact x1 y1 z1 x2 y2 z2 }};
+jmadd_exact <- step "madd-2007-bl's values" ex_tac {{ \x1 y1 z1 x2 y2 -> jmaddExact x1 y1 z1 x2 y2 }};
+
+// Small facts the joins use, the polynomials kept opaque there.
+dbl_d <- step "dblNum's d" (do { unfolding ["dblD", "dblNum'"]; w4_unint_z3 []; }) {{ \x y -> dblD x y }};
+add_d <- step "addNum's d" (do { unfolding ["addD", "addNum'"]; w4_unint_z3 []; }) {{ \x1 y1 x2 y2 -> addD x1 y1 x2 y2 }};
+zsq_0 <- step "0 squared" (do { unfolding ["zsq0", "zsq"]; w4_unint_z3 []; }) {{ zsq0 }};
+z4_nz <- step "z^4 != 0" (do {
+    z <- goal_intro "z";
+    goal_insert_and_specialize nz_ok [z, z];
+    goal_insert_and_specialize nz_ok [{{ z * z }}, z];
+    goal_insert_and_specialize nz_ok [{{ z * z * z }}, z];
+    unfolding ["z4nz", "z4", "nz"]; w4_unint_z3 [];
+  }) {{ \z -> z4nz z }};
+w_nz <- step "2 (z1 z2)^3, 2 z1^3 != 0" (do {
+    z1 <- goal_intro "z1"; z2 <- goal_intro "z2";
+    let w = {{ z1 * z2 }};
+    goal_insert_and_specialize nz_ok [z1, z2];
+    goal_insert_and_specialize nz_ok [w, w];
+    goal_insert_and_specialize nz_ok [{{ (z1 * z2) * (z1 * z2) }}, w];
+    goal_insert_and_specialize nz_ok [{{ 2 : Z P }}, {{ (z1 * z2) * (z1 * z2) * (z1 * z2) }}];
+    goal_insert_and_specialize nz_ok [z1, z1];
+    goal_insert_and_specialize nz_ok [{{ z1 * z1 }}, z1];
+    goal_insert_and_specialize nz_ok [{{ 2 : Z P }}, {{ z1 * z1 * z1 }}];
+    unfolding ["wnz", "wAdd", "wMadd", "nz"]; w4_unint_z3 [];
+  }) {{ \z1 z2 -> wnz z1 z2 }};
+jac_neg <- step "-P in Jacobian coordinates" (do { unfolding ["jacNeg", "jac"]; w4_unint_cvc5 []; }) {{ \x y z -> jacNeg x y z }};
+
+// The joins: the exact values, the scaled coordinates' identities at u =
+// inv d, fermat at d, and Z3 = d w != 0. (SBV's z3 for the three sums
+// and doubles: What4's stalls on some of them.)
+let law_unint = ["zmul", "zsq", "inv", "jac", "jdblZ", "jaddZ", "jmaddZ", "dblXu", "dblYu", "dblXc", "dblYc", "sumXu", "sumYu", "sumXc", "sumYc", "z4", "dblNum'", "addNum'", "wAdd", "wMadd"];
+let law_unfold = ["rdbl", "rdbl0", "radd", "radd0", "rmadd", "rmadd0", "repJ", "affOf", "dblA", "sumA", "nz", "fermat", "zmul0", "mulDef", "dblXId", "dblYId", "sumXId", "sumYId", "jdblExact", "jaddExact", "jmaddExact", "jacDef", "dblD", "addD", "z4nz", "wnz"];
+// A coordinate at a time: Z3 = d w != 0, X3, Y3 (each from the exact
+// values, the identity at u = inv d and fermat at d), then the point.
+let coord_tac = unint_z3 law_unint;
+let coord_unfold = ["dblZ3", "dblX3", "dblY3", "addZ3", "addX3", "addY3", "maddZ3", "maddX3", "maddY3",
+                    "jdblExact", "jaddExact", "jmaddExact", "dblXId", "dblYId", "sumXId", "sumYId", "dblD", "addD", "z4nz", "wnz", "nz", "mulDef", "fermat", "zmul0"];
+dbl_z3 <- step "the doubling's Z3" (do {
+    x <- goal_intro "x"; y <- goal_intro "y"; z <- goal_intro "z";
+    let d = {{ (dblNum' x y).2 }};
+    goal_insert_and_specialize jdbl_exact [x, y, z];
+    goal_insert_and_specialize dbl_d [x, y];
+    goal_insert_and_specialize z4_nz [z];
+    goal_insert_and_specialize nz_ok [d, {{ z4 z }}];
+    goal_insert_and_specialize mul_def [d, {{ z4 z }}];
+    unfolding coord_unfold; coord_tac;
+  }) {{ \x y z -> dblZ3 x y z }};
+let dbl_coord name prop ident cof = step name (do {
+    x <- goal_intro "x"; y <- goal_intro "y"; z <- goal_intro "z";
+    let d = {{ (dblNum' x y).2 }};
+    let u = {{ inv (y + y) }};
+    goal_insert_and_specialize jdbl_exact [x, y, z];
+    goal_insert_and_specialize ident [x, y, {{ z4 z }}, u];
+    goal_insert_and_specialize dbl_d [x, y];
+    goal_insert_and_specialize fer [d];
+    goal_insert_and_specialize mul_def [d, u];
+    goal_insert_and_specialize z0 [{{ cof x y (z4 z) (inv (y + y)) }}];
+    unfolding coord_unfold; coord_tac;
+  }) prop;
+dbl_x3 <- dbl_coord "the doubling's X3" {{ \x y z -> dblX3 x y z }} dblx_id {{ dblXc }};
+dbl_y3 <- dbl_coord "the doubling's Y3" {{ \x y z -> dblY3 x y z }} dbly_id {{ dblYc }};
+rdbl_ok <- step "the formula doubles" (do {
+    x <- goal_intro "x"; y <- goal_intro "y"; z <- goal_intro "z";
+    let j = {{ jdblZ (jac (x, y) z) }};
+    for [dbl_z3, dbl_x3, dbl_y3] (\t -> goal_insert_and_specialize t [x, y, z]);
+    goal_insert_and_specialize jac_def [{{ dblXu x y (inv (y + y)) }}, {{ dblYu x y (inv (y + y)) }}, {{ (jdblZ (jac (x, y) z)).2 }}];
+    unfolding ["rdbl", "repJ", "affOf", "dblA", "dblZ3", "dblX3", "dblY3", "jacDef"];
+    w4_unint_z3 law_unint;
+  }) {{ \x y z -> rdbl x y z }};
+rdbl0_ok <- step "the formula's Z3 for y = 0" (do {
+    x <- goal_intro "x"; y <- goal_intro "y"; z <- goal_intro "z";
+    goal_insert_and_specialize jdbl_exact [x, y, z];
+    goal_insert_and_specialize dbl_d [x, y];
+    goal_insert_and_specialize z0 [{{ z4 z }}];
+    unfolding law_unfold;
+    w4_unint_z3 law_unint;
+  }) {{ \x y z -> rdbl0 x y z }};
+rdbl_inf <- step "the formula's Z3 at infinity" (do {
+    j <- goal_intro "j";
+    goal_insert zsq_0;
+    unfolding ["rdblInf", "jdblZ", "zadd", "zsub", "zsq0"];
+    w4_unint_z3 ["zmul", "zsq"];
+  }) {{ \j -> rdblInf j }};
+add_z3 <- step "the sum's Z3" (do {
+    x1 <- goal_intro "x1"; y1 <- goal_intro "y1"; z1 <- goal_intro "z1"; x2 <- goal_intro "x2"; y2 <- goal_intro "y2"; z2 <- goal_intro "z2";
+    let d = {{ (addNum' x1 y1 x2 y2).2 }};
+    goal_insert_and_specialize jadd_exact [x1, y1, z1, x2, y2, z2];
+    goal_insert_and_specialize add_d [x1, y1, x2, y2];
+    goal_insert_and_specialize w_nz [z1, z2];
+    goal_insert_and_specialize nz_ok [d, {{ wAdd z1 z2 }}];
+    goal_insert_and_specialize mul_def [d, {{ wAdd z1 z2 }}];
+    unfolding coord_unfold; coord_tac;
+  }) {{ \x1 y1 z1 x2 y2 z2 -> addZ3 x1 y1 z1 x2 y2 z2 }};
+let add_coord name prop ident cof = step name (do {
+    x1 <- goal_intro "x1"; y1 <- goal_intro "y1"; z1 <- goal_intro "z1"; x2 <- goal_intro "x2"; y2 <- goal_intro "y2"; z2 <- goal_intro "z2";
+    let d = {{ (addNum' x1 y1 x2 y2).2 }};
+    let u = {{ inv (x2 - x1) }};
+    goal_insert_and_specialize jadd_exact [x1, y1, z1, x2, y2, z2];
+    goal_insert_and_specialize ident [x1, y1, x2, y2, {{ wAdd z1 z2 }}, u];
+    goal_insert_and_specialize add_d [x1, y1, x2, y2];
+    goal_insert_and_specialize fer [d];
+    goal_insert_and_specialize mul_def [d, u];
+    goal_insert_and_specialize z0 [{{ cof x1 y1 x2 y2 (wAdd z1 z2) (inv (x2 - x1)) }}];
+    unfolding coord_unfold; coord_tac;
+  }) prop;
+add_x3 <- add_coord "the sum's X3" {{ \x1 y1 z1 x2 y2 z2 -> addX3 x1 y1 z1 x2 y2 z2 }} sumx_id {{ sumXc }};
+add_y3 <- add_coord "the sum's Y3" {{ \x1 y1 z1 x2 y2 z2 -> addY3 x1 y1 z1 x2 y2 z2 }} sumy_id {{ sumYc }};
+radd_ok <- step "the formula adds" (do {
+    x1 <- goal_intro "x1"; y1 <- goal_intro "y1"; z1 <- goal_intro "z1"; x2 <- goal_intro "x2"; y2 <- goal_intro "y2"; z2 <- goal_intro "z2";
+    for [add_z3, add_x3, add_y3] (\t -> goal_insert_and_specialize t [x1, y1, z1, x2, y2, z2]);
+    goal_insert_and_specialize jac_def [{{ sumXu x1 y1 x2 y2 (inv (x2 - x1)) }}, {{ sumYu x1 y1 x2 y2 (inv (x2 - x1)) }}, {{ (jaddZ (jac (x1, y1) z1) (jac (x2, y2) z2)).2 }}];
+    unfolding ["radd", "repJ", "affOf", "sumA", "addZ3", "addX3", "addY3", "jacDef"];
+    w4_unint_z3 law_unint;
+  }) {{ \x1 y1 z1 x2 y2 z2 -> radd x1 y1 z1 x2 y2 z2 }};
+radd0_ok <- step "the formula's Z3 for x1 = x2" (do {
+    x1 <- goal_intro "x1"; y1 <- goal_intro "y1"; z1 <- goal_intro "z1";
+    x2 <- goal_intro "x2"; y2 <- goal_intro "y2"; z2 <- goal_intro "z2";
+    goal_insert_and_specialize jadd_exact [x1, y1, z1, x2, y2, z2];
+    goal_insert_and_specialize add_d [x1, y1, x2, y2];
+    goal_insert_and_specialize z0 [{{ wAdd z1 z2 }}];
+    unfolding law_unfold;
+    w4_unint_z3 law_unint;
+  }) {{ \x1 y1 z1 x2 y2 z2 -> radd0 x1 y1 z1 x2 y2 z2 }};
+madd_z3 <- step "the mixed sum's Z3" (do {
+    x1 <- goal_intro "x1"; y1 <- goal_intro "y1"; z1 <- goal_intro "z1"; x2 <- goal_intro "x2"; y2 <- goal_intro "y2";
+    let d = {{ (addNum' x1 y1 x2 y2).2 }};
+    goal_insert_and_specialize jmadd_exact [x1, y1, z1, x2, y2];
+    goal_insert_and_specialize add_d [x1, y1, x2, y2];
+    goal_insert_and_specialize w_nz [z1, z1];
+    goal_insert_and_specialize nz_ok [d, {{ wMadd z1 }}];
+    goal_insert_and_specialize mul_def [d, {{ wMadd z1 }}];
+    unfolding coord_unfold; coord_tac;
+  }) {{ \x1 y1 z1 x2 y2 -> maddZ3 x1 y1 z1 x2 y2 }};
+let madd_coord name prop ident cof = step name (do {
+    x1 <- goal_intro "x1"; y1 <- goal_intro "y1"; z1 <- goal_intro "z1"; x2 <- goal_intro "x2"; y2 <- goal_intro "y2";
+    let d = {{ (addNum' x1 y1 x2 y2).2 }};
+    let u = {{ inv (x2 - x1) }};
+    goal_insert_and_specialize jmadd_exact [x1, y1, z1, x2, y2];
+    goal_insert_and_specialize ident [x1, y1, x2, y2, {{ wMadd z1 }}, u];
+    goal_insert_and_specialize add_d [x1, y1, x2, y2];
+    goal_insert_and_specialize fer [d];
+    goal_insert_and_specialize mul_def [d, u];
+    goal_insert_and_specialize z0 [{{ cof x1 y1 x2 y2 (wMadd z1) (inv (x2 - x1)) }}];
+    unfolding coord_unfold; coord_tac;
+  }) prop;
+madd_x3 <- madd_coord "the mixed sum's X3" {{ \x1 y1 z1 x2 y2 -> maddX3 x1 y1 z1 x2 y2 }} sumx_id {{ sumXc }};
+madd_y3 <- madd_coord "the mixed sum's Y3" {{ \x1 y1 z1 x2 y2 -> maddY3 x1 y1 z1 x2 y2 }} sumy_id {{ sumYc }};
+rmadd_ok <- step "the mixed formula adds" (do {
+    x1 <- goal_intro "x1"; y1 <- goal_intro "y1"; z1 <- goal_intro "z1"; x2 <- goal_intro "x2"; y2 <- goal_intro "y2";
+    for [madd_z3, madd_x3, madd_y3] (\t -> goal_insert_and_specialize t [x1, y1, z1, x2, y2]);
+    goal_insert_and_specialize jac_def [{{ sumXu x1 y1 x2 y2 (inv (x2 - x1)) }}, {{ sumYu x1 y1 x2 y2 (inv (x2 - x1)) }}, {{ (jmaddZ (jac (x1, y1) z1) (x2, y2)).2 }}];
+    unfolding ["rmadd", "repJ", "affOf", "sumA", "maddZ3", "maddX3", "maddY3", "jacDef"];
+    w4_unint_z3 law_unint;
+  }) {{ \x1 y1 z1 x2 y2 -> rmadd x1 y1 z1 x2 y2 }};
+rmadd0_ok <- step "the mixed formula's Z3 for x1 = x2" (do {
+    x1 <- goal_intro "x1"; y1 <- goal_intro "y1"; z1 <- goal_intro "z1";
+    x2 <- goal_intro "x2"; y2 <- goal_intro "y2";
+    goal_insert_and_specialize jmadd_exact [x1, y1, z1, x2, y2];
+    goal_insert_and_specialize add_d [x1, y1, x2, y2];
+    goal_insert_and_specialize z0 [{{ wMadd z1 }}];
+    unfolding law_unfold;
+    w4_unint_z3 law_unint;
+  }) {{ \x1 y1 z1 x2 y2 -> rmadd0 x1 y1 z1 x2 y2 }};
+
+/* -- 3. on limbs, with the selections ------------------------------------------------ */
+
+zero_canon <- step "0's limbs are canonical" (do { unfolding ["zeroCanon", "canon", "valN", "ti"]; w4_unint_z3 []; }) {{ zeroCanon }};
+cube_nz <- step "z^3 != 0" (do {
+    z <- goal_intro "z";
+    goal_insert_and_specialize nz_ok [z, z];
+    goal_insert_and_specialize nz_ok [{{ z * z }}, z];
+    unfolding ["cubeNz", "cube", "nz"]; w4_unint_z3 [];
+  }) {{ \z -> cubeNz z }};
+proj_z <- step "proj's z" (do { unfolding ["projZ", "proj"]; w4_unint_z3 []; }) {{ \x y z -> projZ x y z }};
+rfrom_inf <- step "fx_from_jac's Z3 at infinity" (do {
+    j <- goal_intro "j";
+    goal_insert zsq_0;
+    goal_insert_and_specialize z0 [{{ j.2 }}];
+    unfolding ["rfromInf", "fromJacZ", "zsq0", "zmul0"];
+    w4_unint_z3 ["zmul", "zsq"];
+  }) {{ \j -> rfromInf j }};
+
+let l_unfold = ["ldbl", "ladd", "lneg", "lfrom", "lto", "repL", "repLP", "repJ", "repP", "addA", "negA", "affOf", "ptZ",
+                "rdbl", "rdbl0", "rdblInf", "radd", "radd0", "rfromInf", "cubeNz", "jdblZp", "jaddZp", "subF", "zeroMv", "zeroCanon",
+                "jacNeg", "fromJacZp", "toJacZp", "fromJacLaw", "toJacLaw"];
+let l_unint = ["jdblL", "jaddL", "fromJacL", "toJacL", "fSub", "jdblZ", "jaddZ", "fromJacZ", "toJacZ", "jac", "proj", "cube", "mv", "ptCanon", "canon", "dblA", "sumA", "inv", "zmul", "zsq"];
+ldbl_ok <- step "fx_jdbl doubles" (do {
+    p <- goal_intro "p"; a <- goal_intro "a";
+    goal_insert_and_specialize jdbl_zp [p];
+    goal_insert_and_specialize rdbl_inf [{{ ptZ p }}];
+    goal_insert_and_specialize rdbl_ok [{{ a.1 }}, {{ a.2 }}, {{ mv p.2 }}];
+    goal_insert_and_specialize rdbl0_ok [{{ a.1 }}, {{ a.2 }}, {{ mv p.2 }}];
+    unfolding l_unfold;
+    w4_unint_z3 l_unint;
+  }) {{ \p a -> ldbl p a }};
+ladd_ok <- step "fx_jadd adds, but for p = q" (do {
+    p <- goal_intro "p"; q <- goal_intro "q"; a <- goal_intro "a"; b <- goal_intro "b";
+    goal_insert_and_specialize jadd_zp [p, q];
+    goal_insert_and_specialize radd_ok [{{ a.1 }}, {{ a.2 }}, {{ mv p.2 }}, {{ b.1 }}, {{ b.2 }}, {{ mv q.2 }}];
+    goal_insert_and_specialize radd0_ok [{{ a.1 }}, {{ a.2 }}, {{ mv p.2 }}, {{ b.1 }}, {{ b.2 }}, {{ mv q.2 }}];
+    unfolding l_unfold;
+    w4_unint_z3 l_unint;
+  }) {{ \p q a b -> ladd p q a b }};
+lneg_ok <- step "-P on limbs" (do {
+    p <- goal_intro "p"; a <- goal_intro "a";
+    goal_insert_and_specialize sub_f [{{ zero : Fe }}, {{ p.1 }}];
+    goal_insert_and_specialize zero_mv [{{ zero : Fe }}];
+    goal_insert zero_canon;
+    goal_insert_and_specialize jac_neg [{{ a.1 }}, {{ a.2 }}, {{ mv p.2 }}];
+    unfolding l_unfold;
+    unfolding ["ptCanon", "zsub"];
+    w4_unint_z3 ["fSub", "jac", "mv", "canon"];
+  }) {{ \p a -> lneg p a }};
+lfrom_ok <- step "fx_from_jac" (do {
+    p <- goal_intro "p"; a <- goal_intro "a";
+    goal_insert_and_specialize from_jac_zp [p];
+    goal_insert_and_specialize rfrom_inf [{{ ptZ p }}];
+    goal_insert_and_specialize from_jac_law [{{ a.1 }}, {{ a.2 }}, {{ mv p.2 }}];
+    goal_insert_and_specialize cube_nz [{{ mv p.2 }}];
+    goal_insert_and_specialize proj_z [{{ a.1 }}, {{ a.2 }}, {{ cube (mv p.2) }}];
+    unfolding l_unfold;
+    unfolding ["projZ"];
+    w4_unint_z3 l_unint;
+  }) {{ \p a -> lfrom p a }};
+lto_ok <- step "fx_to_jac" (do {
+    p <- goal_intro "p"; a <- goal_intro "a";
+    goal_insert_and_specialize to_jac_zp [p];
+    goal_insert_and_specialize to_jac_law [{{ a.1 }}, {{ a.2 }}, {{ mv p.2 }}];
+    goal_insert_and_specialize jac_def [{{ a.1 }}, {{ a.2 }}, {{ mv p.2 }}];
+    unfolding l_unfold;
+    unfolding ["jacDef"];
+    w4_unint_z3 l_unint;
+  }) {{ \p a -> lto p a }};
+
+/* -- 4. the multiples --------------------------------------------------------------- */
+
+mul01 <- step "[0]P = inf, [1]P = P" (do { unfolding ["mulA01"]; w4_unint_z3 ["inv"]; }) {{ \p -> mulA01 p }};
+muln0 <- step "mulN 0" (do { unfolding ["mulN0"]; w4_unint_z3 ["inv"]; }) {{ \p -> mulN0 p }};
+neg_mul <- step "[-k]P = -[k]P" (do {
+    k <- goal_intro "k"; p <- goal_intro "p";
+    goal_insert_and_specialize muln0 [p];
+    unfolding ["negMul", "mulA", "negA", "mulN0", "inf"];
+    w4_unint_z3 ["mulN"];
+  }) {{ \k p -> negMul k p }};
+neq_ok <- step "[a]P = [b]P only for a = b mod n" (do {
+    p <- goal_intro "p"; a <- goal_intro "a"; b <- goal_intro "b";
+    goal_insert_and_specialize mults [p, a, {{ negate b }}];
+    goal_insert_and_specialize mults [p, b, {{ negate b }}];
+    goal_insert_and_specialize mul01 [p];
+    goal_insert_and_specialize order [p, {{ a + negate b }}];
+    unfolding ["neq", "multiples", "orderN", "mulA01", "inf"];
+    w4_unint_z3 ["mulA", "addA", "onCurveA"];
+  }) {{ \p a b -> neq p a b }};
+add_step <- step "an addition of multiples" (do {
+    a <- goal_intro "a"; b <- goal_intro "b"; k <- goal_intro "k"; d <- goal_intro "d"; p <- goal_intro "p";
+    goal_insert_and_specialize ladd_ok [a, b, {{ mulA k p }}, {{ mulA d p }}];
+    goal_insert_and_specialize neq_ok [p, k, d];
+    goal_insert_and_specialize mul01 [p];
+    goal_insert_and_specialize mults [p, k, d];
+    unfolding ["addStep", "ladd", "neq", "multiples", "mulA01", "inf"];
+    w4_unint_z3 ["mulA", "addA", "onCurveA", "repL", "jaddL"];
+  }) {{ \a b k d p -> addStep a b k d p }};
+dbl_step <- step "a doubling of a multiple" (do {
+    a <- goal_intro "a"; k <- goal_intro "k"; p <- goal_intro "p";
+    goal_insert_and_specialize ldbl_ok [a, {{ mulA k p }}];
+    goal_insert_and_specialize mults [p, k, k];
+    unfolding ["dblStep", "ldbl", "multiples"];
+    w4_unint_z3 ["mulA", "addA", "onCurveA", "repL", "jdblL"];
+  }) {{ \a k p -> dblStep a k p }};
+
+/* -- 5. fx_mul_jac ------------------------------------------------------------------ */
+
+booth_range <- cite "proofs/p521_mul.saw: ec_booth's digits: sign 0 or 1, digit at most 16" {{ \s w -> w <= 104 ==> boothRange s w }};
+
+// fx_jadd_complete: H and r1 in Z p, and on Jacobian coordinates.
+pre_zp <- step "fx_jadd's H and r1 in Z p" (do {
+    p <- goal_intro "p"; q <- goal_intro "q";
+    let z1z1 = {{ fSqr p.2 }};
+    let z2z2 = {{ fSqr q.2 }};
+    goal_insert_and_specialize sqr_f [{{ p.2 }}];
+    goal_insert_and_specialize sqr_f [{{ q.2 }}];
+    goal_insert_and_specialize mul_f [{{ p.0 }}, z2z2];
+    goal_insert_and_specialize mul_f [{{ q.0 }}, z1z1];
+    goal_insert_and_specialize mul_f [{{ p.1 }}, {{ q.2 }}];
+    goal_insert_and_specialize mul_f [{{ fMul p.1 q.2 }}, z2z2];
+    goal_insert_and_specialize mul_f [{{ q.1 }}, {{ p.2 }}];
+    goal_insert_and_specialize mul_f [{{ fMul q.1 p.2 }}, z1z1];
+    goal_insert_and_specialize sub_f [{{ fMul q.0 (fSqr p.2) }}, {{ fMul p.0 (fSqr q.2) }}];
+    goal_insert_and_specialize sub_f [{{ fMul (fMul q.1 p.2) (fSqr p.2) }}, {{ fMul (fMul p.1 q.2) (fSqr q.2) }}];
+    unfolding ["preZp", "jaddPre", "jaddPreZ", "ptZ", "ptCanon", "mulF", "sqrF", "subF"];
+    w4_unint_z3 ["fMul", "fSqr", "fSub", "zmul", "zsq", "zsub", "mv", "canon"];
+  }) {{ \p q -> preZp p q }};
+pre_exact <- step "H and r1 on Jacobian coordinates" (do { unfolding ["preExact", "jaddPreZ", "jac", "zmul", "zsq", "zsub"]; w4_unint_cvc5 []; })
+    {{ \x1 y1 z1 x2 y2 z2 -> preExact x1 y1 z1 x2 y2 z2 }};
+lcomp_ok <- step "fx_jadd_complete adds" (do {
+    p <- goal_intro "p"; q <- goal_intro "q"; a <- goal_intro "a"; b <- goal_intro "b";
+    let x1 = {{ a.1 }}; let y1 = {{ a.2 }}; let z1 = {{ mv p.2 }};
+    let x2 = {{ b.1 }}; let y2 = {{ b.2 }}; let z2 = {{ mv q.2 }};
+    let w = {{ mv p.2 * mv q.2 }};
+    goal_insert_and_specialize jcomp_sel [p, q];
+    goal_insert_and_specialize pre_zp [p, q];
+    goal_insert_and_specialize pre_exact [x1, y1, z1, x2, y2, z2];
+    goal_insert_and_specialize canon_zero [{{ (jaddPre p q).4 }}];
+    goal_insert_and_specialize canon_zero [{{ (jaddPre p q).5 }}];
+    goal_insert_and_specialize canon_zero [{{ p.2 }}];
+    goal_insert_and_specialize canon_zero [{{ q.2 }}];
+    goal_insert_and_specialize nz_ok [z1, z2];
+    goal_insert_and_specialize nz_ok [w, w];
+    goal_insert_and_specialize nz_ok [{{ (mv p.2 * mv q.2) * (mv p.2 * mv q.2) }}, w];
+    goal_insert_and_specialize nz_ok [{{ b.1 - a.1 }}, {{ (mv p.2 * mv q.2) * (mv p.2 * mv q.2) }}];
+    goal_insert_and_specialize nz_ok [{{ b.2 - a.2 }}, {{ (mv p.2 * mv q.2) * (mv p.2 * mv q.2) * (mv p.2 * mv q.2) }}];
+    goal_insert_and_specialize mul_def [{{ b.1 - a.1 }}, {{ (mv p.2 * mv q.2) * (mv p.2 * mv q.2) }}];
+    goal_insert_and_specialize mul_def [{{ b.2 - a.2 }}, {{ (mv p.2 * mv q.2) * (mv p.2 * mv q.2) * (mv p.2 * mv q.2) }}];
+    goal_insert_and_specialize z0 [{{ (mv p.2 * mv q.2) * (mv p.2 * mv q.2) }}];
+    goal_insert_and_specialize z0 [{{ (mv p.2 * mv q.2) * (mv p.2 * mv q.2) * (mv p.2 * mv q.2) }}];
+    goal_insert_and_specialize ldbl_ok [p, a];
+    goal_insert_and_specialize ladd_ok [p, q, a, b];
+    unfolding ["lcomp", "jaddCompleteSel", "preZp", "preExact", "canonZero", "nz", "mulDef", "zmul0", "ldbl", "ladd", "repL", "repJ", "ptZ", "ptCanon"];
+    w4_unint_z3 ["jaddCompleteL", "jaddL", "jdblL", "jaddPre", "jaddPreZ", "jac", "addA", "mv", "canon", "zmul"];
+  }) {{ \p q a b -> lcomp p q a b }};
+
+// The table: 0 .. 16 P.
+inf_rep <- step "fx_jinf's point is [0]P" (do {
+    one <- goal_intro "one"; p <- goal_intro "p";
+    goal_insert_and_specialize zero_mv [{{ zero : Fe }}];
+    goal_insert zero_canon;
+    goal_insert_and_specialize mul01 [p];
+    unfolding ["infRep", "jinfL", "repL", "repJ", "ptZ", "ptCanon", "zeroMv", "zeroCanon", "mulA01", "inf"];
+    w4_unint_z3 ["mv", "canon", "mulA"];
+  }) {{ \one p -> infRep one p }};
+tab_ok <- step "fx_mul_jac's table: [j]P" (do {
+    one <- goal_intro "one"; pj <- goal_intro "pj"; p <- goal_intro "p";
+    let t1 = pj;
+    let t2 = {{ jdblL t1 }};    let t3 = {{ jaddL t2 t1 }};
+    let t4 = {{ jdblL t2 }};    let t5 = {{ jaddL t4 t1 }};
+    let t6 = {{ jdblL t3 }};    let t7 = {{ jaddL t6 t1 }};
+    let t8 = {{ jdblL t4 }};    let t9 = {{ jaddL t8 t1 }};
+    let t10 = {{ jdblL t5 }};   let t11 = {{ jaddL t10 t1 }};
+    let t12 = {{ jdblL t6 }};   let t13 = {{ jaddL t12 t1 }};
+    let t14 = {{ jdblL t7 }};   let t15 = {{ jaddL t14 t1 }};
+    let t16 = {{ jdblL t8 }};
+    goal_insert_and_specialize inf_rep [one, p];
+    goal_insert_and_specialize mul01 [p];
+    for [(t1, {{ 1 : Integer }}), (t2, {{ 2 : Integer }}), (t3, {{ 3 : Integer }}), (t4, {{ 4 : Integer }}), (t5, {{ 5 : Integer }}),
+         (t6, {{ 6 : Integer }}), (t7, {{ 7 : Integer }}), (t8, {{ 8 : Integer }})]
+        (\(tk : (Term, Term)) -> goal_insert_and_specialize dbl_step [tk.0, tk.1, p]);
+    for [(t2, {{ 2 : Integer }}), (t4, {{ 4 : Integer }}), (t6, {{ 6 : Integer }}), (t8, {{ 8 : Integer }}), (t10, {{ 10 : Integer }}),
+         (t12, {{ 12 : Integer }}), (t14, {{ 14 : Integer }})]
+        (\(tk : (Term, Term)) -> goal_insert_and_specialize add_step [tk.0, t1, tk.1, {{ 1 : Integer }}, p]);
+    unfolding ["tabLemma", "tabOK", "mulJacTab", "infRep", "mulA01", "dblStep", "addStep"];
+    w4_unint_z3 ["repL", "mulA", "jdblL", "jaddL", "jinfL", "onCurveA"];
+  }) {{ \one pj p -> tabLemma one pj p }};
+
+// A window's entry.
+ct_eq_ok <- step "ct_eq_u32" (do { unfolding ["ctEqOK", "ctEq", "ctIsZero"]; w4_unint_bitwuzla []; }) {{ \a b -> ctEqOK a b }};
+sel_ok <- step "fx_mul_jac's scan selects entry |d|" (do {
+    one <- goal_intro "one"; tab <- goal_intro "tab"; sign <- goal_intro "sign"; digit <- goal_intro "digit";
+    for (eval_list {{ [0 .. 16] : [17][5] }}) (\j -> goal_insert_and_specialize ct_eq_ok [digit, {{ zext j : [32] }}]);
+    unfolding ["selOK", "mulJacSel", "ctEqOK"];
+    w4_unint_bitwuzla ["fSub", "ctEq"];
+  }) {{ \one tab sign digit -> selOK one tab sign digit }};
+sel_rep <- step "fx_mul_jac's entry is [d]P" (do {
+    one <- goal_intro "one"; tab <- goal_intro "tab"; b <- goal_intro "b"; p <- goal_intro "p";
+    goal_insert_and_specialize sel_ok [one, tab, {{ b.0 }}, {{ b.1 }}];
+    goal_insert_and_specialize lneg_ok [{{ tab @ b.1 }}, {{ mulA (toInteger b.1) p }}];
+    goal_insert_and_specialize neg_mul [{{ toInteger b.1 }}, p];
+    unfolding ["selRep", "selOK", "tabOK", "lneg", "negMul", "digI"];
+    w4_unint_z3 ["repL", "mulA", "negA", "mulJacSel", "fSub"];
+  }) {{ \one tab b p -> selRep one tab b p }};
+
+// The windows.
+dbl5_ok <- step "five doublings: [k]P to [32 k]P" (do {
+    acc <- goal_intro "acc"; k <- goal_intro "k"; p <- goal_intro "p";
+    let a1 = {{ jdblL acc }}; let a2 = {{ jdblL a1 }}; let a3 = {{ jdblL a2 }}; let a4 = {{ jdblL a3 }};
+    let k2 = {{ k + k }}; let k4 = {{ k2 + k2 }}; let k8 = {{ k4 + k4 }}; let k16 = {{ k8 + k8 }};
+    for [(acc, k), (a1, k2), (a2, k4), (a3, k8), (a4, k16)] (\(ak : (Term, Term)) -> goal_insert_and_specialize dbl_step [ak.0, ak.1, p]);
+    unfolding ["dbl5", "dblStep"];
+    w4_unint_z3 ["repL", "mulA", "jdblL", "onCurveA"];
+  }) {{ \acc k p -> dbl5 acc k p }};
+let win_unint = ["repL", "mulA", "jdblL", "jaddL", "jaddCompleteL", "mulJacSel", "tabOK", "onCurveA", "boothL", "digI", "addA"];
+win_mid <- step "windows 103 .. 1: [k]P to [32 k + d]P" (do {
+    one <- goal_intro "one"; tab <- goal_intro "tab"; s <- goal_intro "s"; acc <- goal_intro "acc"; w <- goal_intro "w"; k <- goal_intro "k"; p <- goal_intro "p";
+    let a5 = {{ jdblL (jdblL (jdblL (jdblL (jdblL acc)))) }};
+    let sel = {{ mulJacSel one tab (boothL s w).0 (boothL s w).1 }};
+    goal_insert_and_specialize dbl5_ok [acc, k, p];
+    goal_insert_and_specialize sel_rep [one, tab, {{ boothL s w }}, p];
+    goal_insert_and_specialize add_step [a5, sel, {{ 32 * k }}, {{ digI (boothL s w) }}, p];
+    unfolding ["winMid", "winPre", "mulJacWin", "boothRange", "dbl5", "selRep", "addStep"];
+    w4_unint_z3 win_unint;
+  }) {{ \one tab s acc w k p -> winMid one tab s acc w k p }};
+win_top <- step "window 104: [0]P to [d]P" (do {
+    one <- goal_intro "one"; tab <- goal_intro "tab"; s <- goal_intro "s"; acc <- goal_intro "acc"; p <- goal_intro "p";
+    let sel = {{ mulJacSel one tab (boothL s 104).0 (boothL s 104).1 }};
+    goal_insert_and_specialize sel_rep [one, tab, {{ boothL s 104 }}, p];
+    goal_insert_and_specialize add_step [acc, sel, {{ 0 : Integer }}, {{ digI (boothL s 104) }}, p];
+    unfolding ["winTop", "winPre", "mulJacWin", "boothRange", "selRep", "addStep"];
+    w4_unint_z3 win_unint;
+  }) {{ \one tab s acc p -> winTop one tab s acc p }};
+win_bot <- step "window 0: fx_jadd_complete" (do {
+    one <- goal_intro "one"; tab <- goal_intro "tab"; s <- goal_intro "s"; acc <- goal_intro "acc"; k <- goal_intro "k"; p <- goal_intro "p";
+    let a5 = {{ jdblL (jdblL (jdblL (jdblL (jdblL acc)))) }};
+    let sel = {{ mulJacSel one tab (boothL s 0).0 (boothL s 0).1 }};
+    goal_insert_and_specialize dbl5_ok [acc, k, p];
+    goal_insert_and_specialize sel_rep [one, tab, {{ boothL s 0 }}, p];
+    goal_insert_and_specialize lcomp_ok [a5, sel, {{ mulA (32 * k) p }}, {{ mulA (digI (boothL s 0)) p }}];
+    goal_insert_and_specialize mults [p, {{ 32 * k }}, {{ digI (boothL s 0) }}];
+    unfolding ["winBot", "winPre", "mulJacWin", "boothRange", "dbl5", "selRep", "lcomp", "multiples"];
+    w4_unint_z3 win_unint;
+  }) {{ \one tab s acc k p -> winBot one tab s acc k p }};
+
+// The scalars in integers, a window at a time.
+let int_tac = w4_unint_z3 [];
+jac_ends <- step "jacAccI: 0 before window 104 for s < 2^521, s after window 0" (do { unfolding ["jacEndsI", "sSmall", "jacAccI", "bitOr0", "ecBit", "scalarBits"]; int_tac; }) {{ \s -> jacEndsI s }};
+print "-- jacAccI's steps, windows 0 .. 104";
+jac_steps <- for (eval_list {{ [0 .. 104] : [105][64] }}) (\w ->
+    prove_print (do { unfolding ["jacStepI", "jacAccI", "digI", "boothL", "bitOr0", "ecBit", "scalarBits"]; int_tac; }) {{ \s -> jacStepI s w }});
+no_pq_int <- step "32 a = d mod n only for a = 0, |d| <= 16, 0 <= a <= 2^511" (do { unfolding ["noPQInt"]; int_tac; }) {{ \a d -> noPQInt a d }};
+print "-- no p = q in windows 1 .. 103";
+jac_nopqs <- for (eval_list {{ [1 .. 103] : [103][64] }}) (\w -> do {
+    r <- prove_print (do { unfolding ["jacRange", "sSmall", "jacAccI", "digI", "boothL", "bitOr0", "ecBit", "scalarBits"]; int_tac; }) {{ \s -> jacRange s w }};
+    prove_print (do {
+        s <- goal_intro "s";
+        goal_insert_and_specialize r [s];
+        goal_insert_and_specialize no_pq_int [{{ jacAccI s (w + 1) }}, {{ digI (boothL s w) }}];
+        unfolding ["jacNoPQI", "jacRange", "noPQInt"];
+        w4_unint_z3 ["jacAccI", "digI", "boothL", "sSmall"];
+      }) {{ \s -> jacNoPQI s w }};
+  });
+
+// The chain: the accumulators as the list defines them, then a window at
+// a time.
+accs_def <- step "the accumulators" (do { unfolding ["accsDef", "mulJacAccs"]; w4_unint_z3 ["mulJacWin", "mulJacTab", "toJacL", "jinfL"]; })
+    {{ \one s pp -> accsDef one s pp }};
+acc_0 <- step "before window 104: [0]P" (do {
+    one <- goal_intro "one"; s <- goal_intro "s"; pp <- goal_intro "pp"; p <- goal_intro "p";
+    goal_insert_and_specialize accs_def [one, s, pp];
+    goal_insert_and_specialize inf_rep [one, p];
+    goal_insert_and_specialize jac_ends [s];
+    unfolding ["acc0", "accAt", "accsDef", "infRep", "jacEndsI"];
+    w4_unint_z3 ["repL", "mulA", "mulJacAccs", "mulJacWin", "mulJacTab", "toJacL", "jinfL", "jacAccI", "sSmall"];
+  }) {{ \one s pp p -> acc0 one s pp p }};
+let chain_unint = ["repL", "repLP", "mulA", "mulJacAccs", "mulJacWin", "mulJacTab", "toJacL", "jinfL", "jacAccI", "digI", "boothL", "tabOK", "onCurveA", "boothRange", "sSmall"];
+let chain_unfold = ["accStep", "accAt", "accsDef", "lto", "tabLemma", "winTop", "winMid", "winBot", "winPre", "jacStepI", "jacNoPQI"];
+let chain_pre one s pp p = do {
+    goal_insert_and_specialize accs_def [one, s, pp];
+    goal_insert_and_specialize lto_ok [pp, p];
+    goal_insert_and_specialize tab_ok [one, {{ toJacL pp }}, p];
+};
+print "-- the windows, 104 down to 0";
+acc_steps <- for (eval_list {{ [0 .. 104] : [105][7] }}) (\k -> prove_print (do {
+    one <- goal_intro "one"; s <- goal_intro "s"; pp <- goal_intro "pp"; p <- goal_intro "p";
+    chain_pre one s pp p;
+    let w = {{ 104 - zext k : [64] }};
+    let acc = {{ mulJacAccs one s pp @ k }};
+    let tab = {{ mulJacTab one (toJacL pp) }};
+    goal_insert_and_specialize booth_range [s, w];
+    if eval_bool {{ k == 0 }} then do {
+        goal_insert_and_specialize win_top [one, tab, s, acc, p];
+        goal_insert_and_specialize (nth jac_steps 104) [s];
+        goal_insert_and_specialize jac_ends [s];
+        unfolding ["jacEndsI"];
+    } else if eval_bool {{ k == 104 }} then do {
+        goal_insert_and_specialize win_bot [one, tab, s, acc, {{ jacAccI s 1 }}, p];
+        goal_insert_and_specialize (nth jac_steps 0) [s];
+    } else do {
+        goal_insert_and_specialize win_mid [one, tab, s, acc, w, {{ jacAccI s (w + 1) }}, p];
+        goal_insert_and_specialize (nth jac_steps (eval_int {{ 104 - zext k : [64] }})) [s];
+        goal_insert_and_specialize (nth jac_nopqs (eval_int {{ 103 - zext k : [64] }})) [s];
+    };
+    unfolding chain_unfold;
+    w4_unint_z3 chain_unint;
+  }) {{ \one s pp p -> accStep one s pp p k }});
+
+// The chain, a window at a time, each from the one before (a single goal
+// with all the steps' theorems does not finish at P-384's size).
+jreach_0 <- step "the chain before window 104" (do {
+    one <- goal_intro "one"; s <- goal_intro "s"; pp <- goal_intro "pp"; p <- goal_intro "p";
+    goal_insert_and_specialize acc_0 [one, s, pp, p];
+    unfolding ["jacReach", "acc0"];
+    w4_unint_z3 ["accAt", "canon", "repLP", "onCurveA", "sSmall"];
+  }) {{ \one s pp p -> jacReach one s pp p 0 }};
+rec jac_chain ks prev = if null ks then return prev else do {
+    let k = head ks;
+    th <- prove_print (do {
+        one <- goal_intro "one"; s <- goal_intro "s"; pp <- goal_intro "pp"; p <- goal_intro "p";
+        goal_insert_and_specialize prev [one, s, pp, p];
+        goal_insert_and_specialize (nth acc_steps (eval_int k)) [one, s, pp, p];
+        unfolding ["jacReach", "accStep"];
+        w4_unint_z3 ["accAt", "canon", "repLP", "onCurveA", "sSmall"];
+      }) {{ \one s pp p -> jacReach one s pp p (k + 1) }};
+    jac_chain (tail ks) th;
+};
+print "-- the chain, windows 104 down to 0";
+jreach_105 <- jac_chain (eval_list {{ [0 .. 104] : [105][7] }}) jreach_0;
+
+// The whole: [s]P, out of Jacobian coordinates.
+mul_jac_ok <- step "fx_mul_jac's limb form computes [s]P" (do {
+    one <- goal_intro "one"; s <- goal_intro "s"; pp <- goal_intro "pp"; p <- goal_intro "p";
+    goal_insert_and_specialize jreach_105 [one, s, pp, p];
+    goal_insert_and_specialize lfrom_ok [{{ mulJacAccs one s pp @ 105 }}, {{ mulA (jacAccI s 0) p }}];
+    goal_insert_and_specialize jac_ends [s];
+    unfolding ["mulJacOK", "mulJacL", "jacReach", "accAt", "lfrom", "jacEndsI"];
+    w4_unint_z3 ["repL", "repLP", "mulA", "mulJacAccs", "fromJacL", "jacAccI", "onCurveA", "sSmall"];
+  }) {{ \one s pp p -> mulJacOK one s pp p }};
+
+/* -- 6. fx_mul_base_jac: the comb ---------------------------------------------------- */
+
+// fx_jmadd on limbs: any point plus an affine one, but an equal one.
+lmadd_ok <- step "fx_jmadd adds, but for p = q" (do {
+    p <- goal_intro "p"; q <- goal_intro "q"; a <- goal_intro "a";
+    goal_insert_and_specialize jmadd_zp [p, q];
+    goal_insert_and_specialize rmadd_ok [{{ a.1 }}, {{ a.2 }}, {{ mv p.2 }}, {{ mv q.0 }}, {{ mv q.1 }}];
+    goal_insert_and_specialize rmadd0_ok [{{ a.1 }}, {{ a.2 }}, {{ mv p.2 }}, {{ mv q.0 }}, {{ mv q.1 }}];
+    goal_insert_and_specialize jac_one [{{ mv q.0 }}, {{ mv q.1 }}];
+    unfolding ["lmadd", "repL", "repJ", "addA", "affOf", "ptZ", "ptCanon", "rmadd", "rmadd0", "jmaddZp", "jacOne"];
+    w4_unint_z3 ["jmaddL", "jmaddZ", "jac", "mv", "canon", "dblA", "sumA", "inv"];
+  }) {{ \p q a -> lmadd p q a }};
+g_on <- step "G is on the curve" (do { unfolding ["onCurveA", "gA"]; w4_unint_z3 []; }) {{ onCurveA gA }};
+madd_step <- step "an affine multiple added" (do {
+    acc <- goal_intro "acc"; qx <- goal_intro "qx"; qy <- goal_intro "qy"; one <- goal_intro "one"; b <- goal_intro "b"; dv <- goal_intro "dv";
+    goal_insert_and_specialize lmadd_ok [acc, {{ (qx, qy, one) }}, {{ mulA b gA }}];
+    goal_insert_and_specialize neq_ok [{{ gA }}, b, dv];
+    goal_insert_and_specialize mults [{{ gA }}, b, dv];
+    goal_insert_and_specialize mul01 [{{ gA }}];
+    goal_insert g_on;
+    unfolding ["maddStep", "lmadd", "neq", "multiples", "mulA01", "inf"];
+    w4_unint_z3 ["repL", "mulA", "addA", "jmaddL", "mv", "canon", "onCurveA"];
+  }) {{ \acc qx qy one b dv -> maddStep acc qx qy one b dv }};
+
+// A column's entry and the window's selection.
+ct_is_zero_ok <- step "ct_is_zero_u32" (do { unfolding ["ctIsZeroOK", "ctIsZero"]; w4_unint_bitwuzla []; }) {{ \x -> ctIsZeroOK x }};
+comb_keep <- step "the column's selection" (do {
+    acc <- goal_intro "acc"; x <- goal_intro "x"; c <- goal_intro "c";
+    goal_insert_and_specialize ct_is_zero_ok [c];
+    goal_insert_and_specialize select_ok [acc, x];
+    unfolding ["combKeep", "ctIsZeroOK", "selectOK"];
+    w4_unint_z3 ["selectL", "ctIsZero", "maskL"];
+  }) {{ \acc x c -> combKeep acc x c }};
+comb_sel_ok <- step "the comb's scan selects entry c" (do {
+    tab <- goal_intro "tab"; col <- goal_intro "col";
+    for (eval_list {{ [2 .. 15] : [14][4] }}) (\t -> goal_insert_and_specialize ct_eq_ok [col, {{ zext t : [32] }}]);
+    unfolding ["combSelOK", "combSel", "ctEqOK"];
+    w4_unint_bitwuzla ["ctEq"];
+  }) {{ \tab col -> combSelOK tab col }};
+comb_ent_at <- step "the table's entry for a column" (do {
+    tab <- goal_intro "tab"; one <- goal_intro "one"; c <- goal_intro "c";
+    unfolding ["combEntAt", "combTab", "combEnt"];
+    w4_unint_z3 ["combEI", "mulA", "mv", "canon"];
+  }) {{ \tab one c -> combEntAt tab one c }};
+comb_e0 <- step "E(0) = 0" (do { unfolding ["combEI"]; w4_unint_z3 []; }) {{ combEI 0 == 0 }};
+let cwin_unint = ["repL", "mulA", "addA", "jdblL", "jmaddL", "selectL", "combSel", "combL", "combEI", "mv", "canon", "onCurveA", "combTab", "combEnt", "ctIsZero", "maskL"];
+comb_win <- step "a column: [A]G to [2 A + E(col)]G" (do {
+    tab <- goal_intro "tab"; one <- goal_intro "one"; s <- goal_intro "s"; acc <- goal_intro "acc"; j <- goal_intro "j"; a <- goal_intro "a";
+    let col = {{ combL s j }};
+    let d = {{ jdblL acc }};
+    let sel = {{ combSel tab (combL s j) }};
+    goal_insert_and_specialize dbl_step [acc, a, {{ gA }}];
+    goal_insert g_on;
+    goal_insert_and_specialize comb_sel_ok [tab, col];
+    goal_insert_and_specialize comb_ent_at [tab, one, col];
+    goal_insert_and_specialize comb_ent_at [tab, one, {{ 1 : [32] }}];
+    goal_insert_and_specialize comb_keep [d, {{ jmaddL (jdblL acc) (combSel tab (combL s j)) }}, col];
+    goal_insert_and_specialize madd_step [d, {{ (tab @ combL s j).0 }}, {{ (tab @ combL s j).1 }}, one, {{ a + a }}, {{ combEI (combL s j) }}];
+    goal_insert comb_e0;
+    unfolding ["combWinOK", "combWin", "dblStep", "combSelOK", "combEntAt", "combKeep", "maddStep"];
+    w4_unint_z3 cwin_unint;
+  }) {{ \tab one s acc j a -> combWinOK tab one s acc j a }};
+
+// The scalars, in integers, a column at a time.
+n_small <- step "a scalar below n is below 2^521" (do { unfolding ["nSmall"]; w4_unint_z3 ["scalarBits"]; }) {{ \s -> nSmall s }};
+comb_ends <- step "combAccI: 0 before column 130, s after column 0 for s < 2^524" (do { unfolding ["combEndsI", "combAccI", "combPart", "scalarBits"]; int_tac; }) {{ \s -> combEndsI s }};
+print "-- combAccI's steps, columns 0 .. 130";
+let comb_unfold = ["combStepI", "combRange", "combAccI", "combPart", "combEI", "combL", "ecBit", "scalarBits"];
+comb_steps <- for (eval_list {{ [0 .. 130] : [131][64] }}) (\j -> prove_print (do { unfolding comb_unfold; int_tac; }) {{ \s -> combStepI s j }});
+no_pq_comb <- step "2 A = E mod n only for A = 0, for 2 A + E <= s < n" (do { unfolding ["noPQComb", "combEI"]; int_tac; }) {{ \a0 a1 a2 a3 c sv -> noPQComb a0 a1 a2 a3 c sv }};
+print "-- the parts' ranges, columns 0 .. 130";
+comb_ranges <- for (eval_list {{ [0 .. 130] : [131][64] }}) (\j -> prove_print (do { unfolding comb_unfold; int_tac; }) {{ \s -> combRange s j }});
+e_nonneg <- step "E(c) >= 0" (do { unfolding ["combEI"]; int_tac; }) {{ \c -> combEI c >= 0 }};
+comb_le_0 <- step "A_0 <= s" (do {
+    s <- goal_intro "s";
+    goal_insert_and_specialize comb_ends [s];
+    unfolding ["combLe", "combEndsI"];
+    w4_unint_z3 ["combAccI", "scalarBits"];
+  }) {{ \s -> combLe s 0 }};
+rec le_chain js prev acc = if null js then return acc else do {
+    let j = head js;
+    let jn = eval_int j;
+    th <- prove_print (do {
+        s <- goal_intro "s";
+        goal_insert_and_specialize prev [s];
+        goal_insert_and_specialize (nth comb_steps jn) [s];
+        goal_insert_and_specialize (nth comb_ranges jn) [s];
+        goal_insert_and_specialize e_nonneg [{{ combL s j }}];
+        unfolding ["combLe", "combStepI", "combRange"];
+        unfolding ["combAccI"];
+        w4_unint_z3 ["combPart", "combEI", "combL", "scalarBits"];
+      }) {{ \s -> combLe s (j + 1) }};
+    le_chain (tail js) th (concat acc [th]);
+};
+print "-- A_j <= s, columns 1 .. 130";
+comb_les <- le_chain (eval_list {{ [0 .. 129] : [130][64] }}) comb_le_0 [comb_le_0];
+print "-- no p = q in columns 0 .. 130, for s < n";
+comb_nopqs <- for (eval_list {{ [0 .. 130] : [131][64] }}) (\j -> prove_print (do {
+    s <- goal_intro "s";
+    goal_insert_and_specialize (nth comb_ranges (eval_int j)) [s];
+    goal_insert_and_specialize (nth comb_steps (eval_int j)) [s];
+    goal_insert_and_specialize (nth comb_les (eval_int j)) [s];
+    goal_insert_and_specialize no_pq_comb [{{ combPart s 0 (j + 1) }}, {{ combPart s 1 (j + 1) }}, {{ combPart s 2 (j + 1) }}, {{ combPart s 3 (j + 1) }},
+                                           {{ combL s j }}, {{ toInteger (scalarBits s) }}];
+    unfolding ["combNoPQI", "combRange", "combStepI", "combLe", "noPQComb"];
+    unfolding ["combAccI"];
+    w4_unint_z3 ["combPart", "combEI", "combL", "scalarBits"];
+  }) {{ \s -> combNoPQI s j }});
+
+// The chain: the accumulators as the list defines them, then a column at
+// a time.
+print "-- the accumulators, as the list defines them";
+comb_defs <- for (eval_list {{ [0 .. 130] : [131][8] }}) (\k ->
+    prove_print (do { unfolding ["combDefAt", "combAccs"]; w4_unint_z3 ["combWin"]; }) {{ \tab s -> combDefAt tab s k }});
+comb_def0 <- step "the accumulator before column 130" (do { unfolding ["combAccs"]; w4_unint_z3 ["combWin"]; }) {{ \tab s -> combAccs tab s @ 0 == tab @ 0 }};
+comb_0 <- step "before column 130: [0]G" (do {
+    tab <- goal_intro "tab"; one <- goal_intro "one"; s <- goal_intro "s";
+    goal_insert_and_specialize comb_def0 [tab, s];
+    goal_insert_and_specialize zero_mv [{{ zero : Fe }}];
+    goal_insert zero_canon;
+    goal_insert_and_specialize mul01 [{{ gA }}];
+    goal_insert_and_specialize comb_ends [s];
+    unfolding ["combReach", "combAt", "combTab", "combEndsI", "repL", "repJ", "ptZ", "ptCanon", "zeroMv", "zeroCanon", "mulA01", "inf"];
+    w4_unint_z3 ["combAccs", "combEnt", "mulA", "mv", "canon", "combAccI"];
+  }) {{ \tab one s -> combReach tab one s 0 }};
+comb_lt <- step "a column is below 16" (do { unfolding ["combLt", "combL", "ecBit"]; w4_unint_bitwuzla []; }) {{ \s j -> combLt s j }};
+print "-- the columns, 130 down to 0";
+let cchain_unint = ["repL", "mulA", "combAccs", "combWin", "combAccI", "combEI", "combL", "combTab", "mv", "canon", "scalarBits"];
+comb_reach <- for (eval_list {{ [0 .. 130] : [131][8] }}) (\k -> do {
+    let j = {{ 130 - zext k : [64] }};
+    let jn = eval_int j;
+    prove_print (do {
+        tab <- goal_intro "tab"; one <- goal_intro "one"; s <- goal_intro "s";
+        goal_insert_and_specialize (nth comb_defs (eval_int k)) [tab, s];
+        goal_insert_and_specialize comb_win [tab, one, s, {{ combAccs tab s @ k }}, j, {{ combAccI s (j + 1) }}];
+        goal_insert_and_specialize (nth comb_steps jn) [s];
+        goal_insert_and_specialize (nth comb_nopqs jn) [s];
+        goal_insert_and_specialize comb_lt [s, j];
+        unfolding ["combStepReach", "combReach", "combAt", "combDefAt", "combWinOK", "combStepI", "combNoPQI", "combLt"];
+        w4_unint_z3 cchain_unint;
+      }) {{ \tab one s -> combStepReach tab one s k }};
+  });
+
+// The chain, a column at a time, each from the one before.
+let reach_tac = w4_unint_z3 ["combAt", "combTab", "canon", "mv", "scalarBits"];
+rec reach_chain ks prev = if null ks then return prev else do {
+    let k = head ks;
+    th <- prove_print (do {
+        tab <- goal_intro "tab"; one <- goal_intro "one"; s <- goal_intro "s";
+        goal_insert_and_specialize prev [tab, one, s];
+        goal_insert_and_specialize (nth comb_reach (eval_int k)) [tab, one, s];
+        unfolding ["combReach", "combStepReach"];
+        reach_tac;
+      }) {{ \tab one s -> combReach tab one s (k + 1) }};
+    reach_chain (tail ks) th;
+};
+print "-- the chain, columns 130 down to 0";
+reach_131 <- reach_chain (eval_list {{ [0 .. 130] : [131][8] }}) comb_0;
+mul_base_ok <- step "fx_mul_base_jac's limb form computes [s]G, s < n" (do {
+    tab <- goal_intro "tab"; one <- goal_intro "one"; s <- goal_intro "s";
+    goal_insert_and_specialize reach_131 [tab, one, s];
+    goal_insert_and_specialize lfrom_ok [{{ combAccs tab s @ 131 }}, {{ mulA (combAccI s 0) gA }}];
+    goal_insert_and_specialize comb_ends [s];
+    goal_insert_and_specialize n_small [s];
+    unfolding ["mulBaseJacOK", "mulBaseJacL", "combReach", "combAt", "lfrom", "combEndsI", "nSmall"];
+    w4_unint_z3 ["repL", "repLP", "mulA", "combAccs", "fromJacL", "combAccI", "scalarBits", "combTab", "mv", "canon"];
+  }) {{ \tab one s -> mulBaseJacOK tab one s }};
+
+print "Proved: on a point P of the curve other than infinity, in EcPoint's projective coordinates, fx_mul_jac's limb form (P521Mul.cry's mulJacL, which proofs/p521_mul.saw proves the C computes) returns [s]P for every s below 2^521, and fx_mul_base_jac's (mulBaseJacL) [s]G for every s < n, for a table whose entry c is [E(c)]G (combTab; the curve's, checked by P521CombCheck.cry), in projective coordinates; given fermat, multiples and orderN (admitted, specs/P521Ec.cry; n's primality, which orderN rests on, is FIPS 186-5's statement, not checked here)";

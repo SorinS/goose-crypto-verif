@@ -1,0 +1,4 @@
+:l P521EcdhCheck.cry
+:eval specVector
+:eval cVector
+:eval refused
