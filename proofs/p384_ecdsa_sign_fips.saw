@@ -1,0 +1,379 @@
+// P-384 ECDSA signing at the Cryptol level: each step of
+// specs/P384EcdsaSignC.cry (the C of ecdsa_sign_digest_into a step of
+// RFC 6979's DRBG at a time, as proofs/p384_ecdsa_sign.saw proves) is the
+// step of specs/P384EcdsaSign.cry's FIPS 186-5 §6.4.1 signing with RFC
+// 6979's k. proofs/p256_ecdsa_sign_fips.saw's proof at P-384's sizes, with
+// the comb (fx_mul_base_jac over the curve's table) for k G:
+//
+//   - seedOK: the seed (§3.2 b-g) from the key's 48 bytes and the digest,
+//     for every key and digest;
+//   - reseedOK: a refused try's reseed, for every state;
+//   - tryOK: a try from a state is accepted exactly when the spec's is
+//     (k in [1, n - 1], r != 0, s != 0) and then gives its r || s, for a
+//     key in [1, n - 1];
+//   - signUnfold: the loop signFrom, unfolded once: the try's signature
+//     when it is accepted, else the loop from the reseeded state. signFrom
+//     is the fixpoint of its step (signFrom = signStep signFrom), which
+//     SAW makes `fix`; the unfolding is SAWCore's fix_unfold (the meaning
+//     of fix) at signStep, applied once by goal_exact and turned into a
+//     rewrite that folds signStep signFrom back into signFrom. Nothing is
+//     admitted for it.
+//
+// k G is the comb's (p384_smul.saw's mulBaseJacOK, for k < n and a table
+// with combTab); the table fx_comb_table makes from the curve's points
+// (P384Ecdsa.cry's combTabC) has combTab, by evaluation here (its 15
+// entries [E(c)]G).
+//
+// The proof of the C closes the loop over these by induction, so that
+// ecdsa_sign_digest_into's signature, when it returns one, is signSpec's.
+//
+// ADMITTED as in p384_ecdsa_fips.saw: orderN ([k]G = inf iff n | k, so
+// that a candidate in [1, n - 1] gives a point with an x); and through the
+// citations, fermat, multiples (p384_smul.saw's mulBaseJacOK) and mulInt
+// (p384_ninv.saw's values). Cited: sha512_hash_fips.saw (hmac384I is
+// cryptol-specs' HMAC-SHA-384 at the DRBG's lengths), p384_smul.saw,
+// p384_ecdh_fips.saw, p384_ecdsa_fips.saw.
+
+enable_experimental;
+import "../specs/Poly1305Proof.cry" (ti, addZ, rangeB, zextB, catB);
+import "../specs/P384Limbs.cry";
+import "../specs/EcLimbs.cry" (fromBe, toBe, load64, store64);
+import "../specs/P384Proof.cry" (P, mv, canon, fz);
+import "../specs/MontProof.cry" (valN);
+import "../specs/P384Mul.cry" (mulBaseJacL, scalarBits);
+import "../specs/P384Ec.cry";
+import "../specs/P384Smul.cry" (mulBaseJacOK, combTab, combEnt, combEI);
+import "../specs/P384Ecdh.cry";
+import "../specs/P384Ecdsa.cry";
+import "../specs/P384Curve.cry" (nm2C);
+import "../specs/P384EcdsaFips.cry" (eRed, nredVal, subNVal, geNTi, sbVal, powRange, wVal, nmulVal, fzLimbs, modCong);
+import "../specs/MontExpProof.cry" (powMod);
+import "../specs/SHA512Hash.cry" (hmac384I, specHmac384, hmac384IsSpec);
+import "../specs/P384EcdsaSign.cry";
+import "../specs/P384EcdsaSignC.cry";
+
+let step name tac goal = do { print (str_concat "-- " name); time (prove_print tac goal); };
+let cite file goal = prove_print (admit file) goal;
+// Rewrite rules are stated with their type and proof arguments normalized
+// as the goals they rewrite are (cryptol_ss), or they do not match.
+let norm t = rewrite (cryptol_ss ()) t;
+
+/* -- the admitted fact, and the cited theorems ---------------------------------------- */
+
+order <- prove_print (admit "P384Ec.cry's orderN, [k]P = inf iff n | k for P != inf (the group's order is the prime n): ADMITTED") {{ \p k -> orderN p k }};
+
+let sha_cite n = cite (str_concat "proofs/sha512_hash_fips.saw: hmac384I is cryptol-specs' HMAC-SHA-384, 48-byte key, message bytes: " (show n))
+    {{ \(key : [48][8]) (msg : [n][8]) -> hmac384IsSpec key msg }};
+hmac145 <- sha_cite 145;
+hmac48 <- sha_cite 48;
+hmac49 <- sha_cite 49;
+let ecdh_cite name goal = cite (str_concat "proofs/p384_ecdh_fips.saw: " name) goal;
+scalar_ok <- ecdh_cite "ec_scalar: 1 <= d < n, and d" {{ \sk -> scalarOK sk }};
+consts <- ecdh_cite "the curve's constants" {{ consts8 }};
+canon_8 <- ecdh_cite "twelve limbs below p, paired" {{ \x -> canon8 x }};
+in_bytes <- ecdh_cite "limbs_from_be: the bytes' value" {{ \s -> inBytes s }};
+out_bytes <- ecdh_cite "be_from_limbs: the value's bytes" {{ \x -> outBytes x }};
+os2i_ti <- ecdh_cite "os2i is toInteger" {{ \b -> os2iTi b }};
+lt_ti <- ecdh_cite "below p, as words and as integers" {{ \x -> ltTi x }};
+affine_ok <- ecdh_cite "ec_affine: infinity refused, else x" {{ \r a -> affineOK r a }};
+let fips_cite name goal = cite (str_concat "proofs/p384_ecdsa_fips.saw: " name) goal;
+e_red <- fips_cite "ec_bits2int and nreduce: the digest mod n" {{ \dg -> eRed dg }};
+nred_val <- fips_cite "nreduce's limbs" {{ \x -> nredVal x }};
+sub_n <- fips_cite "x - n's value for x >= n" {{ \x -> subNVal x }};
+ge_n <- fips_cite "at least n, as words and as integers" {{ \x -> geNTi x }};
+pow_range <- fips_cite "x^(n - 2) mod n is below n" {{ \x -> powRange x }};
+mod_cong <- fips_cite "products mod n of equal factors" {{ \a b x y -> modCong a b x y }};
+w_val <- fips_cite "ninv's value: s^(n - 2) mod n" {{ \sb -> wVal sb }};
+nmul_val <- fips_cite "nmul's value: a b mod n" {{ \a b -> nmulVal a b }};
+fz_limbs <- fips_cite "eight limbs below p: their element" {{ \v -> fzLimbs v }};
+let sm_cite name goal = cite (str_concat "proofs/p384_smul.saw: " name) goal;
+g_on <- sm_cite "G is on the curve" {{ onCurveA gA }};
+mul_base_ok <- sm_cite "fx_mul_base_jac's limb form computes [s]G, s < n (mulBaseJacOK)" {{ \tab one s -> mulBaseJacOK tab one s }};
+
+/* -- the loop, unfolded once ------------------------------------------------------------ */
+
+// signFrom = fix T (\x -> signStep x): fix_unfold gives fix T F = F (fix T
+// F); its symmetric form, signStep signFrom = signFrom, is a rewrite that
+// folds (and so ends); at each argument it is the step, unfolded.
+let sign_t = parse_core "Integer -> seq (TCNum 48) (seq (TCNum 8) Bool) -> #(seq (TCNum 48) (seq (TCNum 8) Bool), seq (TCNum 48) (seq (TCNum 8) Bool)) -> seq (TCNum 96) (seq (TCNum 8) Bool)";
+let sign_f = {{ \(x : Integer -> [48][8] -> St -> [96][8]) -> signStep x }};
+print "-- signStep signFrom = signFrom (fix_unfold)";
+sign_fold <- prove_print (do {
+        goal_apply (core_thm "sym");
+        unfolding ["signFrom"];
+        goal_exact (term_apply (parse_core "fix_unfold") [sign_t, sign_f]);
+    }) (term_apply (parse_core "Eq") [sign_t, term_apply {{ signStep }} [{{ signFrom }}], {{ signFrom }}]);
+sign_step <- step "signFrom at every argument is its step" (do { simplify (addsimp sign_fold empty_ss); w4_unint_z3 ["signFrom", "signStep"]; })
+    {{ \d h st -> signFrom d h st == signStep signFrom d h st }};
+sign_unfold <- step "signFrom unfolded once (signUnfold)" (do {
+        d <- goal_intro "d"; h <- goal_intro "h"; st <- goal_intro "st";
+        goal_insert_and_specialize sign_step [d, h, st];
+        unfolding ["signUnfold", "signStep"];
+        w4_unint_z3 ["signFrom", "tryWith", "reseed", "int2octets"];
+    }) {{ \d h st -> signUnfold d h st }};
+
+/* -- bytes, limbs and HMAC ---------------------------------------------------------------- */
+
+int_split <- step "int2octets of toInteger" (do { unfolding ["int2octets", "ti"]; w4_unint_z3 []; }) {{ \(w : [384]) -> int2octets (ti w) == split w }};
+int2os2i <- step "int2octets of os2i: the bytes back" (do {
+        b <- goal_intro "b";
+        goal_insert_and_specialize os2i_ti [b];
+        goal_insert_and_specialize int_split [{{ join b : [384] }}];
+        unfolding ["int2os2i", "os2iTi"];
+        w4_unint_z3 ["int2octets", "os2i", "ti"];
+    }) {{ \b -> int2os2i b }};
+to_be_int <- step "be_from_limbs: int2octets of the value" (do {
+        x <- goal_intro "x";
+        goal_insert_and_specialize out_bytes [x];
+        goal_insert_and_specialize int_split [{{ val32 x }}];
+        unfolding ["toBeInt", "outBytes"];
+        w4_unint_z3 ["toBe", "int2octets", "val32", "ti"];
+    }) {{ \x -> toBeInt x }};
+h1_ok <- step "h1 is bits2octets(h)" (do {
+        h <- goal_intro "h";
+        goal_insert_and_specialize e_red [h];
+        goal_insert_and_specialize to_be_int [{{ nreduceC (bits2intC h) }}];
+        unfolding ["h1OK", "h1C", "bits2octets", "eRed", "toBeInt"];
+        w4_unint_z3 ["toBe", "int2octets", "nreduceC", "bits2intC", "val32", "ti", "os2i"];
+    }) {{ \h -> h1OK h }};
+
+// hmac384I is cryptol-specs' HMAC (P384EcdsaSign.cry's hmac) at the three
+// lengths, as rewrites.
+let hmac_rule thm n = step (str_concat "hmac384I = hmac as a rewrite, message bytes: " (show n)) (do {
+        key <- goal_intro "key"; msg <- goal_intro "msg";
+        goal_insert_and_specialize thm [key, msg];
+        unfolding ["hmac384IsSpec", "hmac"];
+        beta_reduce_goal;
+        w4_unint_z3 ["hmac384I", "specHmac384"];
+    }) (norm {{ \(key : [48][8]) (msg : [n][8]) -> hmac384I key msg == hmac key msg }});
+hmac_r145 <- hmac_rule hmac145 145;
+hmac_r48 <- hmac_rule hmac48 48;
+hmac_r49 <- hmac_rule hmac49 49;
+int2os2i_r <- step "int2octets of os2i, as a rewrite" (do {
+        b <- goal_intro "b"; goal_insert_and_specialize int2os2i [b]; unfolding ["int2os2i"]; w4_unint_z3 ["int2octets", "os2i"];
+    }) (norm {{ \(b : [48][8]) -> int2octets (os2i b) == b }});
+h1_r <- step "bits2octets as h1, a rewrite" (do {
+        h <- goal_intro "h"; goal_insert_and_specialize h1_ok [h]; unfolding ["h1OK"]; w4_unint_z3 ["h1C", "bits2octets"];
+    }) (norm {{ \h -> bits2octets h == h1C h }});
+
+/* -- the seed and the reseed ----------------------------------------------------------- */
+
+seed_ok <- step "the seed is the spec's (seedOK)" (do {
+        unfolding ["seedOK", "seedC", "seedRoundC", "seed", "seedRound"];
+        simplify (cryptol_ss ());
+        simplify (addsimps [hmac_r145, hmac_r48, int2os2i_r, h1_r] empty_ss);
+        w4_unint_z3 ["hmac", "h1C", "os2i"];
+    }) {{ \sk h -> seedOK sk h }};
+reseed_ok <- step "the reseed is the spec's (reseedOK)" (do {
+        unfolding ["reseedOK", "reseedC", "reseed"];
+        simplify (cryptol_ss ());
+        simplify (addsimps [hmac_r48, hmac_r49] empty_ss);
+        w4_unint_z3 ["hmac"];
+    }) {{ \st -> reseedOK st }};
+
+/* -- a try ----------------------------------------------------------------------------- */
+
+// Values mod n: nadd, nreduce, a limb vector's zero test.
+let sbv = unint_z3 [];
+val_split <- step "twelve limbs of a word, joined" (do { unfolding ["val32"]; w4_unint_bitwuzla []; }) {{ \(w : [384]) -> val32 (reverse (split w)) == w }};
+az384 <- step "zero-extended sum, 384" sbv {{ \(x : [384]) y -> addZ x y }};
+sub_add385 <- step "x - y + y without overflow, 385 bits" (w4_unint_bitwuzla []) {{ \(x : [385]) y -> x >= y ==> (zext (x - y) + zext y : [386]) == zext x }};
+az385 <- step "zero-extended sum, 385" sbv {{ \(x : [385]) y -> addZ x y }};
+z386 <- step "zext 385 to 386" sbv {{ \(x : [385]) -> zextB`{385, 386} x }};
+ge385 <- step "at least, as words and as integers, 385 bits" (do { unfolding ["ti"]; w4_unint_z3 []; }) {{ \(x : [385]) y -> (x >= y) == (ti x >= ti y) }};
+split385 <- step "385 bits, its top bit and the rest" (w4_unint_bitwuzla []) {{ \(x : [385]) -> x == take`{1} x # drop`{1} x }};
+c1_384 <- step "concatenation 1 384" sbv {{ \(x : [1]) (y : [384]) -> catB x y }};
+r1 <- step "range, 1 bit" sbv {{ \(x : [1]) -> rangeB x }};
+range384 <- step "range, 384 bits" sbv {{ \(x : [384]) -> rangeB x }};
+n385 <- step "n zero-extended, its value" (do { unfolding ["val32", "nC", "limbs32", "ti"]; w4_unint_z3 []; }) {{ ti (zext (val32 nC) : [385]) == `N }};
+nadd_val <- step "nadd's value: (a + b) mod n" (do {
+        a <- goal_intro "a"; b <- goal_intro "b";
+        let s = {{ zext (val32 a) + zext (val32 b) : [385] }};
+        let n = {{ zext (val32 nC) : [385] }};
+        let r = {{ naddR a b }};
+        goal_insert_and_specialize val_split [{{ drop`{1} (naddR a b) }}];
+        goal_insert_and_specialize az384 [{{ val32 a }}, {{ val32 b }}];
+        goal_insert_and_specialize sub_add385 [s, n];
+        goal_insert_and_specialize ge385 [s, n];
+        goal_insert_and_specialize az385 [{{ (zext (val32 a) + zext (val32 b) : [385]) - zext (val32 nC) }}, n];
+        goal_insert_and_specialize z386 [s];
+        goal_insert_and_specialize split385 [r];
+        goal_insert_and_specialize c1_384 [{{ take`{1} (naddR a b) }}, {{ drop`{1} (naddR a b) }}];
+        goal_insert_and_specialize r1 [{{ take`{1} (naddR a b) }}];
+        goal_insert_and_specialize range384 [{{ val32 a }}];
+        goal_insert_and_specialize range384 [{{ val32 b }}];
+        goal_insert_and_specialize range384 [{{ drop`{1} (naddR a b) }}];
+        goal_insert n385;
+        unfolding ["naddVal", "naddC", "naddR", "addZ", "zextB", "catB", "rangeB"];
+        w4_unint_z3 ["val32", "ti"];
+    }) {{ \a b -> naddVal a b }};
+nred_mod <- step "nreduce is mod n" (do {
+        x <- goal_intro "x";
+        goal_insert_and_specialize nred_val [x];
+        goal_insert_and_specialize sub_n [{{ val32 x }}];
+        goal_insert_and_specialize ge_n [{{ val32 x }}];
+        unfolding ["nredMod", "nredVal", "subNVal", "geNTi"];
+        w4_unint_z3 ["ti", "val32", "nreduceC"];
+    }) {{ \x -> nredMod x }};
+zero384 <- step "zero, as a word and as an integer" sbv {{ \(x : [384]) -> (x == 0) == (ti x == 0) }};
+zero_val <- step "zero limbs, zero value" (do { unfolding ["val32"]; w4_unint_bitwuzla []; }) {{ \(x : [12][32]) -> (x == zero) == (val32 x == 0) }};
+zero_ti <- step "zero limbs, as an integer" (do {
+        x <- goal_intro "x";
+        goal_insert_and_specialize zero_val [x];
+        goal_insert_and_specialize zero384 [{{ val32 x }}];
+        unfolding ["isZeroC"];
+        w4_unint_z3 ["val32", "ti"];
+    }) {{ \x -> (isZeroC x == 0) == (ti (val32 x) != 0) }};
+add_mod <- step "a sum mod n of its terms mod n" (w4_unint_z3 []) {{ \(a : Integer) b -> (a % `N + b % `N) % `N == (a + b) % `N }};
+mul_mod <- step "a product mod n of a factor mod n" (w4_unint_z3 []) {{ \(w : Integer) a -> (w * (a % `N)) % `N == (w * a) % `N }};
+s_alg <- step "s's value (sAlg)" (do {
+        w <- goal_intro "w"; e <- goal_intro "e"; r <- goal_intro "r"; d <- goal_intro "d";
+        goal_insert_and_specialize add_mod [e, {{ r * d }}];
+        goal_insert_and_specialize mul_mod [w, {{ e + r * d }}];
+        unfolding ["sAlg"];
+        w4_unint_z3 [];
+    }) {{ \w e r d -> sAlg w e r d }};
+
+// The comb's table as fx_comb_table makes it from the curve's points: at
+// infinity at 0, [E(c)]G at c = 1 .. 15 (evaluation), so combTab.
+comb_ents <- for (eval_list {{ [1 .. 15] : [15][4] }}) (\c ->
+    step (str_concat "the comb's table, entry " (show (eval_int c))) (do { unfolding ["combEnt", "combEI", "combTabC"]; w4_unint_z3 []; })
+        {{ combEnt (combTabC (load64 oneM)) (load64 oneM) c }});
+comb_0 <- step "the comb's table, entry 0" (do { unfolding ["combTabC"]; w4_unint_z3 []; })
+    {{ (combTabC (load64 oneM)) @ (0 : [4]) == (zero, load64 oneM, zero) }};
+comb_tab <- step "the comb's table has combTab" (do {
+        for comb_ents (\t -> goal_insert t);
+        goal_insert comb_0;
+        unfolding ["combTab"];
+        w4_unint_z3 ["combEnt", "combTabC", "load64"];
+    }) {{ combTab (combTabC (load64 oneM)) (load64 oneM) }};
+
+// The candidate's point: [k]G with k = os2i v1 in [1, n - 1], not at
+// infinity (orderN), ec_affine's x its x-coordinate's value.
+x_eq_m <- step "[k]G's x, as an element and as an integer" (do { unfolding ["xEqM"]; w4_unint_z3 ["mulA"]; }) {{ \k t -> xEqM k t }};
+// ec_scalar's verdict and value without toInteger of a word (which makes
+// z3's goals heavy where they also reason mod n).
+s_range <- step "ec_scalar: its verdict, 1 <= d < n" (do {
+        sk <- goal_intro "sk"; goal_insert_and_specialize scalar_ok [sk]; unfolding ["scalarOK"];
+        w4_unint_z3 ["scalarC", "scalarBits", "os2i"];
+    }) {{ \sk -> (scalarC sk).1 == (1 <= os2i sk /\ os2i sk < `N) }};
+s_val <- step "the key's limbs' value" (do {
+        sk <- goal_intro "sk";
+        goal_insert_and_specialize in_bytes [sk];
+        goal_insert_and_specialize os2i_ti [sk];
+        unfolding ["inBytes", "os2iTi"];
+        w4_unint_z3 ["fromBe", "os2i", "val32", "ti"];
+    }) {{ \sk -> ti (val32 (fromBe sk)) == os2i sk }};
+g_ninf <- step "G is not at infinity" (do { unfolding ["gA"]; w4_unint_z3 []; }) {{ ~ gA.0 }};
+k_point <- step "the candidate's point is [k]G" (do {
+        v1 <- goal_intro "v1";
+        let kk = {{ (scalarC v1).0 }};
+        goal_insert consts;
+        goal_insert comb_tab;
+        goal_insert_and_specialize scalar_ok [v1];
+        goal_insert_and_specialize mul_base_ok [{{ combTabC (load64 oneM) }}, {{ load64 oneM }}, kk];
+        unfolding ["kPoint", "consts8", "scalarOK", "mulBaseJacOK"];
+        w4_unint_z3 ["scalarC", "mulBaseJacL", "combTabC", "combTab", "mulA", "repLP", "load64", "scalarBits", "os2i", "mv", "canon", "gA"];
+    }) {{ \v1 -> kPoint v1 }};
+k_not_inf <- step "the candidate's point is not at infinity" (do {
+        v1 <- goal_intro "v1";
+        goal_insert g_on;
+        goal_insert g_ninf;
+        goal_insert_and_specialize s_range [v1];
+        goal_insert_and_specialize order [{{ gA }}, {{ os2i v1 }}];
+        unfolding ["kNotInf", "orderN"];
+        w4_unint_z3 ["scalarC", "mulA", "onCurveA", "scalarBits", "os2i", "gA"];
+    }) {{ \v1 -> kNotInf v1 }};
+k_affine <- step "ec_affine's x of the candidate's point" (do {
+        r <- goal_intro "r"; a <- goal_intro "a";
+        goal_insert_and_specialize affine_ok [r, a];
+        unfolding ["kAffine", "affineOK"];
+        w4_unint_z3 ["affineC", "repLP", "load64", "store64", "fz", "canon"];
+    }) {{ \r a -> kAffine r a }};
+k_value <- step "that x's value" (do {
+        x <- goal_intro "x"; k <- goal_intro "k";
+        goal_insert_and_specialize canon_8 [x];
+        goal_insert_and_specialize lt_ti [{{ val32 x }}];
+        goal_insert_and_specialize range384 [{{ val32 x }}];
+        goal_insert_and_specialize fz_limbs [x];
+        goal_insert_and_specialize x_eq_m [k, {{ ti (val32 x) }}];
+        unfolding ["kValue", "canon8", "ltTi", "rangeB", "fzLimbs", "xEqM"];
+        w4_unint_z3 ["mulA", "load64", "val32", "ti", "fz", "valN", "canon"];
+    }) {{ \x k -> kValue x k }};
+x_of_k <- step "the candidate's x (xOfK)" (do {
+        v1 <- goal_intro "v1";
+        let r = {{ mulBaseJacL (combTabC (load64 oneM)) (scalarC v1).0 }};
+        let a = {{ mulA (os2i v1) gA }};
+        goal_insert_and_specialize k_point [v1];
+        goal_insert_and_specialize k_not_inf [v1];
+        goal_insert_and_specialize k_affine [r, a];
+        goal_insert_and_specialize k_value [{{ (affineC (mulBaseC (scalarC v1).0)).0 }}, {{ os2i v1 }}];
+        unfolding ["xOfK", "kPoint", "kNotInf", "kAffine", "kValue", "mulBaseC"];
+        w4_unint_z3 ["scalarC", "mulBaseJacL", "combTabC", "affineC", "mulA", "repLP", "load64", "store64", "os2i", "val32", "ti", "fz", "canon", "gA"];
+    }) {{ \v1 -> xOfK v1 }};
+
+try_okv <- step "a try with the candidate's bytes is the spec's (tryOKV)" (do {
+        sk <- goal_intro "sk"; h <- goal_intro "h"; v1 <- goal_intro "v1";
+        let x = {{ (affineC (mulBaseC (scalarC v1).0)).0 }};
+        let r = {{ nreduceC (affineC (mulBaseC (scalarC v1).0)).0 }};
+        let e = {{ nreduceC (bits2intC h) }};
+        let d = {{ fromBe sk }};
+        let rd = {{ nmulC (nreduceC (affineC (mulBaseC (scalarC v1).0)).0) (fromBe sk) }};
+        let sm = {{ naddC (nreduceC (bits2intC h)) (nmulC (nreduceC (affineC (mulBaseC (scalarC v1).0)).0) (fromBe sk)) }};
+        let w = {{ ninvC (scalarC v1).0 }};
+        let s = {{ nmulC (ninvC (scalarC v1).0) (naddC (nreduceC (bits2intC h)) (nmulC (nreduceC (affineC (mulBaseC (scalarC v1).0)).0) (fromBe sk))) }};
+        // The spec's r, and its w (e + r d) mod n's factors.
+        let rs = {{ fromZ (mulA (os2i v1) gA).1 % `N }};
+        let pw = {{ powMod (os2i v1) nm2C `N }};
+        goal_insert_and_specialize s_range [v1];
+        goal_insert_and_specialize s_range [sk];
+        goal_insert_and_specialize s_val [sk];
+        goal_insert_and_specialize x_of_k [v1];
+        goal_insert_and_specialize nred_mod [x];
+        goal_insert_and_specialize e_red [h];
+        goal_insert_and_specialize nmul_val [r, d];
+        goal_insert_and_specialize nadd_val [e, rd];
+        goal_insert_and_specialize w_val [v1];
+        goal_insert_and_specialize pow_range [{{ os2i v1 }}];
+        goal_insert_and_specialize nmul_val [w, sm];
+        goal_insert_and_specialize s_alg [pw, {{ os2i h }}, rs, {{ os2i sk }}];
+        // The products, their factors equal as integers.
+        goal_insert_and_specialize mod_cong [{{ ti (val32 r) }}, {{ ti (val32 d) }}, rs, {{ os2i sk }}];
+        goal_insert_and_specialize mod_cong [{{ ti (val32 w) }}, {{ ti (val32 sm) }}, pw, {{ (os2i h % `N + (fromZ (mulA (os2i v1) gA).1 % `N * os2i sk) % `N) % `N }}];
+        goal_insert_and_specialize zero_ti [r];
+        goal_insert_and_specialize zero_ti [s];
+        goal_insert_and_specialize to_be_int [r];
+        goal_insert_and_specialize to_be_int [s];
+        unfolding ["tryOKV", "tryCV", "signWith", "xOfK", "nredMod", "eRed", "nmulVal", "naddVal", "wVal", "powRange", "sAlg", "modCong", "toBeInt"];
+        w4_unint_z3 ["scalarC", "mulBaseC", "affineC", "nreduceC", "bits2intC", "fromBe", "nmulC", "naddC", "ninvC", "isZeroC", "toBe", "int2octets",
+                     "mulA", "os2i", "val32", "ti", "powMod"];
+    }) {{ \sk h v1 -> tryOKV sk h v1 }};
+
+try_ok <- step "a try is the spec's (tryOK)" (do {
+        sk <- goal_intro "sk"; h <- goal_intro "h"; st <- goal_intro "st";
+        goal_insert_and_specialize try_okv [sk, h, {{ hmac384I st.0 st.1 }}];
+        goal_insert_and_specialize hmac_r48 [{{ st.0 }}, {{ st.1 }}];
+        unfolding ["tryOK", "tryC", "tryOKV", "tryWith", "nonceOf", "candV"];
+        w4_unint_z3 ["tryCV", "signWith", "hmac384I", "hmac", "scalarC", "os2i", "int2octets"];
+    }) {{ \sk h st -> tryOK sk h st }};
+
+/* -- as rewrites, for the C's proof ------------------------------------------------------ */
+
+// The forms proofs/p384_ecdsa_sign.saw cites: rewrites, normalized.
+su_rw <- step "signUnfold as a rewrite to True" (do {
+        d <- goal_intro "d"; h <- goal_intro "h"; st <- goal_intro "st";
+        goal_insert_and_specialize sign_unfold [d, h, st]; w4_unint_z3 ["signUnfold"];
+    }) (norm {{ \d h st -> signUnfold d h st == True }});
+try_rw <- step "tryOK as a rewrite to True" (do {
+        sk <- goal_intro "sk"; h <- goal_intro "h"; st <- goal_intro "st";
+        goal_insert_and_specialize try_ok [sk, h, st]; w4_unint_z3 ["tryOK"];
+    }) (norm {{ \sk h st -> tryOK sk h st == True }});
+reseed_rw <- step "reseedOK as a rewrite to True" (do {
+        st <- goal_intro "st"; goal_insert_and_specialize reseed_ok [st]; w4_unint_z3 ["reseedOK"];
+    }) (norm {{ \st -> reseedOK st == True }});
+seed_rw <- step "the spec's seed as the C's, a rewrite" (do {
+        sk <- goal_intro "sk"; h <- goal_intro "h";
+        goal_insert_and_specialize seed_ok [sk, h]; unfolding ["seedOK"]; w4_unint_z3 ["seed", "seedC", "os2i"];
+    }) (norm {{ \sk h -> seed (os2i sk) h == seedC sk h }});
+
+print "Proved: P384EcdsaSignC.cry's steps (ecdsa_sign_digest_into's seed, try and reseed, as proofs/p384_ecdsa_sign.saw proves the C computes them) are P384EcdsaSign.cry's FIPS 186-5 signing with RFC 6979's k (seedOK, reseedOK, and tryOK for a key in [1, n - 1], k G by the comb over the curve's table), and signFrom unfolds once (signUnfold, by fix_unfold); given orderN (admitted) and the cited theorems";

@@ -1,7 +1,10 @@
 /*
  * P384Ecdsa.cry's verifyC (the C's form) and verifySpec (FIPS 186-5's)
  * evaluated on RFC 6979 A.2.6's P-384 / SHA-384 signatures ("sample",
- * "test"; the digests by shasum -a 384) and on signatures to refuse.
+ * "test"; the digests by shasum -a 384) and on signatures to refuse; and
+ * P384EcdsaSign.cry's signSpec (FIPS 186-5 §6.4.1 with RFC 6979's k)
+ * evaluated on RFC 6979 A.2.6's private key (keyOK: its public key is the
+ * test's), making those signatures with RFC 6979's k (signOK, nonceOK).
  * Tests, not proofs. Run:
  *
  *   cd specs && CRYPTOLPATH=.:cryptol-specs cryptol -b P384EcdsaCheck.icry
@@ -9,6 +12,9 @@
 module P384EcdsaCheck where
 
 import P384Ecdsa
+import P384EcdsaSign (signSpec, nonceSpec)
+import P384Ecdh (decodePoint)
+import P384Ec
 
 pk : [97][8]
 pk = [4] # split 0xEC3A4E415B4E19A4568618029F427FA5DA9A8BC4AE92E02E06AAE5286B300C64DEF8F0EA9055866064A254515480BC13
@@ -45,3 +51,24 @@ specVectors = and [ verifySpec pk h s | (h, s) <- good ] /\ and [ ~ verifySpec p
 
 cVectors : Bit
 cVectors = and [ verifyC pk h s | (h, s) <- good ] /\ and [ ~ verifyC pk h s | (h, s) <- bad ]
+
+/* -- signing: RFC 6979 A.2.6 ------------------------------------------------------------- */
+
+d : Integer
+d = toInteger 0x6B9D3DAD2E1B8C1C05B19875B6659F4DE23C3B667BF297BA9AA47740787137D896D5724E4C70A825F872C9EA60D2EDF5
+
+// The private key's public key is the test's.
+keyOK : Bit
+keyOK = (decodePoint pk).0 /\ (decodePoint pk).1 == mulA d gA
+
+kSample : Integer
+kSample = toInteger 0x94ED910D1A099DAD3254E9242AE85ABDE4BA15168EAF0CA87A555FD56D10FBCA2907E3E83BA95368623B8C4686915CF9
+
+kTest : Integer
+kTest = toInteger 0x015EE46A5BF88773ED9123A5AB0807962D193719503C527B031B4C2D225092ADA71F4A459BC0DA98ADB95837DB8312EA
+
+signOK : Bit
+signOK = signSpec d hSample == sigSample /\ signSpec d hTest == sigTest
+
+nonceOK : Bit
+nonceOK = nonceSpec d hSample == kSample /\ nonceSpec d hTest == kTest
