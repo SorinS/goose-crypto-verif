@@ -193,13 +193,13 @@ list:
 	row p521_field       $(call group,p521_field)       "30 s"     "P-521's field arithmetic (p521_mul, p521_sqr, p521_fold, fx_add_mod, fx_sub_mod at u64[9]), conversions, fx_pow (C) against their limb forms"; \
 	row p521_proof       $(call group,p521_proof)       "1 min"    "P-521's field forms (Cryptol): p521_fold is t mod p (t < 2^1042), p521_mul, p521_sqr, fx_add_mod, fx_sub_mod at u64[9] the field's operations in Z p, given mulInt"; \
 	row p521_pow         $(call group,p521_pow)         "8 min"    "P-521's fx_pow (Cryptol) is x^(p - 2) and x^((p + 1) / 4) in Z p, given mulInt"; \
-	row p521_point       $(call group,p521_point)       "10 min"   "P-521's Jacobian point formulas (C) against the group law in Z p, given mulInt and ct_barrier_u32"; \
-	row p521_mul         $(call group,p521_mul)         "10 min"   "P-521's scalar multiplications fx_mul_jac, fx_mul_base_jac (the comb) and the vartime additions (C) against their limb forms"; \
+	row p521_point       $(call group,p521_point)       "2 min"    "P-521's Jacobian point formulas (C) against the group law in Z p, given mulInt and ct_barrier_u32"; \
+	row p521_mul         $(call group,p521_mul)         "5 min"    "P-521's scalar multiplications fx_mul_jac, fx_mul_base_jac (the comb) and the vartime additions (C) against their limb forms"; \
 	row p521_scalar      $(call group,p521_scalar)      "28 min"   "P-521's scalar loops (Cryptol): Booth's recoding exact, the windows' and the comb's multiples, no p = q but where handled"; \
 	row p521_mul2        $(call group,p521_mul2)        "hours"    "P-521's ec_wnaf_vartime and fx_mul2_jac_vartime (C), a loop pass at a time, against their Cryptol forms"; \
-	row p521_ecdh        $(call group,p521_ecdh)        "10 min"   "P-521's ecdh_shared_into (C) against its Cryptol form, given mulInt and ct_barrier_u32"; \
+	row p521_ecdh        $(call group,p521_ecdh)        "9 min"    "P-521's ecdh_shared_into (C) against its Cryptol form, given mulInt and ct_barrier_u32"; \
 	row p521_curve       $(call group,p521_curve)       "1 min"    "P-521's ec_build_p521 (C) makes the curve structure the ECDH proof takes, given ct_barrier_u32"; \
-	row p521_prime       $(call group,p521_prime)       "10 s"     "P-521's p prime (a Pocklington certificate), G on the curve, Hasse's window (by evaluation); not yet n prime"; \
+	row p521_prime       $(call group,p521_prime)       "1 min"    "P-521's p prime (a Pocklington certificate), G on the curve, n G = inf, Hasse's window (by evaluation); not yet n prime"; \
 	row p384_prime       $(call group,p384_prime)       "25 s"     "P-384's p and n prime (Pocklington certificates), n G = inf, Hasse's window (by evaluation)"; \
 	row p384_mul         $(call group,p384_mul)         "15 min"     "P-384's scalar multiplications fx_mul_jac, fx_mul_base_jac (the comb) and the vartime additions (C) against their limb forms; the recodings exact"; \
 	row p384_smul        $(call group,p384_smul)        "21 min"     "P-384's fx_mul_jac and fx_mul_base_jac (Cryptol) are [s]P and [s]G in the group, given fermat, multiples, orderN"; \
