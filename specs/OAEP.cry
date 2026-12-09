@@ -49,3 +49,8 @@ oaepEncryptC n e r2 msg seed = rsaPublicC`{32, 1} n e r2 (oaepEmC msg seed)
 // EM starts with a zero octet: it is below any 2048-bit n.
 oaepBelow : {mLen} (fin mLen, 190 >= mLen) => [64][32] -> [mLen][8] -> [32][8] -> Bit
 oaepBelow n msg seed = n ! 0 @ 0 ==> join (oaepEmC msg seed) < wide n
+
+// DB as rsa_decrypt_oaep finds it after unmasking a well-formed EM: lHash ||
+// PS || 0x01 || M (oaepEmC's db).
+oaepDbC : {mLen} (fin mLen, 190 >= mLen) => [mLen][8] -> [223][8]
+oaepDbC msg = hashI ([] : [0][8]) # (zero : [190 - mLen][8]) # [0x01] # msg

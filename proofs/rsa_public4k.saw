@@ -1,0 +1,169 @@
+// goose-crypto's raw RSA public operation (bignum/rsa.goose's
+// rsa_public_op_ct, = rsa_public_op) for RSA-3072 and RSA-4096 keys with
+// e = 65537 and r2 cached, as proofs/rsa_public.saw proves it for RSA-2048:
+//
+//   1. the C computes specs/RSAOps.cry's rsaPublicC at 384 and 512 bytes,
+//      over mont_mul64 at 48 and 64 limbs (its C proved again for
+//      build/rsa.bc's instances), the kernel mont_modexp_public64 and the
+//      dispatcher mont_modexp_public at those widths (proved here), with
+//      limbs_from_be, ct_lt, r2_of, be_from_limbs;
+//   2. that is I2OSP (RSAEP ((n, e), OS2IP x), k) (rsaPublicI), from
+//      mont_exp_pub4k.saw's modExpPubI at 48 and 64 limbs (cited);
+//   3. and PKCS #1 v1.5 verification over a SHA-256 digest
+//      (rsa_verify_pkcs1_digest, with pkcs1_encode, the public operation at
+//      the stacks verification gives it) is RFC 8017 §8.2.2's
+//      RSASSA-PKCS1-V1_5-VERIFY at k = 384 and 512 (PKCS1.cry's
+//      pkcs1VerifyN), as proofs/rsa_pkcs1.saw shows at 256.
+//
+// Build: GOOSE_FLAGS="--no-inline-fns -O0" scripts/bitcode.sh rsa
+
+include "rsa_common.saw";
+include "rsa_math.saw";
+include "ct_math.saw";
+import "../specs/RSAOps.cry";
+import "../specs/RSAPrim.cry" (rsaep);
+import "../specs/PKCS1.cry";
+include "rsa_public_specs.saw";
+
+let e65537 = {{ [65537] : [1][32] }};
+
+/* -- part 1: the C ------------------------------------------------------------------- */
+
+// The key at N 64-bit limbs (2 N 32-bit limbs), r2 cached, as
+// rsa_public_specs.saw's pub_key at 64.
+let pub_key_n nn = do {
+    let nl = eval_int {{ 2 * `nn : [64] }};
+    nf <- llvm_fresh_var "n" (llvm_array 256 i32);
+    ef <- llvm_fresh_var "e" (llvm_array 256 i32);
+    r2f <- llvm_fresh_var "r2" (llvm_array 256 i32);
+    kp <- llvm_alloc_readonly_aligned 1 (llvm_alias "struct.bignum_RsaPublicKey_g6");
+    l256_at kp 0 nl nf;
+    l256_at kp 1 1 ef;
+    l256_at kp 2 nl r2f;
+    let n = {{ take`{2 * nn} nf }};
+    let r2 = {{ take`{2 * nn} r2f }};
+    llvm_precond {{ ef @ 0 == 65537 }};
+    llvm_precond {{ n ! 0 @ 0 }};
+    return (n, r2, kp);
+};
+// rsa_public_op_ct(key, x) for an 8 N-byte x at gs_sp = sp: stacks sp ..
+// sp + 3; the result on gs_dst, its own allocation or (on_stack) stack
+// dsti of the same array.
+let public_op_spec_n nn below on_stack dsti sp = do {
+    let nb = eval_int {{ 8 * `nn : [64] }};
+    let ssz = eval_int {{ 4 * `nb + 16 : [64] }};
+    (st, dbuf) <- if on_stack then stacks_at_dst dsti nb sp 4 ssz else do { st0 <- stacks_at sp 4 ssz; return (st0, llvm_null); };
+    (n, r2, kp) <- pub_key_n nn;
+    (x, xp) <- slice_in nb i8 "x";
+    (dst, buf, rl) <- if on_stack then stack_dest st dsti dbuf else dest nb;
+    if below then llvm_precond {{ join x < wide n }} else llvm_precond {{ ~ (join x < wide n) }};
+    llvm_execute_func [kp, xp, len nb, dst, rl, llvm_term {{ `sp : [64] }}];
+    if below then do {
+        llvm_points_to buf (llvm_term {{ rsaPublicC`{nn, 1} n [65537] r2 x }});
+        llvm_points_to (llvm_elem dst 0) (llvm_elem buf nb);
+        llvm_points_to rl (llvm_term {{ `nb : [64] }});
+        llvm_return (llvm_term {{ 1 : [8] }});
+    } else do {
+        llvm_points_to (llvm_elem dst 0) (llvm_elem buf 0);
+        llvm_points_to rl (llvm_term {{ 0 : [64] }});
+        llvm_return (llvm_term {{ 0 : [8] }});
+    };
+    stacks_at_post sp 4 st;
+};
+// pkcs1_encode(em, 256, digest) for an nb-byte em at gs_sp = sp
+// (proofs/rsa_pkcs1.saw's spec at other lengths).
+let encode_spec_n nb sp = do {
+    st <- stacks_at sp 1 64;
+    emp <- slice_out nb i8;
+    (h, hp) <- slice_in 32 i8 "digest";
+    llvm_execute_func [emp, len nb, llvm_term {{ 256 : [64] }}, hp, len 32, llvm_term {{ `sp : [64] }}];
+    llvm_points_to emp (llvm_term {{ emsaPkcs1`{nb} h }});
+    stacks_at_post sp 1 st;
+};
+// rsa_verify_pkcs1_digest(key, digest, sig, 256) at gs_sp 0 (as
+// proofs/rsa_pkcs1.saw's verify_spec at other lengths).
+let verify_spec_n nn = do {
+    let nb = eval_int {{ 8 * `nn : [64] }};
+    st <- stacks_at 0 5 (eval_int {{ 4 * `nb + 16 : [64] }});
+    (n, r2, kp) <- pub_key_n nn;
+    (h, hp) <- slice_in 32 i8 "digest";
+    (s, sp_) <- slice_in nb i8 "sig";
+    llvm_execute_func [kp, hp, len 32, sp_, len nb, llvm_term {{ 256 : [64] }}, llvm_term {{ 0 : [64] }}];
+    llvm_return (llvm_term {{ if pkcs1VerifyCN`{nn} n [65537] r2 s h then 1 else 0 : [8] }});
+    stacks_at_post 0 5 st;
+};
+
+let width nn mul cs kern = do {
+    let nb = eval_int {{ 8 * `nn : [64] }};
+    let nl = eval_int {{ 2 * `nn : [64] }};
+    mm <- mont_mul64_c nn mul cs;
+    kp <- cstep (str_concat "mont_modexp_public64, e = 65537, limbs: " (show nn))
+        (llvm_verify m kern [mm] true (modexp_pub64_spec nn 1 e65537) (w4_unint_z3 ["montMul64"]));
+    let dp_at sp = cstep (str_concat "mont_modexp_public, e = 65537, limbs: " (str_concat (show nl) (str_concat ", gs_sp " (show sp))))
+        (llvm_verify m "bignum_mont_modexp_public_g6_94" [kp] true (modexp_public_spec nn 1 e65537 sp) (w4_unint_z3 ["modExpPub64"]));
+    dp3 <- dp_at 3;
+    dp4 <- dp_at 4;
+    for [true, false] (\below -> cstep (str_concat "rsa_public_op_ct, r2 cached, gs_sp 0, bytes: " (show nb))
+        (llvm_verify m "bignum_rsa_public_op_ct_g6_115" [dp3, barrier] true (public_op_spec_n nn below false 0 0) (w4_unint_z3 ["modExpPub64"])));
+    pubs <- for [true, false] (\below -> cstep (str_concat "rsa_public_op_ct, r2 cached, gs_sp 1, result on stack 0, bytes: " (show nb))
+        (llvm_verify m "bignum_rsa_public_op_ct_g6_115" [dp4, barrier] true (public_op_spec_n nn below true 0 1) (w4_unint_z3 ["modExpPub64"])));
+    enc <- cstep (str_concat "pkcs1_encode, SHA-256, at gs_sp 2, bytes: " (show nb))
+        (llvm_verify m "bignum_pkcs1_encode_g6_273" [] true (encode_spec_n nb 2) (w4_unint_z3 []));
+    cstep (str_concat "rsa_verify_pkcs1_digest, e = 65537, SHA-256, bytes: " (show nb))
+        (llvm_verify m "bignum_rsa_verify_pkcs1_digest_g6" (concat pubs [enc, barrier]) true (verify_spec_n nn)
+            (w4_unint_z3 ["rsaPublicC", "emsaPkcs1"]));
+};
+c48 <- width 48 "bignum_mont_mul64_g6_38" "bignum_cond_sub64_g6_39" "bignum_mont_modexp_public64_g6_103";
+c64 <- width 64 "bignum_mont_mul64_g6_43" "bignum_cond_sub64_g6_44" "bignum_mont_modexp_public64_g6_105";
+
+/* -- part 2: what rsaPublicC computes --------------------------------------------------- */
+
+let value nn = do {
+    let nl = eval_int {{ 2 * `nn : [64] }};
+    let nb = eval_int {{ 8 * `nn : [64] }};
+    mp <- cite "proofs/mont_exp_pub4k.saw: modExpPubI, e = 65537" {{ \(x : [nl][32]) m r2 -> modExpPubI`{nn, 1} x [65537] m r2 }};
+    vw <- val_wide nl;
+    lt <- lt_i (eval_int {{ 32 * `nl : [64] }});
+    sb <- start_bv nl;
+    st <- start_i nl sb vw;
+    lb <- step "the bytes as limbs, one number" (w4_unint_z3 []) {{ \(x : [nb][8]) -> limbsBV`{nl} x }};
+    bb <- step "the limbs as bytes, one number" (w4_unint_z3 []) {{ \(r : [nl][32]) -> bytesBV r }};
+    step (str_concat "rsa_public_op_ct's value: I2OSP (RSAEP ((n, e), OS2IP x), k), r2 cached, bytes: " (show nb)) (do {
+        n <- goal_intro "n"; r2 <- goal_intro "r2"; x <- goal_intro "x";
+        let c = {{ limbsFromBe`{nl} x }};
+        let y = {{ modExpPub64`{nn, 1} (limbsFromBe`{nl} x) [65537] n r2 }};
+        goal_insert_and_specialize mp [c, n, r2];
+        goal_insert_and_specialize lb [x];
+        goal_insert_and_specialize bb [y];
+        for [c, n, y] (\v -> goal_insert_and_specialize vw [v]);
+        goal_insert_and_specialize lt [{{ join x }}, {{ wide n }}];
+        goal_insert_and_specialize st [n];
+        unfolding ["rsaPublicI", "rsaPublicC", "rsaep", "modExpPubI", "modExpPre", "limbsBV", "bytesBV", "valWide", "ltI", "startI"];
+        beta_reduce_goal;
+        w4_unint_z3 ["ti", "val32", "wide", "modI", "powMod", "modExpPub64", "limbsFromBe", "beFromLimbs"];
+      }) {{ \n r2 x -> rsaPublicI`{nn, 1} n [65537] r2 x }};
+};
+let verify_i nn pub = do {
+    let nl = eval_int {{ 2 * `nn : [64] }};
+    let nbits = eval_int {{ 64 * `nn : [64] }};
+    vw <- val_wide nl;
+    lt <- lt_i nbits;
+    inj <- step "a k-byte number is its value" (do { unfolding ["ti"]; w4_unint_z3 []; }) {{ \(x : [nbits]) y -> (x == y) == (ti x == ti y) }};
+    step (str_concat "rsa_verify_pkcs1_digest is RSASSA-PKCS1-V1_5-VERIFY, SHA-256, bits: " (show nbits)) (do {
+        n <- goal_intro "n"; r2 <- goal_intro "r2"; s <- goal_intro "s"; h <- goal_intro "h";
+        goal_insert_and_specialize pub [n, r2, s];
+        goal_insert_and_specialize vw [n];
+        goal_insert_and_specialize lt [{{ join s }}, {{ wide n }}];
+        goal_insert_and_specialize inj [{{ join (rsaPublicC`{nn, 1} n [65537] r2 s) }}, {{ join (emsaPkcs1`{8 * nn} h) }}];
+        unfolding ["pkcs1VerifyCN", "pkcs1VerifyN", "rsaPublicI", "valWide", "ltI"];
+        beta_reduce_goal;
+        w4_unint_z3 ["ti", "val32", "wide", "modI", "rsaPublicC", "emsaPkcs1", "rsaep"];
+      }) {{ \n r2 s h -> (n @ 0 @ 31 /\ n ! 0 != 0 /\ n ! 0 @ 0 /\ val32 r2 == modI (2 ^^ (64 * `nn) * 2 ^^ (64 * `nn)) (val32 n))
+                         ==> pkcs1VerifyCN`{nn} n [65537] r2 s h == pkcs1VerifyN`{nn} (val32 n) [65537] s h }};
+};
+v48 <- value 48;
+v64 <- value 64;
+vi48 <- verify_i 48 v48;
+vi64 <- verify_i 64 v64;
+
+print "Proved: the C of rsa_public_op_ct for RSA-3072 and RSA-4096 keys with e = 65537 (n odd, its top bit set; r2 cached) computes I2OSP (RSAEP ((n, e), OS2IP x), k) for x below n and refuses x not below n, and rsa_verify_pkcs1_digest over a SHA-256 digest is RSASSA-PKCS1-V1_5-VERIFY at those sizes, given mont_exp_pub4k.saw's cited theorems (so mulInt) and ct_barrier_u32";

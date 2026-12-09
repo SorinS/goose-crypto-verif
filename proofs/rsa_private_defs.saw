@@ -14,8 +14,10 @@ let e65537 = {{ [65537] : [1][32] }};
 gr <- declare_ghost_state "rsa_blinding_r";
 gri <- declare_ghost_state "rsa_blinding_rinv";
 
-// ASSUMED: random_below(r, m) writes the ghost r (gs_sp 4, as
-// rsa_private_checked calls it).
+// ASSUMED: random_below(r, m) writes the ghost r, which is in [1, m) (a
+// postcondition, as rsa_blind_inverse's below; bignum/rsa.goose draws
+// until ct_lt(r, m) and r != 0) (gs_sp 4, as rsa_private_checked calls
+// it).
 let random_below_spec sp = do {
     rv <- llvm_fresh_var "r" (llvm_array 64 i32);
     llvm_ghost_value gr rv;
@@ -24,6 +26,7 @@ let random_below_spec sp = do {
     llvm_execute_func [rp, len 64, mp, len 64, llvm_term {{ `sp : [64] }}];
     llvm_points_to rp (llvm_term rv);
     llvm_ghost_value gr rv;
+    llvm_postcond {{ 1 <= val32 rv /\ val32 rv < val32 mm }};
 };
 // ASSUMED: rsa_blind_inverse(rinv, r, n, n0i, r2n) returns true and writes
 // the ghost ri, which is r's inverse mod n: ri below n, r ri = 1 mod n (a
