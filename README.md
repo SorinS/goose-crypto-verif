@@ -793,9 +793,9 @@ pieces of ChaCha20, SHA-256, the SHA-512 family and SHA-1, and X25519's field ar
   SHA-384 and SHA-512 and TLS 1.3's HKDF-Expand-Label and Derive-Secret
   are proved at TLS 1.3's and RFC 5869's lengths (above), not at all
   lengths; HKDF-Extract with no salt only with SHA-256 (with SHA-384 and
-  SHA-512 SAW evaluates the zero key's pads' compressions on the C's
-  side only, and the solver does not join them; TLS 1.3 always passes a
-  salt); Derive-Secret given the transcript hash (`empty_hash` and the
+  SHA-512 not diagnosed: with the compression opaque the solver returns
+  a counterexample, interpreted it does not finish; TLS 1.3 always passes
+  a salt); Derive-Secret given the transcript hash (`empty_hash` and the
   running transcript are not proved); the zero-allocation paths
   `hkdf_extract_into` and `hkdf_expand_into` (over `hmac_sha256_3` and
   `hmac_sha512_3`, and `ct_zeroize`, an inline asm SAW does not execute,
