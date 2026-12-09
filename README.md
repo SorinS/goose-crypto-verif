@@ -39,7 +39,8 @@ Pocklington certificates), P-384 ECDH against SEC 1's and SP
 800-56A's primitive with the key checks, and P-384 ECDSA verification and
 signing on a digest in C against FIPS 186-5 (signing with RFC 6979's k
 over HMAC-SHA-384, partial correctness as P-256's); P-521's field
-arithmetic and exponentiation in Z p; and the Montgomery
+arithmetic and exponentiation in Z p, its point formulas against the
+group law and its scalar multiplications' C down to their limb forms; and the Montgomery
 multiplication, squaring and modular exponentiation under RSA,
 finite-field DH and the NIST curves' generic field paths (Poly1305,
 X25519, P-256's field and the Montgomery arithmetic given one admitted
@@ -235,6 +236,11 @@ is proved and what is assumed.
     and changing them would mean re-running proofs already merged; the
     width-independent parts are in `EcLimbs.cry`/`EcProof.cry`, and the
     trace generator takes the curve.
+  - `P521Point.cry`, `P521Trace.cry`, `P521Group.cry`, `P521Mul.cry`,
+    `P521Mul2.cry`, `P521Ec.cry`, `P521Ecdh.cry`, `P521Prime.cry`: P-521's,
+    as P-384's files of the same names, at nine 64-bit (eighteen 32-bit)
+    limbs, bits = 521 (105 Booth windows, a comb of 131 columns, 522
+    passes of the double multiplication), 66-byte strings.
   - `P521Limbs.cry`, `P521Proof.cry`, `P521Pow.cry`: P-521's field
     (p = 2^521 − 1, nine limbs in plain form: `p521_mul`, `p521_sqr`,
     `p521_fold`), what it computes in Z p, and `fx_pow` at nine limbs.
@@ -455,7 +461,11 @@ an override:
 | P-521 field arithmetic (C, limb forms) | `p521_mul` (nine rows of `mont_mul64`'s row step into 18 limbs), `p521_sqr` (`mont_sqr64`'s square: cross products, doubling, diagonal), `p521_fold` (2^521 = 1 mod p: low + high halves, the carry bit folded once more, then p taken off a result equal to p), `fx_mont`, `fx_sqr` at u64[9] with the special flag (P-521's curve's), `fx_add_mod`, `fx_sub_mod`, `cond_sub64` at u64[9], `limbs_from_be`, `be_from_limbs` (66 bytes into 18 limbs), `load64`, `store64`, `fx_pow` at u64[9] (e = p − 2, (p + 1)/4) | `P521Limbs.cry`'s, `EcLimbs.cry`'s and `P521Pow.cry`'s forms (`proofs/p521_field.saw`) | 31 s |
 | P-521 field arithmetic (Cryptol level) | `p521Fold`, `p521Mul`, `p521Sqr`, `fxAdd`, `fxSub` at u64[9] with p | `p521Fold` is t mod p for t < 2^1042 (its limbs a word form by bitwuzla; the word's value t mod p through integers, yices); on canonical limbs the others are Z p's product, square, sum, difference and negation, canonical (`P521Proof.cry`: plain form, R = 1; the product by rows from `mont`'s `mulRowI`, the square its `sqrWideI`, cited). `mulInt` (`proofs/p521_proof.saw`) | 42 s |
 | P-521 exponentiation | `powWin521` at e = p − 2 and (p + 1)/4 | x^e in Z p by the windows' bits (`P521Pow.cry`), `p384_pow`'s route at 131 and 130 windows (the C skips the exponents' zero windows above) (`proofs/p521_pow.saw`) | 7 min 34 s |
-| P-521's numbers | p = 2^521 − 1 prime, G on the curve, 2n > p + 1 + 2 sqrt p | a Pocklington certificate (eight numbers, `scripts/safecurves_certs.py` from SafeCurves' chain for 2^521 − 1) checked by evaluation (`specs/P521Prime.cry`, `proofs/p521_prime.saw`); n's primality and n G = inf not yet | 9 s |
+| P-521's numbers | p = 2^521 − 1 prime, G on the curve, n G = inf, 2n > p + 1 + 2 sqrt p | a Pocklington certificate (eight numbers, `scripts/safecurves_certs.py` from SafeCurves' chain for 2^521 − 1) checked by evaluation, the group law `P521Ec.cry`'s (`specs/P521Prime.cry`, `proofs/p521_prime.saw`); n's primality is not checked yet (no certificate) | PRIME521_TIME |
+| P-521 point formulas | `fx_jdbl`, `fx_jadd` (`fx_jadd_hr`), `fx_jadd_complete`, `fx_jmadd` (`fx_jmadd_hr`), `fx_to_jac`, `fx_from_jac` at u64[9], the special flag set | as P-384's, over P-521's field in plain form (`P521Point.cry`, `P521Trace.cry`, `P521Group.cry`; `P521Proof.cry`'s `mv` is `fz`, R = 1). ASSUMES `ct_barrier_u32` (`proofs/p521_point.saw`) | 1 min 55 s |
+| P-521 scalar multiplications (C) | `fx_mul_jac` (105 windows), `fx_mul_base_jac` (the comb, 131 columns), `ec_booth`, `comb_digit`, `fx_jadd_vartime`, `fx_jmadd_vartime`, `fx_neg` at u64[9] | `P521Mul.cry`'s limb forms (`proofs/p521_mul.saw`); the recodings' and the multiples' facts at the scalars' level in `proofs/p521_scalar.saw` (for s < 2^524, < 2^521 or < n: bits = 521 in a 576-bit scalar) | 5 min 2 s; `p521_scalar` 28 min 28 s (Linux) |
+| P-521 double multiplication and its NAF (C) | `ec_wnaf_vartime` and `fx_mul2_jac_vartime` at u64[9], each loop cut at its head (`harness/p521.cuts`) and proved a count at a time (527 positions of the scan, 523 counts of the loop) | `P521Mul2.cry`'s `wnafSt` and `mul2P`, as P-384's (`proofs/p521_mul2.saw`) | MUL2_521_TIME |
+| P-521 ECDH (C) | `ecdh_shared_into` on P-521's curve structure, a 66-byte key, a 133-byte peer key and a 66-byte out | `P521Ecdh.cry`'s `ecdhC` (its relation to SEC 1's primitive not proved yet) (`proofs/p521_ecdh.saw`) | ECDH521_TIME |
 | Montgomery multiplication and squaring | `mont_mul64` (with `cond_sub64`, `cpu::mul_wide`, `cpu::add_carry`, `cpu::sub_borrow`) at 4, 6 and 9 limbs, `mont_sqr64` at 6 and 9 (P-256's, P-384's and P-521's generic field paths) | `MontLimbs.cry`'s `montMul64` and `montSqr64`, each proved (`MontProof.cry`) to be below m and a b / R mod m (`montMulMod`: r < m and r R mod m = a b mod m, R = 2^(64 n)) for m0i m_0 = -1 mod 2^64 and a or b below m (the square: a below m), and with the multiple of m named (`montMulW`, `montSqrW`): a row is its 64 x 64 steps' integer identities chained, the loop its passes', the products kept opaque; a 64 x 64 product's integer value ADMITTED (`mulInt`) (`proofs/mont.saw`, pieces in `proofs/mont_common.saw`) | 2 min |
 | The same at RSA's widths | `mont_mul64` and `mont_sqr64` at 8, 16 and 32 limbs (512, 1024, 2048 bits) | as above (`proofs/mont_rsa.saw`) | 9 min |
 | The same at 3072 and 4096 bits | `mont_mul64` and `mont_sqr64` at 48 and 64 limbs (`proofs/mont_rsa4k.saw`; the exponentiation at these widths is not proved) | as above | 1 h 41 min |
