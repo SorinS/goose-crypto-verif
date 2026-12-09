@@ -1,0 +1,145 @@
+/*
+ * fx_pow on P-521 (goose-crypto's bignum/ec.goose at T = u64[9], the
+ * special flag set: its products are p521_mul and p521_sqr), as its C
+ * computes it (powWin521, which proofs/p521_field.saw proves), and what
+ * it computes: x^e in Z p, for the two exponents the engine uses on
+ * P-521's field, e = p - 2 (finv's inversion) and (p + 1) / 4
+ * (ec_decode_compressed's square root), and the lemmas proofs/p521_pow.saw
+ * proves it through. P384Pow.cry's statements with P-521's plain form (R
+ * = 1, so the table's entries and the accumulator stand for their own
+ * values, r2 = 1).
+ *
+ * The C skips the exponent's zero windows at the top (eighteen 32-bit
+ * limbs, 144 windows of four bits; p - 2 = 2^521 - 3 has 131 below its
+ * top zeros, (p + 1) / 4 = 2^519 has 130): powAccs521 at kw windows starts
+ * at window kw - 1, and its bits are e's low 4 kw (expBitsK; the C proof
+ * checks the windows above are zero).
+ */
+module P521Pow where
+
+import MontProof (valN)
+import EcLimbs (expWindow)
+import P521Limbs
+import P521Proof (P, canon, fz)
+import P521Point (zmul, zsq)
+
+/* -- the C's form ---------------------------------------------------------------------- */
+
+oneL : Fe
+oneL = [1] # zero
+
+// The table: (x r2) ^ i r2 as products of plain values, entry 0 r2 itself
+// (1 r2).
+powTab521 : Fe -> Fe -> [16]Fe
+powTab521 x r2 = tab
+  where
+    xm = p521Mul x r2
+    rm = p521Mul oneL r2
+    tab = [rm] # [ p521Mul t xm | t <- take`{15} tab ] : [16]Fe
+
+// The accumulator before each of the kw windows from window kw - 1 down,
+// and after the last: four squarings, then the window's entry.
+powAccs521 : {kw} (fin kw, kw >= 1, 32 >= width kw) => Fe -> [18][32] -> Fe -> [kw + 1]Fe
+powAccs521 x e r2 = accs
+  where
+    tab = powTab521 x r2
+    sq a = p521Sqr a
+    accs = [tab @ 0] # [ p521Mul (sq (sq (sq (sq a)))) (tab @ expWindow e w)
+                       | a <- accs | w <- reverse (take`{kw} [0 ...]) ] : [kw + 1]Fe
+
+powWin521 : {kw} (fin kw, kw >= 1, 32 >= width kw) => Fe -> [18][32] -> Fe -> Fe
+powWin521 x e r2 = p521Mul (powAccs521`{kw} x e r2 ! 0) oneL
+
+/* -- the power, by e's bits ----------------------------------------------------------- */
+
+// One bit of square-and-multiply.
+binStep : Z P -> Z P -> Bit -> Z P
+binStep x a b = if b then zmul (zsq a) x else zsq a
+
+// x^e, e's bits most significant first.
+powBits : {n} (fin n) => Z P -> [n] -> Z P
+powBits x e = foldl (binStep x) 1 e
+
+// fx_pow's exponent limbs (eighteen 32-bit, little-endian), its low 4 kw
+// bits (those of its kw windows), and the zero windows above them.
+expBits : [18][32] -> [576]
+expBits e = join (reverse e)
+
+expBitsK : {kw} (fin kw, 144 >= kw) => [18][32] -> [4 * kw]
+expBitsK e = drop`{576 - 4 * kw} (expBits e)
+
+topZeroK : {kw} (fin kw, 144 >= kw) => [18][32] -> Bit
+topZeroK e = take`{576 - 4 * kw} (expBits e) == 0
+
+// The two exponents, and their windows.
+invE : [18][32]
+invE = reverse (split (`P - 2 : [576]))
+
+sqrtE : [18][32]
+sqrtE = reverse (split ((`P + 1) / 4 : [576]))
+
+type KInv = 131
+type KSqrt = 130
+
+/* -- the windows in Z p --------------------------------------------------------------- */
+
+// The table: entry i is x^i, as the C builds it.
+tabZ : Z P -> [16](Z P)
+tabZ x = t
+  where t = [1] # [ zmul u x | u <- take`{15} t ] : [16](Z P)
+
+// A window: four squarings, then the entry.
+winZ : Z P -> Z P -> Z P
+winZ a t = zmul (zsq (zsq (zsq (zsq a)))) t
+
+// The same window's four bits by square-and-multiply.
+bin4 : Z P -> Z P -> [4] -> Z P
+bin4 x a w = foldl (binStep x) a w
+
+// The bit chain a window at a time: entry j after j windows (from window
+// kw - 1), as fx_pow's accumulator is.
+binsZ : {kw} (fin kw, kw >= 1, 32 >= width kw) => Z P -> [18][32] -> [kw + 1](Z P)
+binsZ x e = b
+  where b = [1] # [ bin4 x a (expWindow e w) | a <- b | w <- reverse (take`{kw} [0 ...]) ] : [kw + 1](Z P)
+
+/* -- the lemmas ------------------------------------------------------------------------ */
+
+// The field theorems with the operations named.
+mulZ : Fe -> Fe -> Bit
+mulZ a b = (canon a /\ canon b) ==> (fz (p521Mul a b) == zmul (fz a) (fz b) /\ canon (p521Mul a b))
+
+sqrZ : Fe -> Bit
+sqrZ a = canon a ==> (fz (p521Sqr a) == zsq (fz a) /\ canon (p521Sqr a))
+
+// A product by 1's limbs: the element itself.
+mulOne : Fe -> Bit
+mulOne x = canon x ==> (fz (p521Mul x oneL) == fz x /\ canon (p521Mul x oneL))
+
+// A window on limbs standing for a and t is winZ a t.
+winLimb : Fe -> Fe -> Z P -> Z P -> Bit
+winLimb a t za zt = (canon a /\ canon t /\ fz a == za /\ fz t == zt) ==> (canon r /\ fz r == winZ za zt)
+  where
+    sq u = p521Sqr u
+    r = p521Mul (sq (sq (sq (sq a)))) t
+
+// A window is four steps of square-and-multiply.
+winLaw : [4] -> Z P -> Z P -> Bit
+winLaw d x a = winZ a (tabZ x @ d) == bin4 x a d
+
+// The table's entry i stands for x^i (x canonical, r2 = 1).
+tabAt : Fe -> [4] -> Bit
+tabAt x i = canon x ==> (canon (powTab521 x oneL @ i) /\ fz (powTab521 x oneL @ i) == tabZ (fz x) @ i)
+
+// The accumulator before window j (from the top) stands for the bit
+// chain's.
+accAt : {kw} (fin kw, kw >= 1, 32 >= width kw) => [18][32] -> Fe -> [8] -> Bit
+accAt e x j = canon x ==> (canon (powAccs521`{kw} x e oneL @ j) /\ fz (powAccs521`{kw} x e oneL @ j) == binsZ`{kw} (fz x) e @ j)
+
+// The bit chain a window at a time is powBits on the windows' bits.
+binsAll : {kw} (fin kw, kw >= 1, 32 >= width kw, 144 >= kw) => [18][32] -> Z P -> Bit
+binsAll e x = binsZ`{kw} x e @ `kw == powBits x (expBitsK`{kw} e)
+
+// The theorem: fx_pow on a canonical x, with r2 = 1 (P-521's c.r2p), is
+// x^e, canonical, e's bits above its kw windows zero.
+powValue : {kw} (fin kw, kw >= 1, 32 >= width kw, 144 >= kw) => [18][32] -> Fe -> Bit
+powValue e x = canon x ==> (canon (powWin521`{kw} x e oneL) /\ fz (powWin521`{kw} x e oneL) == powBits (fz x) (expBitsK`{kw} e))

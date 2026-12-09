@@ -1,0 +1,228 @@
+// goose-crypto's RSAES-OAEP decryption (bignum/rsa.goose's rsa_decrypt_oaep
+// with SHA-256, MGF1-SHA-256 and the empty label) for RSA-2048 keys with
+// their primes (e = 65537; r2, r2p, r2q cached), on ciphertexts whose
+// private-operation result is a well-formed EM (RFC 8017 §7.1.1's encoding
+// of an mlen-byte message, as OAEP.cry's oaepEmC builds it), at mlen 0, 32
+// and 190:
+//
+//   the C returns true and the message (its length on the data stack's
+//   length cell), given rsa_private_raw (its C proved here over the checked
+//   private operation, proved again at its stack index; the draws assumed
+//   as proofs/rsa_private.saw says), mgf1 and hash_bits (proofs/
+//   rsa_sha256.saw), and ct_* (simulated). The message's length depends on
+//   EM; mgf1's spec for the unmasking of DB (below) leaves DB's padding as
+//   constants, so that the C's scan for 0x01 computes the message's start as
+//   a number.
+//
+// And decryption inverts encryption (part 2, OAEPDec.cry's oaepRoundTrip):
+// for a valid key, the ciphertext I2OSP (OS2IP (EM)^e mod n, 256) that
+// RSAES-OAEP-ENCRYPT makes of a message (proofs/rsa_oaep.saw: oaepEmC is
+// RFC 8017's EME-OAEP encoding) is such a ciphertext: below n, its private
+// operation's result EM, the check passing, from proofs/rsa_private.saw's
+// privI and rsaInverse ((x^e)^d = x mod n), cited. What the C returns for
+// other ciphertexts (false, in constant time) is not proved here.
+//
+// Build: GOOSE_FLAGS="--no-inline-fns -O0" scripts/bitcode.sh rsa
+
+include "rsa_private_defs.saw";
+include "rsa_sha256.saw";
+import "../specs/RSAOps.cry";
+import "../specs/OAEP.cry";
+
+let mlens = [0, 32, 190];
+
+// rsa_private_raw(key, x) at gs_sp = sp, its result on the caller's stack
+// dsti: stacks sp (c), sp + 1 (m), sp + 2 .. sp + 21 (rsa_private_checked's);
+// for a 256-byte x below n: true, x's private-operation result's bytes, and
+// the check in *gs_r2.
+let raw_spec dsti sp = do {
+    (st, dbuf) <- stacks_at_dst dsti 256 sp 22 648;
+    let (stks, bufs, others, tops) = st;
+    (kp, (n, d, r2, p, q, dp, dq, qinv, r2p, r2q)) <- priv_key_e;
+    llvm_precond {{ n ! 0 @ 0 }};
+    (r0, ri0) <- draws n;
+    (x, xp) <- slice_in 256 i8 "x";
+    llvm_precond {{ ctLt (limbsFromBe`{64} x) n == 1 }};
+    rl <- llvm_alloc_aligned 1 i64;
+    gp <- llvm_alloc_aligned 1 i32;
+    llvm_execute_func [kp, xp, len 256, llvm_elem stks dsti, rl, gp, llvm_term {{ `sp : [64] }}];
+    let res = {{ privC n [65537] r2 p q dp dq qinv r2p r2q (limbsFromBe`{64} x) r0 ri0 }};
+    llvm_points_to dbuf (llvm_term {{ beFromLimbs res.0 : [256][8] }});
+    llvm_points_to (llvm_elem (llvm_elem stks dsti) 0) (llvm_elem dbuf 256);
+    llvm_points_to rl (llvm_term {{ 256 : [64] }});
+    llvm_points_to gp (llvm_term {{ res.1 }});
+    llvm_return (llvm_term {{ 1 : [8] }});
+    stacks_at_post sp 22 st;
+    draws_post (r0, ri0);
+};
+
+// The message, as a ghost value: what rsa_decrypt_oaep's spec says EM
+// encodes, for mgf1's spec below to name.
+gmsg <- declare_ghost_state "oaep_msg";
+
+// mgf1(256, db, seed) as rsa_decrypt_oaep calls it to unmask DB, at gs_sp =
+// sp: for a masked DB that is oaepDbC msg ^ MGF (seed), msg the ghost
+// value, DB is left as lHash || PS || 0x01 || msg, written here a part at
+// a time, so that the simulator holds lHash, PS and 0x01 as the constants
+// they are and the scan for 0x01 that follows runs on constants: the
+// message's start is then a number, not a term. (The precondition is
+// stated before the ghost value: SAW learns an override's conditions from
+// the last stated, and the precondition needs msg bound.)
+let mgf1_db_spec mlen sp = do {
+    soft <- globals_pre;
+    st <- stacks_at sp 2 64;
+    (x, xp) <- slice_inout 223 i8 "out";
+    (seed, sdp) <- slice_in 32 i8 "seed";
+    msg <- llvm_fresh_var "oaep_msg" (llvm_array mlen i8);
+    llvm_precond {{ x == oaepDbC`{mlen} msg ^ mgf1C`{223} seed }};
+    llvm_ghost_value gmsg msg;
+    llvm_execute_func [llvm_term {{ 256 : [64] }}, xp, len 223, sdp, len 32, llvm_term {{ `sp : [64] }}];
+    let npad = eval_int {{ 190 - `mlen : [64] }};
+    llvm_points_to_at_type (llvm_elem xp 0) (llvm_array 32 i8) (llvm_term {{ hashI ([] : [0][8]) }});
+    if eval_bool {{ `mlen == (190 : [64]) }} then return () else
+        llvm_points_to_at_type (llvm_elem xp 32) (llvm_array npad i8) (llvm_term {{ zero : [npad][8] }});
+    llvm_points_to (llvm_elem xp (eval_int {{ 222 - `mlen : [64] }})) (llvm_term {{ 1 : [8] }});
+    if eval_bool {{ `mlen == (0 : [64]) }} then return () else
+        llvm_points_to_at_type (llvm_elem xp (eval_int {{ 223 - `mlen : [64] }})) (llvm_array mlen i8) (llvm_term msg);
+    stacks_at_post sp 2 st;
+    globals_post soft;
+    llvm_ghost_value gmsg msg;
+};
+// hash_bits(256, "") at gs_sp = sp, its gs_dst stack dsti: lHash, the
+// empty message's hash as a constant (proofs/rsa_sha256.saw's
+// hash_bits_spec names the hash of its zero-length argument, a term).
+let lhash_spec dsti sp = do {
+    soft <- globals_pre;
+    (st, dbuf) <- stacks_at_dst dsti 32 sp 1 8;
+    let (stks, bufs, others, tops) = st;
+    (a, pa) <- array_in "data" 0 i8;
+    rl <- llvm_alloc_aligned 1 i64;
+    llvm_execute_func [llvm_term {{ 256 : [64] }}, pa, llvm_term {{ 0 : [64] }}, llvm_elem stks dsti, rl, llvm_term {{ `sp : [64] }}];
+    llvm_points_to dbuf (llvm_term {{ hashI ([] : [0][8]) }});
+    llvm_points_to (llvm_elem (llvm_elem stks dsti) 0) (llvm_elem dbuf 32);
+    llvm_points_to rl (llvm_term {{ 32 : [64] }});
+    stacks_at_post sp 1 st;
+    globals_post soft;
+};
+
+// rsa_decrypt_oaep(key, ct, "", 256, 0) at gs_sp 0 for a ciphertext below n
+// whose private-operation result is oaepEmC msg seed and passes its check:
+// true and msg on gs_dst. Stacks 0 (EM), 1 (the masks' blocks, then lHash;
+// the private operation's c), 2 .. 22.
+let dec_spec mlen = do {
+    soft <- globals_pre;
+    st <- stacks_at 0 23 648;
+    (kp, (n, d, r2, p, q, dp, dq, qinv, r2p, r2q)) <- priv_key_e;
+    llvm_precond {{ n ! 0 @ 0 }};
+    (r0, ri0) <- draws n;
+    (ct, ctp) <- slice_in 256 i8 "ct";
+    (lbl, lp) <- slice_in 0 i8 "label";
+    msg <- llvm_fresh_var "msg" (llvm_array mlen i8);
+    seed <- llvm_fresh_var "seed" (llvm_array 32 i8);
+    llvm_ghost_value gmsg msg;
+    let res = {{ privC n [65537] r2 p q dp dq qinv r2p r2q (limbsFromBe`{64} ct) r0 ri0 }};
+    llvm_precond {{ ctLt (limbsFromBe`{64} ct) n == 1 }};
+    llvm_precond {{ (beFromLimbs res.0 : [256][8]) == oaepEmC`{mlen} msg seed }};
+    llvm_precond {{ res.1 == 1 }};
+    dst <- llvm_alloc (llvm_alias "struct.gs_stack");
+    buf <- llvm_alloc (llvm_array 256 i8);
+    llvm_points_to (llvm_elem dst 0) (llvm_elem buf 0);
+    rl <- llvm_alloc_aligned 1 i64;
+    llvm_execute_func [kp, ctp, len 256, lp, len 0, llvm_term {{ 256 : [64] }}, llvm_term {{ 0 : [64] }}, dst, rl, llvm_term {{ 0 : [64] }}];
+    if eval_bool {{ `mlen == (0 : [64]) }} then return () else
+        llvm_points_to_at_type (llvm_elem buf 0) (llvm_array mlen i8) (llvm_term msg);
+    llvm_points_to (llvm_elem dst 0) (llvm_elem buf mlen);
+    llvm_points_to rl (llvm_term {{ `mlen : [64] }});
+    llvm_return (llvm_term {{ 1 : [8] }});
+    stacks_at_post 0 23 st;
+    draws_post (r0, ri0);
+    globals_post soft;
+    llvm_ghost_value gmsg msg;
+};
+
+sz <- cstep "rsa_size, a 2048-bit private key" (llvm_verify m "bignum_rsa_size_g6_310" [] true size_spec (w4_unint_z3 []));
+lfb <- cstep "limbs_from_be, 256 bytes" (llvm_verify m "bignum_limbs_from_be_g6_121" [] true limbs_spec (w4_unint_z3 []));
+ctl <- cstep "ct_lt, 64 limbs" (llvm_verify m "bignum_ct_lt_g6" [] true ct_lt_spec (w4_unint_z3 []));
+pc3 <- private_checked_c 3;
+raw <- cstep "rsa_private_raw, RSA-2048, at gs_sp 1, result on stack 0"
+    (llvm_verify m "bignum_rsa_private_raw_g6_313" [pc3, lfb, ctl, sz] false (raw_spec 0 1)
+        (w4_unint_z3 ["privC", "privOut", "ctLt", "limbsFromBe", "val32", "modI", "ti"]));
+
+lh <- cstep "hash_bits(256) of the empty label: lHash, at gs_sp 2"
+    (llvm_verify m "bignum_hash_bits_g6_329" sha_blocks true (lhash_spec 1 2) (w4_unint_z3 []));
+h2a <- hash2_c 32 4 1 2;
+h2b <- hash2_c 223 4 1 2;
+mgf_sd <- cstep "mgf1, SHA-256, 32 bytes from a 223-byte seed, at gs_sp 1"
+    (llvm_verify m "bignum_mgf1_g6_521" [h2b] true (mgf1_spec 32 223 1) (w4_unint_z3 ["hashI"]));
+let dec_c l = do {
+    mgf_db <- cstep (str_concat "mgf1 unmasking a well-formed DB, at gs_sp 1, message bytes: " (show l))
+        (llvm_verify m "bignum_mgf1_g6_521" [h2a] true (mgf1_db_spec l 1) (w4_unint_z3 ["hashI"]));
+    cstep (str_concat "rsa_decrypt_oaep, RSA-2048, SHA-256, a well-formed EM, message bytes: " (show l))
+        (llvm_verify m "bignum_rsa_decrypt_oaep_g6" [raw, lh, mgf_db, mgf_sd, sz, barrier] false (dec_spec l)
+            (do { unfolding ["oaepEmC", "oaepDbC"];
+                  w4_unint_z3 ["privC", "mgf1C", "beFromLimbs", "limbsFromBe", "ctLt", "val32", "modI", "ti"]; }));
+};
+dec <- for mlens dec_c;
+
+/* -- part 2: decryption inverts encryption ----------------------------------------------- */
+
+import "../specs/OAEPDec.cry";
+import "../specs/RSAPriv.cry" (rsaInverse);
+
+// For C = I2OSP (OS2IP (EM)^e mod n, 256), EM a message's encoding, and a
+// valid key, the C proof's preconditions hold (OAEPDec.cry's
+// oaepRoundTrip): the private operation's result is C^d = (EM^e)^d = EM
+// (proofs/rsa_private.saw's privI and rsaInverse, cited), EM being below n.
+priv_i <- cite "proofs/rsa_private.saw: privI" {{ \nn r2 p q dp dq qinv r2p r2q c r ri d -> privI nn r2 p q dp dq qinv r2p r2q c r ri d }};
+inv_ed <- cite "proofs/rsa_private.saw: rsaInverse, 1024-bit primes, exponents of 1 and 64 limbs"
+    {{ \(p : [1024]) q qinv nn x (e1 : [1][32]) (e2 : [64][32]) -> rsaInverse p q qinv nn x e1 e2 }};
+vw32 <- val_wide 32;
+vw64 <- val_wide 64;
+lt2048 <- lt_i 2048;
+sb32 <- start_bv 32;
+st32 <- start_i 32 sb32 vw32;
+sb64 <- start_bv 64;
+st64 <- start_i 64 sb64 vw64;
+lb <- step "the bytes as limbs, one number" (w4_unint_z3 []) {{ \(x : [256][8]) -> limbsBV`{64} x }};
+bb <- step "the limbs as bytes, one number" (w4_unint_z3 []) {{ \(r : [64][32]) -> bytesBV r }};
+ltbv <- step "ct_lt is the comparison, 64 limbs" bwz {{ \(a : [64][32]) b -> ctLtBV a b }};
+v65537 <- step "e's value" (do { unfolding ["val32", "ti"]; w4_unint_z3 []; }) {{ val32 ([65537] : [1][32]) == 65537 }};
+inj2048 <- step "a 2048-bit number is its value" (do { unfolding ["ti"]; w4_unint_z3 []; }) {{ \(x : [2048]) y -> (x == y) == (ti x == ti y) }};
+nonneg <- step "a 2048-bit number's value is not negative" (do { unfolding ["ti"]; w4_unint_z3 []; }) {{ \(x : [2048]) -> 0 <= ti x }};
+let round_trip l = do {
+    bl <- step (str_concat "EM is below a 2048-bit n, message bytes: " (show l)) (do {
+        unfolding ["oaepBelow", "oaepEmC", "wide"];
+        w4_unint_bitwuzla ["hashI", "mgf1C"];
+      }) {{ \n (msg : [l][8]) seed -> oaepBelow n msg seed }};
+    step (str_concat "decryption's preconditions hold of an encryption, message bytes: " (show l)) (do {
+        nn <- goal_intro "n"; r2 <- goal_intro "r2"; p <- goal_intro "p"; q <- goal_intro "q"; dp <- goal_intro "dp"; dq <- goal_intro "dq";
+        qinv <- goal_intro "qinv"; r2p <- goal_intro "r2p"; r2q <- goal_intro "r2q"; ct <- goal_intro "ct"; msg <- goal_intro "msg";
+        seed <- goal_intro "seed"; r <- goal_intro "r"; ri <- goal_intro "ri"; d <- goal_intro "d";
+        let c = {{ limbsFromBe`{64} ct }};
+        let em = {{ oaepEmC`{l} msg seed }};
+        let x = {{ ti (join (oaepEmC`{l} msg seed)) }};
+        let out = {{ (privC nn [65537] r2 p q dp dq qinv r2p r2q (limbsFromBe`{64} ct) r ri).0 }};
+        goal_insert_and_specialize priv_i [nn, r2, p, q, dp, dq, qinv, r2p, r2q, c, r, ri, d];
+        goal_insert_and_specialize bl [nn, msg, seed];
+        goal_insert_and_specialize lt2048 [{{ join em }}, {{ wide nn }}];
+        goal_insert_and_specialize lt2048 [{{ wide c }}, {{ wide nn }}];
+        goal_insert_and_specialize ltbv [c, nn];
+        goal_insert_and_specialize lb [ct];
+        goal_insert_and_specialize bb [out];
+        for [c, nn, out] (\v -> goal_insert_and_specialize vw64 [v]);
+        for [p, q] (\v -> goal_insert_and_specialize vw32 [v]);
+        for [p, q] (\v -> goal_insert_and_specialize st32 [v]);
+        goal_insert_and_specialize st64 [nn];
+        goal_insert_and_specialize inv_ed [{{ wide p }}, {{ wide q }}, {{ val32 qinv }}, {{ val32 nn }}, x, {{ [65537] : [1][32] }}, d];
+        goal_insert v65537;
+        goal_insert_and_specialize nonneg [{{ join em }}];
+        goal_insert_and_specialize mod_reduced [x, {{ val32 nn }}];
+        goal_insert_and_specialize inj2048 [{{ join (beFromLimbs out : [256][8]) }}, {{ join em }}];
+        unfolding ["oaepRoundTrip", "privI", "privPre", "rsaInverse", "oaepBelow", "ltI", "limbsBV", "bytesBV", "ctLtBV", "valWide", "startI", "modReduced"];
+        beta_reduce_goal;
+        w4_unint_z3 ["ti", "val32", "wide", "modI", "powMod", "privC", "oaepEmC", "limbsFromBe", "beFromLimbs", "ctLt", "isPrime"];
+      }) {{ \nn r2 p q dp dq qinv r2p r2q ct (msg : [l][8]) seed r ri d -> oaepRoundTrip nn r2 p q dp dq qinv r2p r2q ct msg seed r ri d }};
+};
+rt <- for mlens round_trip;
+
+print "Proved: the C of rsa_decrypt_oaep for RSA-2048 keys with their primes (e = 65537, constants cached), SHA-256 and MGF1-SHA-256, the empty label, returns the message, at lengths 0, 32 and 190, for a ciphertext below n whose private-operation result is the message's EME-OAEP encoding (oaepEmC) and passes its check, and the ciphertext I2OSP (OS2IP (EM)^e mod n, 256) of a valid key is such a ciphertext (oaepRoundTrip: decryption inverts encryption), for the draws rsa_private.saw assumes, given its cited privI and rsaInverse and what they rest on, the CPU queries and ct_barrier_u32";

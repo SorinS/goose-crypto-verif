@@ -1,0 +1,217 @@
+/*
+ * What P521Limbs.cry's field operations compute, and the lemmas
+ * proofs/p521_proof.saw proves them through.
+ *
+ * A field element is nine 64-bit limbs, little-endian; its value, valN f
+ * = sum f[i] 2^(64 i) (MontProof.cry), is an integer, and fz f that value
+ * in Z p, p = 2^521 - 1. goose-crypto keeps every element below p
+ * ("canonical") and, P-521's curve setting the engine's special flag, in
+ * plain form: the element a canonical f stands for is fz f itself (R = 1,
+ * so P384Proof.cry's mv is fz here). p521Mul and p521Sqr multiply
+ * (fz (p521Mul a b) = fz a fz b), as the 1042-bit product by rows (mulT:
+ * MontProof.cry's mulRowI, proved in proofs/mont.saw at nine limbs, and
+ * cited) or mont_sqr64's square (sqrWide: MontProof.cry's sqrWideI, the
+ * same), then p521_fold's reduction: t mod p for t < 2^1042.
+ *
+ * The fold in words: t's 1152 bits w (the eighteen limbs joined), lo its
+ * low 521 bits and hi the 521 above (w < 2^1042), s = lo + hi below
+ * 2^522, s2 = s's low 521 bits plus its bit 521, at most 2^521 = p + 1,
+ * and p taken off s2 >= p. The limb form (the C's carry chains and
+ * cond_sub64) is that word (foldBV, bit-vectors); the word's value is
+ * w mod p (foldAlg on integers, through the words' values).
+ */
+module P521Proof where
+
+import Poly1305Proof (ti)
+import MontProof (valN, pr, sumW)
+import MontLimbs (mulRow, sqrWide)
+import EcLimbs (fxAdd, fxSub)
+import P521Limbs
+
+type P = 2 ^^ 521 - 1
+
+/* -- values ------------------------------------------------------------------------- */
+
+// Below p: what every operation takes and returns.
+canon : Fe -> Bit
+canon f = valN f < `P
+
+// The value in Z p.
+fz : Fe -> Z P
+fz f = fromInteger (valN f)
+
+// The element a canonical f stands for. P-521's limbs are in plain form:
+// the engine's "Montgomery form" has R = 1 here, so that mv is fz. zr
+// (times R^-1) and cR (R) are named as in P384Proof.cry, the identity and
+// 1, so that the point formulas' files are P-384's.
+zr : Z P -> Z P
+zr x = x
+
+cR : Z P
+cR = 1
+
+mv : Fe -> Z P
+mv f = zr (fz f)
+
+/* -- p521_fold ---------------------------------------------------------------------- */
+
+// The fold on t's 1152 bits w: lo + hi, then s's bit 521 folded in, then
+// p taken off.
+foldLo : [1152] -> [521]
+foldLo w = drop`{631} w
+
+foldHi : [1152] -> [521]
+foldHi w = drop`{110} (take`{631} w)
+
+foldS : [1152] -> [522]
+foldS w = zext (foldLo w) + zext (foldHi w)
+
+foldS2 : [522] -> [522]
+foldS2 s = zext (drop`{1} s : [521]) + zext (zext (take`{1} s : [1]) : [521])
+
+foldR : [522] -> [522]
+foldR x = if x >= `P then x - `P else x
+
+foldW : [1152] -> [522]
+foldW w = foldR (foldS2 (foldS w))
+
+// The limb form is the word's, for t < 2^1042.
+foldBV : [18][64] -> Bit
+foldBV t = take`{110} w == 0 ==> join (reverse (p521Fold t)) == zext (foldW w)
+  where w = join (reverse t)
+
+// The integers: lo + 2^521 hi mod p, from lo + hi written as b 2^521 + a
+// (its low bits and its bit 521), and a + b with p taken off.
+foldAlg : Integer -> Integer -> Integer -> Integer -> Bit
+foldAlg l h a b = (0 <= l /\ l < 2 ^^ 521 /\ 0 <= h /\ h < 2 ^^ 521 /\ 0 <= a /\ a < 2 ^^ 521 /\ 0 <= b /\ b <= 1
+                   /\ l + h == b * 2 ^^ 521 + a)
+    ==> (r == (l + 2 ^^ 521 * h) % `P /\ 0 <= r /\ r < `P)
+  where r = if a + b >= `P then a + b - `P else a + b
+
+// p521_fold's value: t mod p, for t < 2^1042.
+foldI : [18][64] -> Bit
+foldI t = valN t < 2 ^^ 1042 ==> valN (p521Fold t) == valN t % `P
+
+// Below 2^1042 as a word and as an integer.
+topZero : [1152] -> Bit
+topZero w = (take`{110} w == 0) == (ti w < 2 ^^ 1042)
+
+// The subtraction of p from a word at least p, and the comparison, as
+// integers.
+subP : [522] -> Bit
+subP x = x >= `P ==> ti (x - `P) == ti x - `P
+
+geP : [522] -> Bit
+geP x = (x >= `P) == (ti x >= `P)
+
+/* -- the products ------------------------------------------------------------------- */
+
+// p521_mul's product by rows (P521Limbs.cry's mulT, its step named): row
+// i adds a b[i] at limbs i .. i + 8 and writes its carry to limb i + 9;
+// the states before each row.
+mulTStep : Fe -> Fe -> [18][64] -> [64] -> [18][64]
+mulTStep a b t i = updates (updates t idx row.0) [i + 9] [row.1]
+  where
+    idx = [ i + j | j <- [0 .. 8 : [64]] ]
+    row = mulRow a (b @ i) (t @@ idx)
+
+mulTStates : Fe -> Fe -> [10][18][64]
+mulTStates a b = scanl (mulTStep a b) zero [0 .. 8 : [64]]
+
+mulTFold : Fe -> Fe -> Bit
+mulTFold a b = mulT a b == mulTStates a b ! 0
+
+// A row's value, limb i + 9 still zero (MontProof.cry's mulRowI at nine
+// limbs, placed at limb i), and that limb before row i.
+mulTRowI : Fe -> Fe -> [18][64] -> [64] -> Bit
+mulTRowI a b t i = t @ (i + 9) == 0 ==> valN (mulTStep a b t i) == valN t + 2 ^^ (64 * toInteger i) * pr (valN a) (ti (b @ i))
+
+mulTZero : Fe -> Fe -> [64] -> Bit
+mulTZero a b i = (mulTStates a b @ i) @ (i + 9) == 0
+
+// The product's value.
+mulTI : Fe -> Fe -> Bit
+mulTI a b = valN (mulT a b) == pr (valN a) (valN b)
+
+// A value as the sum of its limbs' (MontProof.cry's vsum).
+vsum9 : Fe -> Bit
+vsum9 x = valN x == sumW (map ti x)
+
+// Two values below p: their product below 2^1042.
+prodRange : Integer -> Integer -> Bit
+prodRange x y = (0 <= x /\ x < `P /\ 0 <= y /\ y < `P) ==> (0 <= x * y /\ x * y < 2 ^^ 1042)
+
+// p's limbs, and zero's value.
+pConsts : Bit
+pConsts = valN pLimbs == `P /\ valN (zero : Fe) == 0
+
+/* -- the operations in integers (the theorems) -------------------------------------- */
+
+mulModInt : Fe -> Fe -> Bit
+mulModInt a b = (canon a /\ canon b) ==> (valN (p521Mul a b) == (valN a * valN b) % `P /\ canon (p521Mul a b))
+
+sqrModInt : Fe -> Bit
+sqrModInt a = canon a ==> (valN (p521Sqr a) == (valN a * valN a) % `P /\ canon (p521Sqr a))
+
+addModInt : Fe -> Fe -> Bit
+addModInt a b = (canon a /\ canon b) ==> (valN (fxAdd a b pLimbs) == (valN a + valN b) % `P /\ canon (fxAdd a b pLimbs))
+
+subModInt : Fe -> Fe -> Bit
+subModInt a b = (canon a /\ canon b) ==> (valN (fxSub a b pLimbs) == (valN a - valN b) % `P /\ canon (fxSub a b pLimbs))
+
+/* -- Z p ----------------------------------------------------------------------------- */
+
+// Integers equal mod p are equal in Z p; fromInteger is a ring map.
+zEq : Integer -> Integer -> Bit
+zEq a b = a % `P == b % `P ==> (fromInteger a : Z P) == fromInteger b
+
+zAdd : Integer -> Integer -> Bit
+zAdd a b = (fromInteger (a + b) : Z P) == fromInteger a + fromInteger b
+
+zSub : Integer -> Integer -> Bit
+zSub a b = (fromInteger (a - b) : Z P) == fromInteger a - fromInteger b
+
+zMul : Integer -> Integer -> Bit
+zMul a b = (fromInteger (a * b) : Z P) == fromInteger a * fromInteger b
+
+// fromZ of a value below p is the value.
+zFrom : Integer -> Bit
+zFrom a = (0 <= a /\ a < `P) ==> fromZ (fromInteger a : Z P) == a
+
+// The operations in Z p, on canonical inputs, with canonical results
+// (plain form: R = 1, so these are also the elements' operations).
+mulZp : Fe -> Fe -> Bit
+mulZp a b = (canon a /\ canon b) ==> (fz (p521Mul a b) == fz a * fz b /\ canon (p521Mul a b))
+
+sqrZp : Fe -> Bit
+sqrZp a = canon a ==> (fz (p521Sqr a) == fz a * fz a /\ canon (p521Sqr a))
+
+addZp : Fe -> Fe -> Bit
+addZp a b = (canon a /\ canon b) ==> (fz (fxAdd a b pLimbs) == fz a + fz b /\ canon (fxAdd a b pLimbs))
+
+subZp : Fe -> Fe -> Bit
+subZp a b = (canon a /\ canon b) ==> (fz (fxSub a b pLimbs) == fz a - fz b /\ canon (fxSub a b pLimbs))
+
+negZp : Fe -> Bit
+negZp b = canon b ==> (fz (fxSub zero b pLimbs) == - fz b /\ canon (fxSub zero b pLimbs))
+
+// A canonical element's value is fromZ of fz.
+canonZ : Fe -> Bit
+canonZ f = canon f ==> fromZ (fz f) == valN f
+
+// The same on the elements the limbs stand for (mv, which is fz), as
+// P384Proof.cry states them.
+mulMv : Fe -> Fe -> Bit
+mulMv a b = (canon a /\ canon b) ==> (mv (p521Mul a b) == mv a * mv b /\ canon (p521Mul a b))
+
+sqrMv : Fe -> Bit
+sqrMv a = canon a ==> (mv (p521Sqr a) == mv a * mv a /\ canon (p521Sqr a))
+
+addMv : Fe -> Fe -> Bit
+addMv a b = (canon a /\ canon b) ==> (mv (fxAdd a b pLimbs) == mv a + mv b /\ canon (fxAdd a b pLimbs))
+
+subMv : Fe -> Fe -> Bit
+subMv a b = (canon a /\ canon b) ==> (mv (fxSub a b pLimbs) == mv a - mv b /\ canon (fxSub a b pLimbs))
+
+negMv : Fe -> Bit
+negMv b = canon b ==> (mv (fxSub zero b pLimbs) == - mv b /\ canon (fxSub zero b pLimbs))

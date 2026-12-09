@@ -1,0 +1,52 @@
+/*
+ * Facts about P-521's numbers that its proofs will admit facts on (as
+ * P384Prime.cry's for P-384), checked by evaluation (proofs/p521_prime.saw):
+ *
+ *   - p = 2^521 - 1 is prime, by a Pocklington certificate
+ *     (Pocklington.cry's certOK), written out by
+ *     scripts/safecurves_certs.py from SafeCurves' published chain for
+ *     2^521 - 1 (E-521's field) and checked here, every condition by
+ *     evaluation (factors below 2^32 by trial division);
+ *   - G is on the curve y^2 = x^3 - 3x + b (FIPS 186-5's P-521, as
+ *     ec_build_p521 writes it) and n G = inf, for the group law of
+ *     P521Ec.cry (by mulA, evaluated);
+ *   - Hasse's window holds only one multiple of n: 2n > p + 1 + 2 sqrt p.
+ *
+ * Not yet: that n is prime (SafeCurves publishes no chain for P-521's n,
+ * and n - 1 is not factored here; an ECPP certificate is to be added).
+ */
+module P521Prime where
+
+import P521Proof (P)
+import P521Ec
+import Pocklington
+
+/* -- a Pocklington certificate -------------------------------------------------------- */
+
+pCert : [8](Integer, Integer, [6]Integer)
+pCert = [
+    (65427463921, 3, [2995763, 1, 1, 1, 1, 1]),
+    (108140989558681, 3, [1433, 23609, 1, 1, 1, 1]),
+    (145295143558111, 3, [2534364967, 1, 1, 1, 1, 1]),
+    (24098228377, 2, [9211861, 1, 1, 1, 1, 1]),
+    (674750394557, 2, [24098228377, 1, 1, 1, 1, 1]),
+    (361725589517273017, 2, [674750394557, 1, 1, 1, 1, 1]),
+    (173308343918874810521923841, 3, [361725589517273017, 1, 1, 1, 1, 1]),
+    (6864797660130609714981900799081393217269435300143305409394463459185543183397656052122559640661454554977296311391480858037121987999716643812574028291115057151, 3, [308761441, 2400573761, 65427463921, 108140989558681, 145295143558111, 173308343918874810521923841])
+  ]
+
+pPrime : Bit
+pPrime = certOK pCert /\ (last pCert).0 == `P
+
+/* -- G on the curve, n G = inf, and Hasse's window ---------------------------------- */
+
+gOnCurve : Bit
+gOnCurve = onCurveA gA
+
+nG : Bit
+nG = mulA `N gA == inf
+
+// 2n > p + 1 + 2 sqrt p: 2n - p - 1 > 0 and its square > 4p.
+hasse : Bit
+hasse = t > 0 /\ t * t > 4 * `P
+  where t = 2 * `N - `P - 1 : Integer

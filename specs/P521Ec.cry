@@ -1,0 +1,458 @@
+/*
+ * P-521's group (FIPS 186-5, SEC 1 v2 §2.2.1): its points, the affine
+ * group law with its divisions, the multiples [k]P, and what
+ * proofs/p521_smul.saw proves through to show that goose-crypto's scalar
+ * multiplications compute them.
+ *
+ * A point is (at infinity, x, y): inf, or an affine point (x, y). The
+ * law (addA) is SEC 1's: inf is the identity; (x, y) + (x, -y) is inf;
+ * otherwise the chord through two points with x1 != x2, the tangent at a
+ * point with y != 0, l = (y2 - y1) / (x2 - x1) or (3x^2 + a) / (2y), a =
+ * -3, and x3 = l^2 - x1 - x2, y3 = l (x1 - x3) - y1. Division is by the
+ * inverse x^(p - 2) (inv), which is what goose-crypto's finv computes
+ * (P521Pow.cry's powBits at p - 2). [k]P (mulA) is double-and-add over
+ * k's bits, the negatives' through -P.
+ *
+ * Three facts about P-521 the proofs ADMIT, by name, and nothing else of
+ * the group (each proved elsewhere in mathematics, not here):
+ *
+ *   - fermat: x x^(p - 2) = 1 for x != 0. Fermat's little theorem, for p
+ *     prime; that p = 2^521 - 1 is prime is checked here, by a
+ *     Pocklington certificate (P521Prime.cry);
+ *   - multiples: [a]P + [b]P = [a + b]P for a point P of the curve and
+ *     all integers a, b. The group law's associativity (with its
+ *     commutativity, inverses and identity: the curve's points are an
+ *     abelian group under addA), in the form the loops use;
+ *   - orderN: for a point P of the curve other than inf, [k]P = inf
+ *     exactly when n divides k. The group has n elements and n is prime:
+ *     n G = inf and the Hasse bound's window 2n > p + 1 + 2 sqrt p are
+ *     checked by evaluation (P521Prime.cry), from which the group's order
+ *     being n follows by Lagrange's and Hasse's theorems for n prime.
+ *     That n is prime is FIPS 186-5's statement and is NOT checked here
+ *     (as P-256's and P-384's n are): n - 1's factorization is not known
+ *     to this repository's tools and SafeCurves publishes no chain for
+ *     it; a certificate for it (ECPP) is still to be added.
+ *
+ * The rest is proved. The point formulas (P521Point.cry's Z p forms) are
+ * related to the law through polynomial identities in Z p, with the
+ * inverse u = inv d as a variable: an affine coordinate scaled by the
+ * formula's Z3 is the formula's coordinate plus (d u - 1) times a
+ * cofactor, so that with d u = 1 (fermat) they are equal. The solvers do
+ * not substitute equal values inside products in Z p, so the proofs keep
+ * the products that need it opaque (zmul) and pass equal arguments
+ * through it, as an uninterpreted function.
+ */
+module P521Ec where
+
+import P521Proof (P, mv, canon)
+import P521Pow (powBits, expBitsK, invE, KInv)
+import P521Point
+import P521Group (bP, onCurve, jac, proj, cube)
+
+/* -- the group ---------------------------------------------------------------------- */
+
+// P-521's group order n (FIPS 186-5).
+type N = 6864797660130609714981900799081393217269435300143305409394463459185543183397655394245057746333217197532963996371363321113864768612440380340372808892707005449
+
+// A point: (at infinity, x, y), the point at infinity with x = y = 0.
+type Aff = (Bit, Z P, Z P)
+
+inf : Aff
+inf = (True, 0, 0)
+
+// On the curve: inf, or an affine point with y^2 = x^3 - 3x + b.
+onCurveA : Aff -> Bit
+onCurveA (i, x, y) = if i then x == 0 /\ y == 0 else onCurve (x, y)
+
+// The inverse in Z p, as x^(p - 2) (0 for 0).
+inv : Z P -> Z P
+inv x = powBits x (expBitsK`{KInv} invE)
+
+// The tangent's and the chord's results, with u standing for 1 / (2y)
+// and 1 / (x2 - x1).
+dblXu : Z P -> Z P -> Z P -> Z P
+dblXu x y u = l * l - (x + x)
+  where l = (3 * x * x - 3) * u
+
+dblYu : Z P -> Z P -> Z P -> Z P
+dblYu x y u = l * (x - dblXu x y u) - y
+  where l = (3 * x * x - 3) * u
+
+sumXu : Z P -> Z P -> Z P -> Z P -> Z P -> Z P
+sumXu x1 y1 x2 y2 u = l * l - x1 - x2
+  where l = (y2 - y1) * u
+
+sumYu : Z P -> Z P -> Z P -> Z P -> Z P -> Z P
+sumYu x1 y1 x2 y2 u = l * (x1 - sumXu x1 y1 x2 y2 u) - y1
+  where l = (y2 - y1) * u
+
+// 2 (x, y), y != 0, and (x1, y1) + (x2, y2), x1 != x2.
+dblA : (Z P, Z P) -> (Z P, Z P)
+dblA (x, y) = (dblXu x y u, dblYu x y u)
+  where u = inv (y + y)
+
+sumA : (Z P, Z P) -> (Z P, Z P) -> (Z P, Z P)
+sumA (x1, y1) (x2, y2) = (sumXu x1 y1 x2 y2 u, sumYu x1 y1 x2 y2 u)
+  where u = inv (x2 - x1)
+
+// The law (SEC 1 v2 §2.2.1).
+addA : Aff -> Aff -> Aff
+addA (i1, x1, y1) (i2, x2, y2) =
+    if i1 then (i2, x2, y2)
+    else if i2 then (False, x1, y1)
+    else if x1 == x2 then (if y1 == y2 /\ y1 != 0 then (False, d.0, d.1) else inf)
+    else (False, s.0, s.1)
+  where
+    d = dblA (x1, y1)
+    s = sumA (x1, y1) (x2, y2)
+
+// -P.
+negA : Aff -> Aff
+negA (i, x, y) = (i, x, 0 - y)
+
+// [k]P for k >= 0, double-and-add: [2h]P = [h]P + [h]P, [2h + 1]P =
+// [2h]P + P.
+mulN : Integer -> Aff -> Aff
+mulN k p = if k <= 0 then inf else (if k % 2 == 1 then addA d p else d)
+  where
+    h = mulN (k / 2) p
+    d = addA h h
+
+// [k]P for every integer k: [-k]P = -[k]P.
+mulA : Integer -> Aff -> Aff
+mulA k p = if k < 0 then negA (mulN (negate k) p) else mulN k p
+
+// The base point G (FIPS 186-5).
+gA : Aff
+gA = (False, fromInteger 2661740802050217063228768716723360960729859168756973147706671368418802944996427808491545080627771902352094241225065558662157113545570916814161637315895999846,
+             fromInteger 3757180025770020463545507224491183603594455134769762486694567779615544477440556316691234405012945539562144444537289428522585666729196580810124344277578376784)
+
+/* -- the admitted facts ------------------------------------------------------------- */
+
+fermat : Z P -> Bit
+fermat x = x != 0 ==> x * inv x == 1
+
+multiples : Aff -> Integer -> Integer -> Bit
+multiples p a b = onCurveA p ==> addA (mulA a p) (mulA b p) == mulA (a + b) p
+
+orderN : Aff -> Integer -> Bit
+orderN p k = (onCurveA p /\ ~ p.0) ==> ((mulA k p).0 == (k % `N == 0))
+
+// A fourth fact, for ECDSA's two-point sums (proofs/p521_ecdsa_fips.saw):
+//
+//   - cyclic: every point of the curve is a multiple of G, Q = [d]G with
+//     d = dlog Q, and so [k]Q = [k d]G. The group has prime order n
+//     (orderN's facts: n prime and n G = inf checked, Hasse's window), so
+//     it is cyclic and any point other than inf generates it (Lagrange);
+//     [k]([d]G) = [k d]G is the power of a power in any group. dlog is
+//     defined by search, and never evaluated.
+dlog : Aff -> Integer
+dlog q = foldl (\acc k -> if mulA k gA == q then k else acc) 0 ([0 .. N - 1] : [N]Integer)
+
+cyclic : Aff -> Integer -> Bit
+cyclic q k = onCurveA q ==> mulA k q == mulA (k * dlog q) gA
+
+/* -- points in coordinates ---------------------------------------------------------- */
+
+// Jacobian coordinates (X, Y, Z) standing for a point: Z = 0 for inf,
+// else (x Z^2, y Z^3, Z).
+repJ : PtZ -> Aff -> Bit
+repJ j a = if a.0 then j.2 == 0 else j.2 != 0 /\ j == jac (a.1, a.2) j.2
+
+// Projective (EcPoint's): Z = 0 for inf, else (x Z, y Z, Z).
+repP : PtZ -> Aff -> Bit
+repP j a = if a.0 then j.2 == 0 else j.2 != 0 /\ j == proj (a.1, a.2) j.2
+
+// The same on limbs (in Montgomery form, canonical).
+repL : Pt -> Aff -> Bit
+repL p a = ptCanon p /\ repJ (ptZ p) a
+
+repLP : Pt -> Aff -> Bit
+repLP p a = ptCanon p /\ repP (ptZ p) a
+
+/* -- the field ---------------------------------------------------------------------- */
+
+// Products by 0 and 1.
+zmul0 : Z P -> Bit
+zmul0 a = zmul 0 a == 0 /\ zmul a 0 == 0
+
+// No zero divisors (from fermat): the identity, then the join.
+nzId : Z P -> Z P -> Z P -> Z P -> Bit
+nzId a b ia ib = zmul (a * b) (ia * ib) == 1 + zmul (a * ia - 1) (b * ib) + (b * ib - 1)
+
+nz : Z P -> Z P -> Bit
+nz a b = (a != 0 /\ b != 0) ==> a * b != 0
+
+/* -- the law against the formulas --------------------------------------------------- */
+
+// The formulas' exact values on Jacobian inputs: dbl-2001-b's (X3, Y3,
+// Z3) is (nx z^8, ny z^12, d z^4), add-2007-bl's (nx W^2, ny W^3, d W)
+// with W = 2 (z1 z2)^3, madd-2007-bl's the same with W = 2 z1^3.
+z4 : Z P -> Z P
+z4 z = z * z * z * z
+
+jdblExact : Z P -> Z P -> Z P -> Bit
+jdblExact x y z = jdblZ (jac (x, y) z) == (zmul nx (zmul w w), zmul ny (zmul (zmul w w) w), zmul d w)
+  where
+    (nx, ny, d) = dblNum' x y
+    w = z4 z
+
+// dblNum and addNum of P521Group.cry, by their arguments.
+dblNum' : Z P -> Z P -> (Z P, Z P, Z P)
+dblNum' x y = (nx, ny, d)
+  where
+    d = y + y
+    t = 3 * x * x - 3
+    nx = t * t - (x + x) * d * d
+    ny = t * (x * d * d - nx) - y * d * d * d
+
+addNum' : Z P -> Z P -> Z P -> Z P -> (Z P, Z P, Z P)
+addNum' x1 y1 x2 y2 = (nx, ny, d)
+  where
+    d = x2 - x1
+    n = y2 - y1
+    nx = n * n - (x1 + x2) * d * d
+    ny = n * (x1 * d * d - nx) - y1 * d * d * d
+
+wAdd : Z P -> Z P -> Z P
+wAdd z1 z2 = 2 * (w * w * w) where w = z1 * z2
+
+wMadd : Z P -> Z P
+wMadd z1 = 2 * (z1 * z1 * z1)
+
+jaddExact : Z P -> Z P -> Z P -> Z P -> Z P -> Z P -> Bit
+jaddExact x1 y1 z1 x2 y2 z2 = jaddZ (jac (x1, y1) z1) (jac (x2, y2) z2) == (zmul nx (zmul w w), zmul ny (zmul (zmul w w) w), zmul d w)
+  where
+    (nx, ny, d) = addNum' x1 y1 x2 y2
+    w = wAdd z1 z2
+
+jmaddExact : Z P -> Z P -> Z P -> Z P -> Z P -> Bit
+jmaddExact x1 y1 z1 x2 y2 = jmaddZ (jac (x1, y1) z1) (x2, y2) == (zmul nx (zmul w w), zmul ny (zmul (zmul w w) w), zmul d w)
+  where
+    (nx, ny, d) = addNum' x1 y1 x2 y2
+    w = wMadd z1
+
+// The affine coordinates scaled by Z3 = d w, against the exact values:
+// equal up to (d u - 1) times a cofactor.
+dblXId : Z P -> Z P -> Z P -> Z P -> Bit
+dblXId x y w u = zmul (zmul (dblXu x y u) dw) dw == zmul nx (zmul w w) + zmul (zmul d u - 1) (dblXc x y w u)
+  where
+    (nx, _, d) = dblNum' x y
+    dw = zmul d w
+
+dblXc : Z P -> Z P -> Z P -> Z P -> Z P
+dblXc x y w u = (d * u + 1) * t * t * (w * w)
+  where
+    d = y + y
+    t = 3 * x * x - 3
+
+dblYId : Z P -> Z P -> Z P -> Z P -> Bit
+dblYId x y w u = zmul (zmul (zmul (dblYu x y u) dw) dw) dw == zmul ny (zmul (zmul w w) w) + zmul (zmul d u - 1) (dblYc x y w u)
+  where
+    (_, ny, d) = dblNum' x y
+    dw = zmul d w
+
+dblYc : Z P -> Z P -> Z P -> Z P -> Z P
+dblYc x y w u = t * (w * w * w) * (3 * x * d * d - t * t * (e * e + e + 1))
+  where
+    d = y + y
+    t = 3 * x * x - 3
+    e = d * u
+
+sumXId : Z P -> Z P -> Z P -> Z P -> Z P -> Z P -> Bit
+sumXId x1 y1 x2 y2 w u = zmul (zmul (sumXu x1 y1 x2 y2 u) dw) dw == zmul nx (zmul w w) + zmul (zmul d u - 1) (sumXc x1 y1 x2 y2 w u)
+  where
+    (nx, _, d) = addNum' x1 y1 x2 y2
+    dw = zmul d w
+
+sumXc : Z P -> Z P -> Z P -> Z P -> Z P -> Z P -> Z P
+sumXc x1 y1 x2 y2 w u = (d * u + 1) * n * n * (w * w)
+  where
+    d = x2 - x1
+    n = y2 - y1
+
+sumYId : Z P -> Z P -> Z P -> Z P -> Z P -> Z P -> Bit
+sumYId x1 y1 x2 y2 w u = zmul (zmul (zmul (sumYu x1 y1 x2 y2 u) dw) dw) dw == zmul ny (zmul (zmul w w) w) + zmul (zmul d u - 1) (sumYc x1 y1 x2 y2 w u)
+  where
+    (_, ny, d) = addNum' x1 y1 x2 y2
+    dw = zmul d w
+
+sumYc : Z P -> Z P -> Z P -> Z P -> Z P -> Z P -> Z P
+sumYc x1 y1 x2 y2 w u = n * (w * w * w) * ((x1 + x1 + x2) * d * d - n * n * (e * e + e + 1))
+  where
+    d = x2 - x1
+    n = y2 - y1
+    e = d * u
+
+/* -- the formulas stand for the law's points ---------------------------------------- */
+
+affOf : (Z P, Z P) -> Aff
+affOf (x, y) = (False, x, y)
+
+// jac's definition with its products as zmul, at z = 1, and a product
+// as zmul, by their arguments.
+jacDef : Z P -> Z P -> Z P -> Bit
+jacDef x y z = jac (x, y) z == (zmul (zmul x z) z, zmul (zmul (zmul y z) z) z, z)
+
+jacOne : Z P -> Z P -> Bit
+jacOne x y = jac (x, y) 1 == (x, y, 1)
+
+mulDef : Z P -> Z P -> Bit
+mulDef a b = a * b == zmul a b
+
+// fx_jdbl's formula doubles: for y != 0 its result stands for 2 (x, y);
+// for y = 0, and at infinity (Z = 0), its Z3 is 0.
+rdbl : Z P -> Z P -> Z P -> Bit
+rdbl x y z = (z != 0 /\ y != 0) ==> repJ (jdblZ (jac (x, y) z)) (affOf (dblA (x, y)))
+
+rdbl0 : Z P -> Z P -> Z P -> Bit
+rdbl0 x y z = y == 0 ==> (jdblZ (jac (x, y) z)).2 == 0
+
+rdblInf : PtZ -> Bit
+rdblInf j = j.2 == 0 ==> (jdblZ j).2 == 0
+
+// fx_jadd's formula adds two points with x1 != x2, and gives Z3 = 0 for
+// x1 = x2; fx_jmadd's the same for an affine second point.
+radd : Z P -> Z P -> Z P -> Z P -> Z P -> Z P -> Bit
+radd x1 y1 z1 x2 y2 z2 = (z1 != 0 /\ z2 != 0 /\ x1 != x2) ==>
+    repJ (jaddZ (jac (x1, y1) z1) (jac (x2, y2) z2)) (affOf (sumA (x1, y1) (x2, y2)))
+
+radd0 : Z P -> Z P -> Z P -> Z P -> Z P -> Z P -> Bit
+radd0 x1 y1 z1 x2 y2 z2 = x1 == x2 ==> (jaddZ (jac (x1, y1) z1) (jac (x2, y2) z2)).2 == 0
+
+rmadd : Z P -> Z P -> Z P -> Z P -> Z P -> Bit
+rmadd x1 y1 z1 x2 y2 = (z1 != 0 /\ x1 != x2) ==> repJ (jmaddZ (jac (x1, y1) z1) (x2, y2)) (affOf (sumA (x1, y1) (x2, y2)))
+
+rmadd0 : Z P -> Z P -> Z P -> Z P -> Z P -> Bit
+rmadd0 x1 y1 z1 x2 y2 = x1 == x2 ==> (jmaddZ (jac (x1, y1) z1) (x2, y2)).2 == 0
+
+// Small facts the joins use with the polynomials kept opaque.
+dblD : Z P -> Z P -> Bit
+dblD x y = (dblNum' x y).2 == y + y
+
+addD : Z P -> Z P -> Z P -> Z P -> Bit
+addD x1 y1 x2 y2 = (addNum' x1 y1 x2 y2).2 == x2 - x1
+
+z4nz : Z P -> Bit
+z4nz z = z != 0 ==> z4 z != 0
+
+wnz : Z P -> Z P -> Bit
+wnz z1 z2 = (z1 != 0 /\ z2 != 0) ==> (wAdd z1 z2 != 0 /\ wMadd z1 != 0)
+
+zsq0 : Bit
+zsq0 = zsq 0 == 0
+
+// -(x, y) in Jacobian coordinates is (X, -Y, Z).
+jacNeg : Z P -> Z P -> Z P -> Bit
+jacNeg x y z = jac (x, 0 - y) z == (j.0, 0 - j.1, j.2)
+  where j = jac (x, y) z
+
+/* -- on limbs: the C's formulas with their selections ------------------------------- */
+
+// fx_jdbl doubles every point.
+ldbl : Pt -> Aff -> Bit
+ldbl p a = repL p a ==> repL (jdblL p) (addA a a)
+
+// fx_jadd adds every two points but two equal ones (other than inf, with
+// y != 0: p = q, which add-2007-bl takes for p = -q).
+ladd : Pt -> Pt -> Aff -> Aff -> Bit
+ladd p q a b = (repL p a /\ repL q b /\ ~ (~ a.0 /\ ~ b.0 /\ a.1 == b.1 /\ a.2 == b.2 /\ a.2 != 0)) ==> repL (jaddL p q) (addA a b)
+
+// -P on limbs: y negated (fx_sub_mod from 0).
+lneg : Pt -> Aff -> Bit
+lneg p a = repL p a ==> repL (p.0, fSub zero p.1, p.2) (negA a)
+
+// fx_to_jac and fx_from_jac between EcPoint's coordinates and Jacobian.
+lfrom : Pt -> Aff -> Bit
+lfrom p a = repL p a ==> repLP (fromJacL p) a
+
+lto : Pt -> Aff -> Bit
+lto p a = (repLP p a /\ ~ a.0) ==> repL (toJacL p) a
+
+/* -- the multiples ------------------------------------------------------------------ */
+
+mulA01 : Aff -> Bit
+mulA01 p = mulA 0 p == inf /\ mulA 1 p == p
+
+mulN0 : Aff -> Bit
+mulN0 p = mulN 0 p == inf
+
+negMul : Integer -> Aff -> Bit
+negMul k p = mulA (negate k) p == negA (mulA k p)
+
+// Equal multiples of a point other than inf: equal mod n.
+neq : Aff -> Integer -> Integer -> Bit
+neq p a b = (onCurveA p /\ ~ p.0 /\ mulA a p == mulA b p) ==> (a - b) % `N == 0
+
+// Adding [d]P to [k]P on limbs, k and d not equal mod n unless k = 0.
+addStep : Pt -> Pt -> Integer -> Integer -> Aff -> Bit
+addStep a b k d p = (onCurveA p /\ ~ p.0 /\ repL a (mulA k p) /\ repL b (mulA d p) /\ ((k - d) % `N == 0 ==> k == 0)) ==>
+    repL (jaddL a b) (mulA (k + d) p)
+
+// Doubling [k]P on limbs.
+dblStep : Pt -> Integer -> Aff -> Bit
+dblStep a k p = (onCurveA p /\ repL a (mulA k p)) ==> repL (jdblL a) (mulA (k + k) p)
+
+// fx_from_jac's Z3 at infinity; 0's limbs are canonical.
+rfromInf : PtZ -> Bit
+rfromInf j = j.2 == 0 ==> (fromJacZ j).2 == 0
+
+zeroCanon : Bit
+zeroCanon = canon zero
+
+cubeNz : Z P -> Bit
+cubeNz z = z != 0 ==> cube z != 0
+
+projZ : Z P -> Z P -> Z P -> Bit
+projZ x y z = (proj (x, y) z).2 == z
+
+/* -- the joins a coordinate at a time ----------------------------------------------- */
+
+// Z3 = d w, nonzero; X3 and Y3 the affine point's, scaled by Z3 = d w.
+dblZ3 : Z P -> Z P -> Z P -> Bit
+dblZ3 x y z = (z != 0 /\ y != 0) ==> (j.2 != 0 /\ j.2 == zmul (y + y) (z4 z))
+  where j = jdblZ (jac (x, y) z)
+
+dblX3 : Z P -> Z P -> Z P -> Bit
+dblX3 x y z = y != 0 ==> j.0 == zmul (zmul (dblXu x y (inv (y + y))) dw) dw
+  where
+    j = jdblZ (jac (x, y) z)
+    dw = zmul (y + y) (z4 z)
+
+dblY3 : Z P -> Z P -> Z P -> Bit
+dblY3 x y z = y != 0 ==> j.1 == zmul (zmul (zmul (dblYu x y (inv (y + y))) dw) dw) dw
+  where
+    j = jdblZ (jac (x, y) z)
+    dw = zmul (y + y) (z4 z)
+
+addZ3 : Z P -> Z P -> Z P -> Z P -> Z P -> Z P -> Bit
+addZ3 x1 y1 z1 x2 y2 z2 = (z1 != 0 /\ z2 != 0 /\ x1 != x2) ==> (j.2 != 0 /\ j.2 == zmul (x2 - x1) (wAdd z1 z2))
+  where j = jaddZ (jac (x1, y1) z1) (jac (x2, y2) z2)
+
+addX3 : Z P -> Z P -> Z P -> Z P -> Z P -> Z P -> Bit
+addX3 x1 y1 z1 x2 y2 z2 = x1 != x2 ==> j.0 == zmul (zmul (sumXu x1 y1 x2 y2 (inv (x2 - x1))) dw) dw
+  where
+    j = jaddZ (jac (x1, y1) z1) (jac (x2, y2) z2)
+    dw = zmul (x2 - x1) (wAdd z1 z2)
+
+addY3 : Z P -> Z P -> Z P -> Z P -> Z P -> Z P -> Bit
+addY3 x1 y1 z1 x2 y2 z2 = x1 != x2 ==> j.1 == zmul (zmul (zmul (sumYu x1 y1 x2 y2 (inv (x2 - x1))) dw) dw) dw
+  where
+    j = jaddZ (jac (x1, y1) z1) (jac (x2, y2) z2)
+    dw = zmul (x2 - x1) (wAdd z1 z2)
+
+maddZ3 : Z P -> Z P -> Z P -> Z P -> Z P -> Bit
+maddZ3 x1 y1 z1 x2 y2 = (z1 != 0 /\ x1 != x2) ==> (j.2 != 0 /\ j.2 == zmul (x2 - x1) (wMadd z1))
+  where j = jmaddZ (jac (x1, y1) z1) (x2, y2)
+
+maddX3 : Z P -> Z P -> Z P -> Z P -> Z P -> Bit
+maddX3 x1 y1 z1 x2 y2 = x1 != x2 ==> j.0 == zmul (zmul (sumXu x1 y1 x2 y2 (inv (x2 - x1))) dw) dw
+  where
+    j = jmaddZ (jac (x1, y1) z1) (x2, y2)
+    dw = zmul (x2 - x1) (wMadd z1)
+
+maddY3 : Z P -> Z P -> Z P -> Z P -> Z P -> Bit
+maddY3 x1 y1 z1 x2 y2 = x1 != x2 ==> j.1 == zmul (zmul (zmul (sumYu x1 y1 x2 y2 (inv (x2 - x1))) dw) dw) dw
+  where
+    j = jmaddZ (jac (x1, y1) z1) (x2, y2)
+    dw = zmul (x2 - x1) (wMadd z1)

@@ -1,0 +1,29 @@
+// P-521's scalar loops at the scalars' level (specs/P521Mul.cry;
+// bitwuzla, on 600-bit words), as proofs/p384_mul.saw's last part does
+// P-384's, with bits = 521 in a 576-bit scalar: Booth's 105 digits (sign 0
+// or 1, digit at most 16) sum to s for s below 2^524 (the top window's
+// sign bit); each window's multiple follows from the one above
+// (jacStep), from 0 (below 2^524) to s (jacEnds), and fx_mul_jac's
+// additions above window 0 meet p = +-q only at infinity for s below
+// 2^521 (jacNoPQ); the comb's multiples follow its 131 columns from 0 to
+// s (below 2^524: combStep, combEnds), and for s < n its additions meet
+// p = +-q only at infinity (combNoPQ). The scalars the engine multiplies
+// by are below n < 2^521.
+//
+// Build: none (Cryptol only).
+
+enable_experimental;
+import "../specs/P521Mul.cry";
+let step name tac goal = do { print (str_concat "-- " name); time (prove_print tac goal); };
+
+let bw = w4_unint_bitwuzla [];
+booth_range <- step "ec_booth's digits: sign 0 or 1, digit at most 16" bw {{ \s w -> w <= 104 ==> boothRange s w }};
+booth_sum <- step "ec_booth's 105 digits sum to s, s < 2^524" bw {{ \s -> boothSum s }};
+step "fx_mul_jac: a window's multiple" bw {{ \s w -> jacStep s w }};
+step "fx_mul_jac: the first and the last" bw {{ \s -> jacEnds s }};
+step "fx_mul_jac: no p = +-q at windows 104 .. 1, for s < 2^521" bw {{ \s w -> jacNoPQ s w }};
+step "fx_mul_base_jac: a column's multiple" bw {{ \s j -> combStep s j }};
+step "fx_mul_base_jac: the first and the last" bw {{ \s -> combEnds s }};
+step "fx_mul_base_jac: no p = +-q at columns 130 .. 0, for s < n" bw {{ \s j -> combNoPQ s j }};
+
+print "Proved: Booth's recoding is exact on P-521's scalars below 2^524, the windows' and the comb's multiples follow the scalar, and their additions meet p = +-q only at infinity (fx_mul_jac's for s below 2^521 above window 0, the comb's for s < n)";

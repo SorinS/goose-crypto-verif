@@ -1,0 +1,315 @@
+// P-521's field arithmetic in Z p, p = 2^521 - 1, at the Cryptol level:
+// what specs/P521Limbs.cry's forms (which proofs/p521_field.saw proves
+// goose-crypto's C computes) are as numbers.
+//
+//   - p521_fold (p521Fold): t mod p for every t < 2^1042 (foldI). Its
+//     limb form is a word form on t's 1152 bits (foldBV, bitwuzla: the
+//     carry chains and cond_sub64 are an addition, a fold of bit 521 and
+//     a subtraction of p); the word form's value is t mod p (foldAlg, on
+//     integers: 2^521 = 1 mod p), through the words' values (SBV's z3 for
+//     the concatenations, zero-extensions and sums).
+//   - p521_mul and p521_sqr (p521Mul, p521Sqr): on canonical inputs,
+//     canonical, and the product in Z p (mulZp, sqrZp; P-521's elements
+//     are in plain form, R = 1). The product by rows is a b exactly
+//     (mulTI: each row MontProof.cry's mulRowI at nine limbs, placed at its
+//     limb), the square mont_sqr64's (sqrWideI at nine limbs), both
+//     proved in proofs/mont.saw and cited; below 2^1042, so the fold
+//     takes them mod p.
+//   - fx_add_mod and fx_sub_mod at u64[9] with p (EcLimbs.cry's fxAdd,
+//     fxSub): on canonical inputs, canonical, the sum and difference in
+//     Z p (addZp, subZp, negZp), EcProof.cry's fxAddI and fxSubI at nine
+//     limbs, as proofs/p384_field.saw proves them at six.
+//
+// The steps' integer lemmas are proofs/mont_common.saw's (included), whose
+// mulInt is admitted there (proofs/mul_int.saw proves it). Cited:
+// proofs/mont.saw (mulRowI and sqrWideI at nine limbs).
+//
+// Build: none (Cryptol only).
+
+include "mont_common.saw";
+import "../specs/EcLimbs.cry";
+import "../specs/EcProof.cry";
+import "../specs/P521Limbs.cry";
+import "../specs/P521Proof.cry";
+
+let cite file goal = prove_print (admit file) goal;
+
+/* -- p521_fold ---------------------------------------------------------------------- */
+
+vj18 <- step "eighteen limbs' value" (do { unfolding ["valJoin", "valN", "ti"]; sbv; }) {{ \(t : [18][64]) -> valJoin t }};
+vj9 <- step "nine limbs' value" (do { unfolding ["valJoin", "valN", "ti"]; sbv; }) {{ \(f : [9][64]) -> valJoin f }};
+fold_bv <- step "p521_fold's limbs are the word form" (do {
+    unfolding ["foldBV", "foldW", "foldR", "foldS", "foldS2", "foldLo", "foldHi"];
+    w4_unint_bitwuzla [];
+  }) {{ \t -> foldBV t }};
+
+// The words' values.
+top_zero <- step "below 2^1042, as a word and as an integer" (do { unfolding ["topZero", "ti"]; w4_unint_z3 []; }) {{ \w -> topZero w }};
+split_w <- step "1152 bits, 631 and 521" (w4_unint_bitwuzla []) {{ \(w : [1152]) -> w == take`{631} w # drop`{631} w }};
+split_h <- step "631 bits, 110 and 521" (w4_unint_bitwuzla []) {{ \(x : [631]) -> x == take`{110} x # drop`{110} x }};
+split_s <- step "522 bits, 1 and 521" (w4_unint_bitwuzla []) {{ \(x : [522]) -> x == take`{1} x # drop`{1} x }};
+c631 <- step "concatenation 631 521" sbv {{ \(x : [631]) (y : [521]) -> catB x y }};
+c110 <- step "concatenation 110 521" sbv {{ \(x : [110]) (y : [521]) -> catB x y }};
+c1 <- step "concatenation 1 521" sbv {{ \(x : [1]) (y : [521]) -> catB x y }};
+zero110 <- step "zero, 110 bits" sbv {{ \(x : [110]) -> x == 0 ==> ti x == 0 }};
+az521 <- step "zero-extended sum, 521" sbv {{ \(x : [521]) y -> addZ x y }};
+z1_521 <- step "zext 1 to 521" sbv {{ \(x : [1]) -> zextB`{1, 521} x }};
+z522 <- step "zext 522 to 576" sbv {{ \(x : [522]) -> zextB`{522, 576} x }};
+r521 <- step "range, 521 bits" sbv {{ \(x : [521]) -> rangeB x }};
+r1 <- step "range, 1 bit" sbv {{ \(x : [1]) -> rangeB x }};
+ge_p <- step "at least p, as a word and as an integer" (do { unfolding ["geP", "ti"]; w4_unint_z3 []; }) {{ \x -> geP x }};
+sub_add522 <- step "x - p + p without overflow, 522 bits" (w4_unint_bitwuzla []) {{ \(x : [522]) -> x >= `P ==> (zext (x - `P) + zext (`P : [522]) : [523]) == zext x }};
+az522 <- step "zero-extended sum, 522" sbv {{ \(x : [522]) y -> addZ x y }};
+z523 <- step "zext 522 to 523" sbv {{ \(x : [522]) -> zextB`{522, 523} x }};
+p_val <- step "p's value, 522 bits" (do { unfolding ["ti"]; w4_unint_z3 []; }) {{ ti (`P : [522]) == `P }};
+sub_p <- step "x - p's value for x >= p" (do {
+    x <- goal_intro "x";
+    goal_insert_and_specialize sub_add522 [x];
+    goal_insert_and_specialize az522 [{{ x - `P }}, {{ `P : [522] }}];
+    goal_insert_and_specialize z523 [x];
+    goal_insert p_val;
+    unfolding ["subP", "addZ", "zextB"];
+    w4_unint_yices ["ti"];
+  }) {{ \x -> subP x }};
+fold_alg <- step "2^521 = 1 mod p: the fold's integers (foldAlg)" (do { unfolding ["foldAlg"]; w4_unint_z3 []; }) {{ \l h a b -> foldAlg l h a b }};
+
+fold_w <- step "the word form's value: w mod p, below p" (do {
+    w <- goal_intro "w";
+    let lo = {{ foldLo w }};
+    let hi = {{ foldHi w }};
+    let s = {{ foldS w }};
+    let s2 = {{ foldS2 (foldS w) }};
+    goal_insert_and_specialize split_w [w];
+    goal_insert_and_specialize split_h [{{ take`{631} w }}];
+    goal_insert_and_specialize c631 [{{ take`{631} w }}, {{ drop`{631} w }}];
+    goal_insert_and_specialize c110 [{{ take`{110} (take`{631} w) }}, {{ drop`{110} (take`{631} w) }}];
+    goal_insert_and_specialize zero110 [{{ take`{110} (take`{631} w) }}];
+    goal_insert_and_specialize az521 [lo, hi];
+    goal_insert_and_specialize split_s [s];
+    goal_insert_and_specialize c1 [{{ take`{1} (foldS w) }}, {{ drop`{1} (foldS w) }}];
+    goal_insert_and_specialize az521 [{{ drop`{1} (foldS w) : [521] }}, {{ zext (take`{1} (foldS w) : [1]) : [521] }}];
+    goal_insert_and_specialize z1_521 [{{ take`{1} (foldS w) }}];
+    goal_insert_and_specialize r521 [lo];
+    goal_insert_and_specialize r521 [hi];
+    goal_insert_and_specialize r521 [{{ drop`{1} (foldS w) }}];
+    goal_insert_and_specialize r1 [{{ take`{1} (foldS w) }}];
+    goal_insert_and_specialize ge_p [s2];
+    goal_insert_and_specialize sub_p [s2];
+    goal_insert_and_specialize fold_alg [{{ ti (foldLo w) }}, {{ ti (foldHi w) }}, {{ ti (drop`{1} (foldS w)) }}, {{ ti (take`{1} (foldS w)) }}];
+    unfolding ["foldW", "foldR", "foldS2", "foldLo", "foldHi", "catB", "addZ", "zextB", "rangeB", "geP", "subP", "foldAlg"];
+    w4_unint_yices ["ti"];
+  }) {{ \w -> take`{110} w == 0 ==> (ti (foldW w) == ti w % `P /\ ti (foldW w) < `P) }};
+
+fold_i <- step "p521_fold's value: t mod p for t < 2^1042 (foldI)" (do {
+    t <- goal_intro "t";
+    let w = {{ join (reverse t) : [1152] }};
+    goal_insert_and_specialize vj18 [t];
+    goal_insert_and_specialize vj9 [{{ p521Fold t }}];
+    goal_insert_and_specialize fold_bv [t];
+    goal_insert_and_specialize top_zero [w];
+    goal_insert_and_specialize fold_w [w];
+    goal_insert_and_specialize z522 [{{ foldW (join (reverse t)) }}];
+    unfolding ["foldI", "valJoin", "foldBV", "topZero", "zextB"];
+    w4_unint_yices ["ti", "valN", "p521Fold", "foldW"];
+  }) {{ \t -> foldI t }};
+
+
+/* -- p521_mul and p521_sqr ----------------------------------------------------------- */
+
+let mont_cite name goal = cite (str_concat "proofs/mont.saw: " name) goal;
+mul_row9 <- mont_cite "a row t + a b_i, limbs: 9" {{ \(a : [9][64]) bi t -> mulRowI a bi t }};
+sqr_wide9 <- mont_cite "the square, limbs: 9" {{ \(a : [9][64]) -> sqrWideI a }};
+vr9 <- val_range 9;
+
+mul_t_fold <- step "p521_mul's product is its rows' fold" (do { unfolding ["mulTFold", "mulT", "mulTStates", "mulTStep"]; w4_unint_z3 ["mulRow"]; })
+    {{ \a b -> mulTFold a b }};
+let rows = eval_list {{ [0 .. 8] : [9][64] }};
+mul_t_rows <- for rows (\i -> step (str_concat "a row of the product's value, row " (show (eval_int i))) (do {
+    a <- goal_intro "a"; b <- goal_intro "b"; t <- goal_intro "t";
+    goal_insert_and_specialize mul_row9 [a, {{ b @ i }}, {{ t @@ [ i + j | j <- [0 .. 8 : [64]] ] }}];
+    goal_insert ti0;
+    unfolding ["mulTRowI", "mulTStep", "mulRowI", "valN"];
+    beta_reduce_goal;
+    w4_unint_z3 ["ti", "pr", "mulRow"];
+  }) {{ \a b t -> mulTRowI a b t i }});
+mul_t_zero <- for rows (\i -> step (str_concat "  limb i + 9 still zero, row " (show (eval_int i))) (do {
+    unfolding ["mulTZero", "mulTStates", "mulTStep"]; w4_unint_z3 ["mulRow"];
+  }) {{ \a b -> mulTZero a b i }});
+dl9 <- step "a product with a sum, terms: 9" (do { unfolding ["distribL", "sumW", "pr"]; w4_unint_z3 []; }) {{ \a (xs : [9]Integer) -> distribL a xs }};
+vs9 <- step "a value as a sum, limbs: 9" (do { unfolding ["vsum9", "valN", "sumW"]; w4_unint_z3 ["ti"]; }) {{ \x -> vsum9 x }};
+val0 <- step "zero's value, eighteen limbs" (do { unfolding ["valN", "ti"]; w4_unint_z3 []; }) {{ valN (zero : [18][64]) == 0 }};
+mul_t <- step "p521_mul's product is a b (mulTI)" (do {
+    a <- goal_intro "a"; b <- goal_intro "b";
+    goal_insert_and_specialize mul_t_fold [a, b];
+    for rows (\i -> do {
+        goal_insert_and_specialize (nth mul_t_rows (eval_int i)) [a, b, {{ mulTStates a b @ i }}];
+        goal_insert_and_specialize (nth mul_t_zero (eval_int i)) [a, b];
+    });
+    goal_insert_and_specialize dl9 [{{ valN a }}, {{ map ti b }}];
+    goal_insert_and_specialize vs9 [b];
+    goal_insert val0;
+    unfolding ["mulTI", "mulTFold", "mulTRowI", "mulTZero", "mulTStates", "distribL", "sumW", "vsum9"];
+    beta_reduce_goal;
+    w4_unint_z3 ["ti", "pr", "valN", "mulT", "mulTStep"];
+  }) {{ \a b -> mulTI a b }};
+
+prod_range <- step "two values below p: their product below 2^1042" (do { unfolding ["prodRange"]; w4_unint_z3 []; }) {{ \x y -> prodRange x y }};
+p_consts <- step "p's limbs, zero" (do { unfolding ["pConsts", "valN", "ti", "pLimbs"]; w4_unint_z3 []; }) {{ pConsts }};
+mul_mod <- step "p521_mul mod p" (do {
+    a <- goal_intro "a"; b <- goal_intro "b";
+    goal_insert_and_specialize mul_t [a, b];
+    goal_insert_and_specialize fold_i [{{ mulT a b }}];
+    goal_insert_and_specialize vr9 [a];
+    goal_insert_and_specialize vr9 [b];
+    goal_insert_and_specialize prod_range [{{ valN a }}, {{ valN b }}];
+    unfolding ["mulModInt", "p521Mul", "canon", "mulTI", "foldI", "valRange", "prodRange", "pr"];
+    w4_unint_z3 ["valN", "mulT", "p521Fold"];
+  }) {{ \a b -> mulModInt a b }};
+sqr_mod <- step "p521_sqr mod p" (do {
+    a <- goal_intro "a";
+    goal_insert_and_specialize sqr_wide9 [a];
+    goal_insert_and_specialize fold_i [{{ sqrWide a }}];
+    goal_insert_and_specialize vr9 [a];
+    goal_insert_and_specialize prod_range [{{ valN a }}, {{ valN a }}];
+    unfolding ["sqrModInt", "p521Sqr", "canon", "sqrWideI", "foldI", "valRange", "prodRange", "pr"];
+    w4_unint_z3 ["valN", "sqrWide", "p521Fold"];
+  }) {{ \a -> sqrModInt a }};
+
+/* -- fx_add_mod and fx_sub_mod at nine limbs (as proofs/p384_field.saw at six) ------ */
+
+ac_chain <- step "add_carry's value in a chain" (do {
+    a <- goal_intro "a"; b <- goal_intro "b"; c <- goal_intro "c";
+    goal_insert_and_specialize ac_int [a, b, c];
+    goal_insert_and_specialize cbit_le [c];
+    unfolding ["addCarryJ", "addCarryI"];
+    beta_reduce_goal;
+    w4_unint_z3 ["ti", "addCarry3", "cbitI"];
+  }) {{ \a b c -> addCarryJ a b c }};
+let add_row n = step (str_concat "an addition row, limbs: " (show n)) (do {
+    a <- goal_intro "a"; b <- goal_intro "b";
+    for (idx n) (\j -> goal_insert_and_specialize ac_chain [{{ a @ j }}, {{ b @ j }}, {{ addCarries a b @ j }}]);
+    goal_insert ti0;
+    unfolding ["addRowI", "addRow", "addCarryJ", "valN"];
+    beta_reduce_goal;
+    w4_unint_z3 ["ti", "addCarry3"];
+  }) {{ \(a : [n][64]) b -> addRowI a b }};
+mask_limb <- step "a limb masked by 0 - borrow" (w4_unint_bitwuzla []) {{ \k y -> maskLimb k y }};
+let mask_p n = step (str_concat "p masked by 0 - borrow, limbs: " (show n)) (do {
+    mm <- goal_intro "m"; k <- goal_intro "k";
+    for (idx n) (\j -> goal_insert_and_specialize mask_limb [k, {{ mm @ j }}]);
+    goal_insert_and_specialize le1 [k];
+    goal_insert_and_specialize eq1 [k];
+    goal_insert ti0;
+    unfolding ["maskPI", "maskP", "maskLimb", "valN"];
+    beta_reduce_goal;
+    w4_unint_z3 ["ti"];
+  }) {{ \(mm : [n][64]) k -> maskPI mm k }};
+let fx_add_i n ar csi vr = step (str_concat "fx_add_mod, limbs: " (show n)) (do {
+    a <- goal_intro "a"; b <- goal_intro "b"; mm <- goal_intro "m";
+    let s = {{ (addRow a b).0 }};
+    let c = {{ (addRow a b).1 }};
+    goal_insert_and_specialize ar [a, b];
+    goal_insert_and_specialize csi [s, c, mm];
+    for [s, a, b, mm] (\x -> goal_insert_and_specialize vr [x]);
+    goal_insert_and_specialize r64 [c];
+    unfolding ["fxAddI", "fxAdd", "addRowI", "condSubI", "stateVal", "valRange", "rangeB"];
+    beta_reduce_goal;
+    w4_unint_z3 ["ti", "valN", "addRow", "condSub64"];
+  }) {{ \(a : [n][64]) b mm -> fxAddI a b mm }};
+let fx_sub_i n sr mp ar vr = step (str_concat "fx_sub_mod, limbs: " (show n)) (do {
+    a <- goal_intro "a"; b <- goal_intro "b"; mm <- goal_intro "m";
+    let d = {{ (subRow a b).0 }};
+    let bw = {{ (subRow a b).1 }};
+    let mk = {{ maskP mm (subRow a b).1 }};
+    goal_insert_and_specialize sr [a, b];
+    goal_insert_and_specialize mp [mm, bw];
+    goal_insert_and_specialize ar [d, mk];
+    for [d, a, b, mm, {{ (addRow (subRow a b).0 (maskP mm (subRow a b).1)).0 }}] (\x -> goal_insert_and_specialize vr [x]);
+    goal_insert_and_specialize r64 [bw];
+    goal_insert_and_specialize r64 [{{ (addRow (subRow a b).0 (maskP mm (subRow a b).1)).1 }}];
+    unfolding ["fxSubI", "fxSub", "subRowI", "maskPI", "addRowI", "valRange", "rangeB"];
+    beta_reduce_goal;
+    w4_unint_z3 ["ti", "valN", "addRow", "subRow", "maskP"];
+  }) {{ \(a : [n][64]) b mm -> fxSubI a b mm }};
+ar9 <- add_row 9;
+sr9 <- sub_row 9;
+mp9 <- mask_p 9;
+cs9i <- cond_sub 9 sr9 vr9;
+fx_add9 <- fx_add_i 9 ar9 cs9i vr9;
+fx_sub9 <- fx_sub_i 9 sr9 mp9 ar9 vr9;
+let int_unint = ["valN", "p521Mul", "p521Sqr", "fxAdd", "fxSub"];
+add_mod <- step "fx_add_mod with p" (do {
+    a <- goal_intro "a"; b <- goal_intro "b";
+    goal_insert_and_specialize fx_add9 [a, b, {{ pLimbs }}];
+    goal_insert p_consts;
+    goal_insert_and_specialize vr9 [a];
+    goal_insert_and_specialize vr9 [b];
+    unfolding ["addModInt", "fxAddI", "pConsts", "canon", "valRange"];
+    w4_unint_z3 int_unint;
+  }) {{ \a b -> addModInt a b }};
+sub_mod <- step "fx_sub_mod with p" (do {
+    a <- goal_intro "a"; b <- goal_intro "b";
+    goal_insert_and_specialize fx_sub9 [a, b, {{ pLimbs }}];
+    goal_insert p_consts;
+    goal_insert_and_specialize vr9 [a];
+    goal_insert_and_specialize vr9 [b];
+    unfolding ["subModInt", "fxSubI", "pConsts", "canon", "valRange"];
+    w4_unint_z3 int_unint;
+  }) {{ \a b -> subModInt a b }};
+
+/* -- Z p ----------------------------------------------------------------------------- */
+
+z_eq <- step "equal mod p, equal in Z p" (w4_unint_z3 []) {{ \a b -> zEq a b }};
+z_add <- step "fromInteger of a sum" (w4_unint_z3 []) {{ \a b -> zAdd a b }};
+z_sub <- step "fromInteger of a difference" (w4_unint_z3 []) {{ \a b -> zSub a b }};
+z_mul <- step "fromInteger of a product" (w4_unint_z3 []) {{ \a b -> zMul a b }};
+z_from <- step "fromZ below p" (w4_unint_z3 []) {{ \a -> zFrom a }};
+mod_mod <- step "mod p twice" (w4_unint_z3 []) {{ \(x : Integer) -> (x % `P) % `P == x % `P }};
+let zp_unfold = ["mulZp", "sqrZp", "addZp", "subZp", "mulModInt", "sqrModInt", "addModInt", "subModInt", "zEq", "zAdd", "zSub", "zMul", "fz"];
+let zp_tac = do { unfolding zp_unfold; w4_unint_z3 ["valN", "canon", "p521Mul", "p521Sqr", "fxAdd", "fxSub"]; };
+mul_zp <- step "p521_mul in Z p (mulZp)" (do { a <- goal_intro "a"; b <- goal_intro "b";
+    goal_insert_and_specialize mul_mod [a, b];
+    goal_insert_and_specialize mod_mod [{{ valN a * valN b }}];
+    goal_insert_and_specialize z_eq [{{ (valN a * valN b) % `P }}, {{ valN a * valN b }}];
+    goal_insert_and_specialize z_mul [{{ valN a }}, {{ valN b }}];
+    zp_tac; }) {{ \a b -> mulZp a b }};
+sqr_zp <- step "p521_sqr in Z p (sqrZp)" (do { a <- goal_intro "a";
+    goal_insert_and_specialize sqr_mod [a];
+    goal_insert_and_specialize mod_mod [{{ valN a * valN a }}];
+    goal_insert_and_specialize z_eq [{{ (valN a * valN a) % `P }}, {{ valN a * valN a }}];
+    goal_insert_and_specialize z_mul [{{ valN a }}, {{ valN a }}];
+    zp_tac; }) {{ \a -> sqrZp a }};
+add_zp <- step "fx_add_mod in Z p (addZp)" (do { a <- goal_intro "a"; b <- goal_intro "b";
+    goal_insert_and_specialize add_mod [a, b];
+    goal_insert_and_specialize mod_mod [{{ valN a + valN b }}];
+    goal_insert_and_specialize z_eq [{{ (valN a + valN b) % `P }}, {{ valN a + valN b }}];
+    goal_insert_and_specialize z_add [{{ valN a }}, {{ valN b }}];
+    zp_tac; }) {{ \a b -> addZp a b }};
+sub_zp <- step "fx_sub_mod in Z p (subZp)" (do { a <- goal_intro "a"; b <- goal_intro "b";
+    goal_insert_and_specialize sub_mod [a, b];
+    goal_insert_and_specialize mod_mod [{{ valN a - valN b }}];
+    goal_insert_and_specialize z_eq [{{ (valN a - valN b) % `P }}, {{ valN a - valN b }}];
+    goal_insert_and_specialize z_sub [{{ valN a }}, {{ valN b }}];
+    zp_tac; }) {{ \a b -> subZp a b }};
+neg_zp <- step "fx_sub_mod from 0 in Z p (negZp)" (do { b <- goal_intro "b";
+    goal_insert_and_specialize sub_zp [{{ zero : [9][64] }}, b];
+    goal_insert p_consts;
+    unfolding ["negZp", "subZp", "fz", "canon", "pConsts"];
+    w4_unint_z3 ["valN", "fxSub"]; }) {{ \b -> negZp b }};
+canon_z <- step "a canonical value (canonZ)" (do { f <- goal_intro "f";
+    goal_insert_and_specialize z_from [{{ valN f }}];
+    goal_insert_and_specialize vr9 [f];
+    unfolding ["canonZ", "canon", "fz", "zFrom", "valRange"];
+    w4_unint_z3 ["valN"]; }) {{ \f -> canonZ f }};
+
+// On the elements the limbs stand for (mv = fz: R = 1), as the point
+// formulas' proofs take them.
+let mv_tac = do { unfolding ["mulMv", "sqrMv", "addMv", "subMv", "negMv", "mulZp", "sqrZp", "addZp", "subZp", "negZp", "mv", "zr"];
+                  w4_unint_z3 ["fz", "canon", "p521Mul", "p521Sqr", "fxAdd", "fxSub"]; };
+mul_mv <- step "p521_mul on elements" (do { a <- goal_intro "a"; b <- goal_intro "b"; goal_insert_and_specialize mul_zp [a, b]; mv_tac; }) {{ \a b -> mulMv a b }};
+sqr_mv <- step "p521_sqr on elements" (do { a <- goal_intro "a"; goal_insert_and_specialize sqr_zp [a]; mv_tac; }) {{ \a -> sqrMv a }};
+add_mv <- step "fx_add_mod on elements" (do { a <- goal_intro "a"; b <- goal_intro "b"; goal_insert_and_specialize add_zp [a, b]; mv_tac; }) {{ \a b -> addMv a b }};
+sub_mv <- step "fx_sub_mod on elements" (do { a <- goal_intro "a"; b <- goal_intro "b"; goal_insert_and_specialize sub_zp [a, b]; mv_tac; }) {{ \a b -> subMv a b }};
+neg_mv <- step "fx_sub_mod from 0 on elements" (do { b <- goal_intro "b"; goal_insert_and_specialize neg_zp [b]; mv_tac; }) {{ \b -> negMv b }};
+
+print "Proved: p521_fold's form is t mod p for every t below 2^1042; p521_mul's, p521_sqr's, fx_add_mod's and fx_sub_mod's at u64[9] are the field's product, square, sum, difference and negation in Z p on canonical inputs, with canonical results (P-521's plain form: R = 1); mulInt admitted (mont_common.saw), mont.saw's rows and square cited";

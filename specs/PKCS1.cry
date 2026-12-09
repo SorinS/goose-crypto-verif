@@ -38,3 +38,11 @@ pkcs1Verify n e s h = ti (join s) < n /\ rsaep n e (ti (join s)) == ti (join (em
 // rebuilt and compared whole.
 pkcs1VerifyC : [64][32] -> [1][32] -> [64][32] -> [256][8] -> [32][8] -> Bit
 pkcs1VerifyC n e r2 s h = join s < wide n /\ rsaPublicC`{32, 1} n e r2 s == emsaPkcs1`{256} h
+
+/* -- the same at k = 8 N bytes (RSA-3072, RSA-4096) -------------------------------- */
+
+pkcs1VerifyN : {N} (fin N, N >= 8) => Integer -> [1][32] -> [8 * N][8] -> [32][8] -> Bit
+pkcs1VerifyN n e s h = ti (join s) < n /\ rsaep n e (ti (join s)) == ti (join (emsaPkcs1`{8 * N} h))
+
+pkcs1VerifyCN : {N} (fin N, N >= 8) => [2 * N][32] -> [1][32] -> [2 * N][32] -> [8 * N][8] -> [32][8] -> Bit
+pkcs1VerifyCN n e r2 s h = join s < wide n /\ rsaPublicC`{N, 1} n e r2 s == emsaPkcs1`{8 * N} h
