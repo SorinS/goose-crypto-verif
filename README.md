@@ -38,9 +38,12 @@ three facts of P-384's group (p's and n's primality checked by
 Pocklington certificates), P-384 ECDH against SEC 1's and SP
 800-56A's primitive with the key checks, and P-384 ECDSA verification and
 signing on a digest in C against FIPS 186-5 (signing with RFC 6979's k
-over HMAC-SHA-384, partial correctness as P-256's); P-521's field
-arithmetic and exponentiation in Z p, its point formulas against the
-group law and its scalar multiplications' C down to their limb forms; and the Montgomery
+over HMAC-SHA-384, partial correctness as P-256's); P-521 likewise up to
+ECDSA verification (its field in plain form, the point formulas, the
+scalar multiplications to the group for scalars below 2^521, ECDH, the
+arithmetic mod n, verification on a 64-byte digest; n's primality by an
+elliptic-curve certificate; signing specified and checked on RFC 6979's
+vectors, its C not proved yet); and the Montgomery
 multiplication, squaring and modular exponentiation under RSA,
 finite-field DH and the NIST curves' generic field paths (Poly1305,
 X25519, P-256's field and the Montgomery arithmetic given one admitted
@@ -257,6 +260,9 @@ is proved and what is assumed.
     `p521_fold`), what it computes in Z p, and `fx_pow` at nine limbs.
     `P384EcdsaSign.cry`, `P384EcdsaSignC.cry`: P-384 signing as
     P-256's files, with HMAC-SHA-384 and the comb.
+    `P521EcdsaSign.cry`: P-521 signing's standard side (HMAC-SHA-512, two
+    blocks a candidate), `P521SignCheck.cry` its evaluation on RFC 6979
+    A.2.7.
   - `MontLimbs.cry`: Montgomery multiplication (CIOS), squaring and the
     conditional subtraction as goose-crypto computes them on 64-bit limbs.
     `MontProof.cry`: what they compute (a b / R mod m, as `montMulMod` and
@@ -483,6 +489,8 @@ an override:
 | P-521's curve structure (C) | `ec_build_p521`, executed whole | the fields `P521Ecdh.cry` and `P521Curve.cry` state: 18 limbs, 66 bytes, 521 bits, p, r2p = 1, p − 2, n, R² mod n, n − 2, a = −3, b, 3b, the comb's 15 points (`P521CombCheck.cry`: [E(c)]G by evaluation, 39 s). ASSUMES `ct_barrier_u32` (`proofs/p521_curve.saw`) | 41 s |
 | P-521 arithmetic mod n | `P521Ninv.cry`'s `nPow` (`fx_pow` at u64[9] over `mont_mul64`/`mont_sqr64`, e = n − 2, 131 windows) and `nMulC` | x^(n − 2) mod n and a b mod n, `p384_ninv`'s route at nine limbs, R = 2^576; `powMod`'s steps over n − 2's 52 zero bits at the top leave 1. Cites `mont` at 9 limbs (`proofs/p521_ninv.saw`) | 1 min 38 s |
 | P-521 ECDSA verification (C) | `ecdsa_verify_digest` on P-521's curve structure, a 133-byte key, a 64-byte digest and a 132-byte r ‖ s | `P521Ecdsa.cry`'s `verifyC`, as P-384's; `mont_mul64`, `mont_sqr64`, `fx_mont`, `fx_sqr` (flag clear) at nine limbs, `fx_pow` at n − 2 and `limbs_from_be` at 64 bytes proved on `build/p521.bc`; `fx_mul2_jac_vartime` cited from `p521_mul2`. `P521EcdsaCheck.cry` evaluates `verifyC` and `verifySpec` on RFC 6979 A.2.7's signatures (`proofs/p521_ecdsa.saw`) | 5 min 9 s |
+| P-521 ECDSA verification (Cryptol level) | `verifyC` | FIPS 186-5 §6.4.2's verification (`verifySpec`) for every 133-byte key, 64-byte digest and 132-byte r ‖ s, P-384's route at 522 passes. ADMITS P-521's `cyclic`, `multiples`, `orderN`; cites `p521_point`, `p521_smul`, `p521_wnaf`, `p521_wnaf_value`, `p521_ecdh_fips`, `p521_ninv` (`proofs/p521_ecdsa_fips.saw`) | @ECDSAFIPS@ |
+| P-521 ECDSA signing (the standard's side, by evaluation) | `P521EcdsaSign.cry`'s `signSpec`, `nonceSpec` | FIPS 186-5 §6.4.1 with RFC 6979's k over HMAC-SHA-512 (a candidate is the leftmost 521 bits of two HMAC blocks) makes RFC 6979 A.2.7's signatures and nonces (`P521SignCheck.cry`); the C is not proved against it yet | 48 s |
 | Montgomery multiplication and squaring | `mont_mul64` (with `cond_sub64`, `cpu::mul_wide`, `cpu::add_carry`, `cpu::sub_borrow`) at 4, 6 and 9 limbs, `mont_sqr64` at 6 and 9 (P-256's, P-384's and P-521's generic field paths) | `MontLimbs.cry`'s `montMul64` and `montSqr64`, each proved (`MontProof.cry`) to be below m and a b / R mod m (`montMulMod`: r < m and r R mod m = a b mod m, R = 2^(64 n)) for m0i m_0 = -1 mod 2^64 and a or b below m (the square: a below m), and with the multiple of m named (`montMulW`, `montSqrW`): a row is its 64 x 64 steps' integer identities chained, the loop its passes', the products kept opaque; a 64 x 64 product's integer value ADMITTED (`mulInt`) (`proofs/mont.saw`, pieces in `proofs/mont_common.saw`) | 2 min |
 | The same at RSA's widths | `mont_mul64` and `mont_sqr64` at 8, 16 and 32 limbs (512, 1024, 2048 bits) | as above (`proofs/mont_rsa.saw`) | 9 min |
 | The same at 3072 and 4096 bits | `mont_mul64` and `mont_sqr64` at 48 and 64 limbs (`proofs/mont_rsa4k.saw`; the exponentiation at these widths is not proved) | as above | 1 h 41 min |
