@@ -1,0 +1,48 @@
+/*
+ * HMAC for a key of any length (RFC 2104 / FIPS 198-1: a key longer than
+ * the hash's block is hashed first), by the key's length, over
+ * SHA256Hash.cry's and SHA512Hash.cry's HMACs: goose-crypto's forms
+ * (hmacI and hmacLongI and the SHA-512 family's, what the C proofs
+ * conclude) and cryptol-specs' (specHmac and specHmacLong and theirs,
+ * cryptol-specs' HMAC_SHA256, HMAC_SHA384 and HMAC_SHA512 `hmac`). The
+ * HMACs HKDFImpl*.cry and HKDF_SHA*.cry instantiate HKDF.cry with.
+ */
+module HMACAny where
+
+import SHA256Hash (hashI, hmacI, hmacLongI, specHash, specHmac, specHmacLong)
+import SHA512Hash (hash384I, hash512I, hmac384I, hmac384LongI, hmac512I, hmac512LongI,
+                   specHash384, specHash512, specHmac384, specHmac384Long, specHmac512, specHmac512Long)
+
+/* -- goose-crypto's -------------------------------------------------------------- */
+
+hmac256AnyI : {k, n} (fin k, 32 >= width k, fin n, 32 >= width n) => [k][8] -> [n][8] -> [32][8]
+hmac256AnyI key msg
+  | k <= 64 => hmacI key msg
+  | k > 64 => hmacLongI key msg
+
+hmac384AnyI : {k, n} (fin k, 32 >= width k, fin n, 32 >= width n) => [k][8] -> [n][8] -> [48][8]
+hmac384AnyI key msg
+  | k <= 128 => hmac384I key msg
+  | k > 128 => hmac384LongI key msg
+
+hmac512AnyI : {k, n} (fin k, 32 >= width k, fin n, 32 >= width n) => [k][8] -> [n][8] -> [64][8]
+hmac512AnyI key msg
+  | k <= 128 => hmac512I key msg
+  | k > 128 => hmac512LongI key msg
+
+/* -- cryptol-specs' -------------------------------------------------------------- */
+
+specHmac256Any : {k, n} (fin k, 32 >= width k, fin n, 32 >= width n) => [k][8] -> [n][8] -> [32][8]
+specHmac256Any key msg
+  | k <= 64 => specHmac key msg
+  | k > 64 => specHmacLong key msg
+
+specHmac384Any : {k, n} (fin k, 32 >= width k, fin n, 32 >= width n) => [k][8] -> [n][8] -> [48][8]
+specHmac384Any key msg
+  | k <= 128 => specHmac384 key msg
+  | k > 128 => specHmac384Long key msg
+
+specHmac512Any : {k, n} (fin k, 32 >= width k, fin n, 32 >= width n) => [k][8] -> [n][8] -> [64][8]
+specHmac512Any key msg
+  | k <= 128 => specHmac512 key msg
+  | k > 128 => specHmac512Long key msg

@@ -1,0 +1,201 @@
+/*
+ * goose-crypto's AES-GCM (bignum/gcm.goose, and aes.goose's counter mode)
+ * as its C computes it on a CPU without AES or carry-less multiply
+ * instructions: GHASH's multiplication from integer multiplies with the
+ * operands spread into 4-bit lanes (BearSSL's ghash_ctmul64), Karatsuba
+ * over the 64-bit halves, the high halves from bit-reversed operands, four
+ * blocks to a reduction against H to H^4; CTR from the bitsliced AES four
+ * blocks at a time. Each function is one C function's steps, so that
+ * proofs/gcm.saw only matches them; GcmProof.cry states what they compute
+ * in SP 800-38D's terms, which proofs/gcm_fips.saw proves.
+ *
+ * A block in GHASH is two words y1 (bytes 0-7) and y0 (8-15), each read
+ * big-endian.
+ */
+module GcmImpl where
+
+import AesImpl
+
+/* -- GHASH's multiplication --------------------------------------------------- */
+
+// bmul64: the low 64 bits of the carry-less product, from integer products.
+bmul64 : [64] -> [64] -> [64]
+bmul64 x y = (z0 && m0) || (z1 && m1) || (z2 && m2) || (z3 && m3)
+  where
+    m0 = 0x1111111111111111
+    m1 = 0x2222222222222222
+    m2 = 0x4444444444444444
+    m3 = 0x8888888888888888
+    x0 = x && m0; x1 = x && m1; x2 = x && m2; x3 = x && m3
+    y0 = y && m0; y1 = y && m1; y2 = y && m2; y3 = y && m3
+    z0 = (x0 * y0) ^ (x1 * y3) ^ (x2 * y2) ^ (x3 * y1)
+    z1 = (x0 * y1) ^ (x1 * y0) ^ (x2 * y3) ^ (x3 * y2)
+    z2 = (x0 * y2) ^ (x1 * y1) ^ (x2 * y0) ^ (x3 * y3)
+    z3 = (x0 * y3) ^ (x1 * y2) ^ (x2 * y1) ^ (x3 * y0)
+
+// rev64: the bits in the opposite order, by swaps.
+rev64 : [64] -> [64]
+rev64 v = (x5 << 32) || (x5 >> 32)
+  where
+    x1 = ((v && 0x5555555555555555) << 1) || ((v >> 1) && 0x5555555555555555)
+    x2 = ((x1 && 0x3333333333333333) << 2) || ((x1 >> 2) && 0x3333333333333333)
+    x3 = ((x2 && 0x0f0f0f0f0f0f0f0f) << 4) || ((x2 >> 4) && 0x0f0f0f0f0f0f0f0f)
+    x4 = ((x3 && 0x00ff00ff00ff00ff) << 8) || ((x3 >> 8) && 0x00ff00ff00ff00ff)
+    x5 = ((x4 && 0x0000ffff0000ffff) << 16) || ((x4 >> 16) && 0x0000ffff0000ffff)
+
+// The six operands of a power of H (ghash_set_power): its halves h0 (low)
+// and h1, h0 ^ h1, and the three bit-reversed.
+powerOps : [64] -> [64] -> [6][64]
+powerOps h1 h0 = [h0, h1, h0 ^ h1, rev64 h0, rev64 h1, rev64 h0 ^ rev64 h1]
+
+// ghash_acc(z, a1, a0, hp, p) with h = hp[6 p .. 6 p + 6].
+ghashAcc : [6][64] -> [64] -> [64] -> [6][64] -> [6][64]
+ghashAcc z a1 a0 h =
+  [ z @ 0 ^ bmul64 a0 (h @ 0), z @ 1 ^ bmul64 a1 (h @ 1), z @ 2 ^ bmul64 (a0 ^ a1) (h @ 2)
+  , z @ 3 ^ bmul64 a0r (h @ 3), z @ 4 ^ bmul64 a1r (h @ 4), z @ 5 ^ bmul64 (a0r ^ a1r) (h @ 5) ]
+  where a0r = rev64 a0
+        a1r = rev64 a1
+
+// ghash_reduce(z): the 256-bit product reduced, as (high, low).
+ghashReduce : [6][64] -> ([64], [64])
+ghashReduce z = (v3'', v2''')
+  where
+    z0 = z @ 0
+    z1 = z @ 1
+    z2 = z @ 2 ^ z0 ^ z1
+    z0h = rev64 (z @ 3) >> 1
+    z1h = rev64 (z @ 4) >> 1
+    z2h = rev64 (z @ 5 ^ z @ 3 ^ z @ 4) >> 1
+    v0 = z0
+    v1 = z0h ^ z2
+    v2 = z1 ^ z2h
+    v3 = z1h
+    v3' = (v3 << 1) || (v2 >> 63)
+    v2' = (v2 << 1) || (v1 >> 63)
+    v1' = (v1 << 1) || (v0 >> 63)
+    v0' = v0 << 1
+    v2'' = v2' ^ v0' ^ (v0' >> 1) ^ (v0' >> 2) ^ (v0' >> 7)
+    v1'' = v1' ^ (v0' << 63) ^ (v0' << 62) ^ (v0' << 57)
+    v3'' = v3' ^ v1'' ^ (v1'' >> 1) ^ (v1'' >> 2) ^ (v1'' >> 7)
+    v2''' = v2'' ^ (v1'' << 63) ^ (v1'' << 62) ^ (v1'' << 57)
+
+// ghash_mul: y times a power of H (its operands h).
+ghashMul : ([64], [64]) -> [6][64] -> ([64], [64])
+ghashMul (y1, y0) h = ghashReduce (ghashAcc zero y1 y0 h)
+
+// hp's power p (0 for H).
+power : [24][64] -> [2] -> [6][64]
+power hp p = (split hp : [4][6][64]) @ p
+
+/* -- GHASH over bytes ----------------------------------------------------------- */
+
+// gcm_ld_be64: eight bytes big-endian.
+ldBe64 : [8][8] -> [64]
+ldBe64 bs = join bs
+
+// Four blocks against H^4 .. H, one reduction.
+ghash4 : ([64], [64]) -> [24][64] -> [64][8] -> ([64], [64])
+ghash4 (y1, y0) hp d = ghashReduce z4
+  where
+    w (i : [3]) = ldBe64 ((split d : [8][8][8]) @ i)
+    z1 = ghashAcc zero (y1 ^ w 0) (y0 ^ w 1) (power hp 3)
+    z2 = ghashAcc z1 (w 2) (w 3) (power hp 2)
+    z3 = ghashAcc z2 (w 4) (w 5) (power hp 1)
+    z4 = ghashAcc z3 (w 6) (w 7) (power hp 0)
+
+// One block of at most 16 bytes, zero-padded, against H.
+ghash1 : ([64], [64]) -> [24][64] -> [16][8] -> ([64], [64])
+ghash1 (y1, y0) hp blk = ghashMul (y1 ^ ldBe64 (take blk), y0 ^ ldBe64 (drop blk)) (power hp 0)
+
+// ghash_update(y1, y0, hp, data) on n bytes: the 64-byte chunks four
+// blocks at a time, then the rest a block at a time.
+ghashUpdate : {n} (fin n) => ([64], [64]) -> [24][64] -> [n][8] -> ([64], [64])
+ghashUpdate y hp data = ys1 ! 0
+  where
+    chunks = split (take`{64 * (n / 64)} data) : [n / 64][64][8]
+    rest = drop`{64 * (n / 64)} data : [n % 64][8]
+    ys4 = [y] # [ ghash4 s hp c | s <- ys4 | c <- chunks ]
+    padded = split (rest # zero) : [(n % 64) /^ 16][16][8]
+    ys1 = [ys4 ! 0] # [ ghash1 s hp b | s <- ys1 | b <- padded ]
+
+/* -- the powers of H (gcm_init) --------------------------------------------- */
+
+// hp for H = h1:h0: H, H H, (H H) H, ((H H) H) H, each by ghash_mul.
+gcmPowers : [64] -> [64] -> [24][64]
+gcmPowers h1 h0 = join [ powerOps a b | (a, b) <- ps ]
+  where
+    p0 = powerOps h1 h0
+    ps = [(h1, h0)] # [ ghashMul s p0 | s <- take`{3} ps ]
+
+// gcm_init's powers: H the encryption of the zero block.
+gcmInitHp : {nr} (fin nr, nr >= 2, nr <= 14) => [nr + 1]Planes -> [24][64]
+gcmInitHp sk = gcmPowers (ldBe64 (take h)) (ldBe64 (drop h))
+  where h = encryptBlockSk sk zero
+
+/* -- CTR (aes_ctr_xor) and GCM ---------------------------------------------------- */
+
+// The counter block's halves read big-endian, plus n: through the low 32
+// bits only (GCM's inc32) when low32, else through all 128.
+ctrAdd : ([64], [64]) -> [64] -> Bit -> ([64], [64])
+ctrAdd (hi, lo) n low32 =
+  if low32 then (hi, (lo && 0xffffffff00000000) || ((lo + n) && 0x00000000ffffffff))
+  else (hi + (if s < lo then 1 else 0), s)
+  where s = lo + n
+
+// aes_ctr_xor's keystream: per pass, the four counters from c bitsliced
+// and encrypted, 64 bytes; passes until the data is covered (a partial
+// last pass moves the counter by its blocks only, but nothing follows it).
+// (The C sets plane b to byte_swap of the counter's high half: the
+// little-endian load of its big-endian bytes, as loadPlanes loads them.)
+ctrPass : {nr} (fin nr, nr >= 2, nr <= 14) => [nr + 1]Planes -> ([64], [64]) -> Bit -> [64][8]
+ctrPass sk c low32 = join (planesBlocks (unbitslice (encrypt4 sk (bitslice (loadPlanes (ctrBlocks c low32))))))
+
+// The four counter blocks of a pass, as bytes.
+ctrBlocks : ([64], [64]) -> Bit -> [4][16][8]
+ctrBlocks c low32 = [ split h # split l | (h, l) <- [ ctrAdd c b low32 | b <- [0 .. 3] ] ]
+
+ctrStream : {nr, n} (fin nr, nr >= 2, nr <= 14, fin n, width n <= 60) => [nr + 1]Planes -> ([64], [64]) -> Bit -> [n][8]
+ctrStream sk c low32 = take`{n} (join [ ctrPass sk (ctrAdd c (4 * t) low32) low32 | t <- [0 ...] : [inf][64] ])
+
+// The counter block after n bytes: moved by n's blocks.
+ctrAfter : ([64], [64]) -> [64] -> Bit -> ([64], [64])
+ctrAfter c n low32 = ctrAdd c ((n + 15) / 16) low32
+
+// data ^ the keystream, and the counter block after (aes_ctr_xor).
+ctrXor : {nr, n} (fin nr, nr >= 2, nr <= 14, fin n, width n <= 60) =>
+         [nr + 1]Planes -> [16][8] -> [n][8] -> Bit -> ([n][8], [16][8])
+ctrXor sk cb data low32 = (data ^ ctrStream`{nr, n} sk c low32, ldCb (ctrAfter c `n low32))
+  where c = (ldBe64 (take cb), ldBe64 (drop cb))
+        ldCb (h, l) = split h # split l
+
+// The pre-counter block for a 12-byte nonce, and inc32 of a block.
+j0Of : [12][8] -> [16][8]
+j0Of nonce = nonce # [0, 0, 0, 1]
+
+inc32 : [16][8] -> [16][8]
+inc32 cb = take`{12} cb # split (join (drop`{12} cb) + 1)
+
+// gcm_finish: the lengths' block, the last multiplication, and E(K, J0).
+gcmFinish : {nr} (fin nr, nr >= 2, nr <= 14) => [nr + 1]Planes -> [24][64] -> [16][8] -> ([64], [64]) -> [64] -> [64] -> [16][8]
+gcmFinish sk hp j0 (y1, y0) aadLen ctLen = (split h1 # split h0) ^ encryptBlockSk sk j0
+  where (h1, h0) = ghashMul (y1 ^ aadLen * 8, y0 ^ ctLen * 8) (power hp 0)
+
+// gcm_encrypt on a 12-byte nonce: the ciphertext and the tag.
+gcmEncryptC : {nr, a, n} (fin nr, nr >= 2, nr <= 14, fin a, width a <= 60, fin n, width n <= 60) =>
+              [nr + 1]Planes -> [24][64] -> [12][8] -> [a][8] -> [n][8] -> ([n][8], [16][8])
+gcmEncryptC sk hp nonce aad data = (ct, gcmFinish sk hp j0 y2 `a `n)
+  where
+    j0 = j0Of nonce
+    y1 = ghashUpdate (0, 0) hp aad
+    ct = (ctrXor`{nr, n} sk (inc32 j0) data True).0
+    y2 = ghashUpdate y1 hp ct
+
+// gcm_decrypt on a 12-byte nonce and a 16-byte tag: true and the plaintext
+// when the tag is the ciphertext's, else false and zeros.
+gcmDecryptC : {nr, a, n} (fin nr, nr >= 2, nr <= 14, fin a, width a <= 60, fin n, width n <= 60) =>
+              [nr + 1]Planes -> [24][64] -> [12][8] -> [a][8] -> [n][8] -> [16][8] -> (Bit, [n][8])
+gcmDecryptC sk hp nonce aad ct tag = if want == tag then (True, pt) else (False, zero)
+  where
+    j0 = j0Of nonce
+    want = gcmFinish sk hp j0 (ghashUpdate (ghashUpdate (0, 0) hp aad) hp ct) `a `n
+    pt = (ctrXor`{nr, n} sk (inc32 j0) ct True).0

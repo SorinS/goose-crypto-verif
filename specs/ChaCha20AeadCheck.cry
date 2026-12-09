@@ -1,0 +1,39 @@
+/*
+ * ChaCha20-Poly1305 decryption (ChaCha20Aead.cry's aeadDecrypt, written
+ * from RFC 8439 §2.8, and Poly1305Limbs.cry's aeadDecryptImpl, the C's
+ * form) checked by evaluation: on RFC 8439 Appendix A.5's message, and
+ * against cryptol-specs' literate RFC 7539 (ChaChaPolyCryptolIETF.md, the
+ * same algorithm: RFC 8439 obsoletes it with no change to it), whose
+ * AEAD_CHACHA20_POLY1305_DECRYPT returns None on a refusal, on random
+ * inputs. Run from specs/: CRYPTOLPATH=.:cryptol-specs cryptol -b
+ * ChaCha20AeadCheck.icry (prints True, then passes its random tests).
+ */
+module ChaCha20AeadCheck where
+
+import ChaCha20Aead
+import Poly1305Limbs (aeadDecryptImpl)
+import Primitive::Symmetric::Cipher::Authenticated::ChaChaPolyCryptolIETF as I
+import Common::OptionUtils
+
+// cryptol-specs' decryption in aeadDecrypt's shape: the plaintext and True,
+// or zeros and False for None.
+ietfDecrypt : {a, m} (fin a, fin m, 64 >= width a, 64 >= width m) => [32][8] -> [12][8] -> [a][8] -> [m][8] -> [16][8] -> ([m][8], Bit)
+ietfDecrypt key nonce aad ct tag = optFold (zero, False) (\pt -> (pt, True)) (I::AEAD_CHACHA20_POLY1305_DECRYPT (join key) (join nonce) (ct # tag) aad)
+
+// A.5 by all three, accepted and refused.
+property a5All =
+    rfcAeadDecrypt /\ rfcAeadDecryptRefused /\ rfcAeadDecryptSteps
+    /\ aeadDecryptImpl a5Key a5Nonce a5Aad a5Ct a5Tag == (a5Pt, True)
+    /\ ietfDecrypt a5Key a5Nonce a5Aad a5Ct a5Tag == (a5Pt, True)
+    /\ aeadDecryptImpl a5Key a5Nonce a5Aad a5Ct (a5Tag ^ (zero # [0x01])) == (zero, False)
+    /\ ietfDecrypt a5Key a5Nonce a5Aad a5Ct (a5Tag ^ (zero # [0x01])) == (zero, False)
+
+// Random messages: a forged tag (almost surely refused by both), and a
+// message encrypted by RFC 8439's encryption (accepted by both, giving the
+// plaintext back), at TLS's 13-byte AAD.
+agreeForged : [32][8] -> [12][8] -> [13][8] -> [17][8] -> [16][8] -> Bit
+agreeForged key nonce aad ct tag = aeadDecrypt key nonce aad ct tag == ietfDecrypt key nonce aad ct tag
+
+agreeSealed : [32][8] -> [12][8] -> [13][8] -> [64][8] -> Bit
+agreeSealed key nonce aad pt = aeadDecrypt key nonce aad ct tag == (pt, True) /\ ietfDecrypt key nonce aad ct tag == (pt, True)
+  where (ct, tag) = aeadEncrypt key nonce aad pt

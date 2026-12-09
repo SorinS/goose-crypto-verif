@@ -1,0 +1,184 @@
+// PBKDF2 with HMAC-SHA-256 as goose-crypto computes it is RFC 8018's, at
+// the Cryptol level, for every iteration count, at the password, salt and
+// output lengths proofs/pbkdf2.saw proves the C at:
+// specs/PBKDF2Impl256.cry's pbkdf2I is PBKDF2_SHA256.cry's pbkdf2 (RFC
+// 8018 §5.2 over cryptol-specs' HMAC-SHA-256).
+//
+// The two meet point by point: U_1 is HMAC either way (HMACAny.cry's
+// hmac256AnyI and specHmac256Any, at the salt's length + 4: as
+// proofs/hkdf256_fips.saw proves HMAC at its lengths, SHA-256 at the
+// inner and outer messages' lengths from proofs/sha256_hash_fips.saw's
+// compression theorems, cited), and each later U, the C's HMAC of 32 bytes
+// from the keyed states (prfS), is HMAC with the password (prfS of the
+// padded key's states is hmac256AnyI at 32 bytes, by evaluation, then
+// cryptol-specs'). The iterations are the same function on both sides
+// (PBKDF2Loop.cry's loop32), so these rewrite one side into the other,
+// under the loop's function argument, with no induction: the sides become
+// the same term.
+
+enable_experimental;
+import "../specs/SHA256Compress.cry";
+import "../specs/SHA256Impl.cry";
+import "../specs/SHA256Copy.cry" as C;
+// The copy's top-level names unqualified, for unfolding and evaluation
+// (which do not resolve the import's qualifier).
+import "../specs/SHA256Copy.cry" (blockCopy, hashBlocks, hash, hashBytes, pad, parse);
+import "../specs/SHA256Hash.cry";
+import "../specs/HMACAny.cry";
+import "../specs/PBKDF2Loop.cry";
+import "../specs/PBKDF2Impl256.cry";
+import "../specs/PBKDF2_SHA256.cry";
+let step name tac goal = do { print (str_concat "-- " name); time (prove_print tac goal); };
+let cite file goal = prove_print (admit file) goal;
+let eq a b = eval_bool {{ (`a : [32]) == `b }};
+rec lookup n xs = let (k, t) = head xs in if eq n k then t else lookup n (tail xs);
+
+impl_is_fips <- cite "proofs/sha256_hash_fips.saw: impl_is_fips" {{ \H blk -> compressImpl H blk == compress H blk }};
+fips_is_copy <- cite "proofs/sha256_hash_fips.saw: fips_is_copy" {{ \H blk -> compress H blk == C::blockCopy H (join blk) }};
+
+/* -- SHA-256 at the lengths HMAC hashes (as proofs/sha256_hash_fips.saw) ------ */
+
+let hash_at n = do {
+    hb <- step (str_concat "the copy's hash by blocks, bytes: " (show n)) (w4_unint_yices []) {{ \(m : [n][8]) -> C::hash (join m) == C::hashBlocks (join m) }};
+    cs <- step "  the copy is cryptol-specs'" (do { unfolding ["specHash"]; w4_unint_yices []; }) {{ \(m : [n][8]) -> hashBytes m == specHash m }};
+    hc <- step "  hashI is the copy's" (do {
+        m <- goal_intro "m";
+        goal_insert_and_specialize hb [m];
+        unfolding ["hashI", "hashBytes", "hashBlocks", "compressBlocksImpl", "padMsg", "pad", "parse"];
+        goal_eval_unint ["compressImpl", "blockCopy", "hash"];
+        simplify (addsimps [impl_is_fips] empty_ss);
+        simplify (addsimps [fips_is_copy] empty_ss);
+        w4_unint_z3 ["blockCopy", "hash"];
+      }) {{ \(m : [n][8]) -> hashI m == hashBytes m }};
+    t <- step "  hashI is cryptol-specs'" (do {
+        simplify (addsimps [hc, cs] empty_ss);
+        w4_unint_z3 ["specHash"];
+      }) {{ \(m : [n][8]) -> hashI m == specHash m }};
+    return (n, t);
+};
+// SHA-256 at the lengths HMAC hashes here: 96 (the outer hash, and the
+// inner of a 32-byte U), 64 + the salt's length + 4 (U_1's inner) and 80
+// (a long password, hashed first).
+hs <- for [96, 72, 104, 84, 80] hash_at;
+let hash_rule n = lookup n hs;
+
+/* -- HMAC-SHA-256 at PBKDF2's key and message lengths ------------------------------ */
+
+// As proofs/sha256_hash_fips.saw's hmac_at and hmac_long_at, then the
+// key-length dispatch of HMACAny.cry (evaluation).
+let hmac_at k n = do {
+    let long = eval_bool {{ (`k : [16]) > 64 }};
+    bridge <- step (str_concat "cryptol-specs' HMAC over its SHA-256, key and message bytes: " (str_concat (show k) (str_concat ", " (show n))))
+      (do { unfolding ["specHmac", "specHmacLong", "hmacByHash", "hmacByHashLong", "specHash"]; w4_unint_yices []; })
+      (if long then {{ \(key : [k][8]) (msg : [n][8]) -> specHmacLong key msg == hmacByHashLong key msg }}
+               else {{ \(key : [k][8]) (msg : [n][8]) -> specHmac key msg == hmacByHash key msg }});
+    is <- step "  hmacI is cryptol-specs'" (do {
+        key <- goal_intro "key";
+        msg <- goal_intro "msg";
+        let kp = if long then {{ hashI key # (zero : [32][8]) }} else {{ key # (zero : [64 - k][8]) }};
+        let inner = {{ (kp ^ (repeat 0x36 : [64][8])) # msg }};
+        if long then goal_insert_and_specialize (hash_rule k) [key] else return ();
+        goal_insert_and_specialize (hash_rule (eval_int {{ 64 + `n : [16] }})) [inner];
+        goal_insert_and_specialize (hash_rule 96) [{{ (kp ^ (repeat 0x5c : [64][8])) # hashI inner }}];
+        goal_insert_and_specialize bridge [key, msg];
+        unfolding ["hmacIsSpec", "hmacLongIsSpec", "hmacLongI", "hmacI", "hmacByHash", "hmacByHashLong"];
+        simplify (cryptol_ss ());
+        beta_reduce_goal;
+        w4_unint_z3 ["hashI", "specHash", "specHmac", "specHmacLong"];
+      }) (if long then {{ \(key : [k][8]) (msg : [n][8]) -> hmacLongIsSpec key msg }}
+                  else {{ \(key : [k][8]) (msg : [n][8]) -> hmacIsSpec key msg }});
+    t <- step "  hmac256AnyI is specHmac256Any" (do {
+        key <- goal_intro "key";
+        msg <- goal_intro "msg";
+        goal_insert_and_specialize is [key, msg];
+        unfolding ["hmacIsSpec", "hmacLongIsSpec"];
+        goal_eval_unint ["hmacI", "specHmac", "hmacLongI", "specHmacLong"];
+        w4_unint_z3 ["hmacI", "specHmac", "hmacLongI", "specHmacLong"];
+      }) {{ \(key : [k][8]) (msg : [n][8]) -> hmac256AnyI key msg == specHmac256Any key msg }};
+    return (eval_int {{ `k * 1000 + `n : [32] }}, t);
+};
+rs <- for [(6, 8), (8, 8), (24, 40), (32, 20), (80, 20), (64, 32)] (\(k, n) -> hmac_at k n);
+let hmac_rule k n = lookup (eval_int {{ `k * 1000 + `n : [32] }}) rs;
+
+/* -- PBKDF2 ---------------------------------------------------------------------- */
+
+// x == x, as a rewrite (the sides below are the same term,
+// with a function in it that the solvers do not take).
+refl <- prove_print z3 {{ \(a : [32][8]) -> (a == a) == True }};
+let same = do { simplify (addsimps [refl] empty_ss); trivial; };
+// Opaque in F's step (pbkdf2FI and pbkdf2F unfolded, loopS to loopK), and
+// in PBKDF2's (F opaque).
+let opaque = ["hmac256AnyI", "specHmac256Any", "loopU", "loopK", "innerOf", "outerOf", "kpadOf", "kpadSpec"];
+let opaqueF = concat opaque ["pbkdf2FI", "pbkdf2F"];
+
+// The C's HMAC of 32 bytes from the keyed states of a 64-byte K_0 is
+// HMAC with that key (evaluated: SHA-256 of 96 bytes, two blocks), and so
+// cryptol-specs'.
+prf_any <- step "the keyed states' HMAC is HMAC" (do { goal_eval_unint ["compressImpl"]; w4_unint_z3 ["compressImpl"]; })
+    {{ \(kp : [64][8]) v -> prfS (innerOf kp) (outerOf kp) v == hmac256AnyI kp v }};
+prf <- step "  and cryptol-specs' (hmac64)" (do {
+        kp <- goal_intro "kp"; v <- goal_intro "v";
+        goal_insert_and_specialize prf_any [kp, v];
+        goal_insert_and_specialize (hmac_rule 64 32) [kp, v];
+        unfolding ["hmac64"];
+        w4_unint_z3 ["prfS", "innerOf", "outerOf", "hmac256AnyI", "specHmac256Any"];
+    }) {{ \(kp : [64][8]) v -> prfS (innerOf kp) (outerOf kp) v == hmac64 kp v }};
+
+// The iterations: the C's PRF is HMAC under the loop, for any K_0
+// (rewritten under loop32's function argument, the sides then the same
+// term).
+loops <- step "the iterations from the keyed states are HMAC's" (do {
+        unfolding ["loopU", "loopK"];
+        simplify (addsimps [prf] empty_ss);
+        same;
+    }) {{ \(k0 : [64][8]) u c -> loopU (innerOf k0) (outerOf k0) u 1 c == loopK k0 u 1 c }};
+
+// For a p-byte password, an s-byte salt and l bytes out.
+let pbkdf2_at p s l = do {
+    step (str_concat "HMAC with K_0 is HMAC with the password (prfIsHmac), password bytes: " (show p))
+      (do { unfolding ["prfIsHmac", "hmac64"]; w4_unint_yices []; })
+      {{ \(P : [p][8]) x -> prfIsHmac P x }};
+    kp <- if eval_bool {{ (`p : [16]) > 64 }}
+      then step "  the C's K_0 is FIPS 198-1's" (do {
+          P <- goal_intro "P";
+          goal_insert_and_specialize (hash_rule p) [P];
+          goal_eval_unint ["hashI", "specHash"];
+          w4_unint_z3 ["hashI", "specHash"];
+        }) {{ \(P : [p][8]) -> kpadOf P == kpadSpec P }}
+      else step "  the C's K_0 is FIPS 198-1's" (do { goal_eval_unint []; w4_unint_z3 []; }) {{ \(P : [p][8]) -> kpadOf P == kpadSpec P }};
+    // F, from U_1's HMAC, K_0 and the iterations (as premises, then
+    // discharged).
+    fc <- step (str_concat "  F from its HMAC, K_0 and iterations, salt bytes: " (show s)) (do {
+        goal_eval_unint opaque;
+        w4_unint_z3 opaque;
+      }) {{ \(P : [p][8]) (S : [s][8]) c (i : [32]) ->
+              (hmac256AnyI P (S # split i) == specHmac256Any P (S # split i)
+               /\ kpadOf P == kpadSpec P
+               /\ loopU (innerOf (kpadSpec P)) (outerOf (kpadSpec P)) (specHmac256Any P (S # split i)) 1 c
+                   == loopK (kpadSpec P) (specHmac256Any P (S # split i)) 1 c)
+              ==> pbkdf2FI P S c i == pbkdf2F P S c i }};
+    f <- step "  F" (do {
+        P <- goal_intro "P"; S <- goal_intro "S"; c <- goal_intro "c"; i <- goal_intro "i";
+        goal_insert_and_specialize fc [P, S, c, i];
+        goal_insert_and_specialize (hmac_rule p (eval_int {{ `s + 4 : [16] }})) [P, {{ S # split i }}];
+        goal_insert_and_specialize kp [P];
+        goal_insert_and_specialize loops [{{ kpadSpec P }}, {{ specHmac256Any P (S # split i) }}, c];
+        w4_unint_z3 opaque;
+      }) {{ \(P : [p][8]) (S : [s][8]) c (i : [32]) -> pbkdf2FI P S c i == pbkdf2F P S c i }};
+    // PBKDF2: F at blocks 1 and 2 (as premises, then discharged).
+    pc <- step (str_concat "  PBKDF2 from F, output bytes: " (show l)) (do {
+        goal_eval_unint opaqueF;
+        w4_unint_z3 opaqueF;
+      }) {{ \(P : [p][8]) (S : [s][8]) c ->
+              (pbkdf2FI P S c 1 == pbkdf2F P S c 1 /\ pbkdf2FI P S c 2 == pbkdf2F P S c 2)
+              ==> pbkdf2I`{l} P S c == pbkdf2`{l} P S c }};
+    step "  PBKDF2" (do {
+        P <- goal_intro "P"; S <- goal_intro "S"; c <- goal_intro "c";
+        goal_insert_and_specialize pc [P, S, c];
+        goal_insert_and_specialize f [P, S, c, {{ 1 : [32] }}];
+        goal_insert_and_specialize f [P, S, c, {{ 2 : [32] }}];
+        w4_unint_z3 (concat opaqueF ["pbkdf2I", "pbkdf2"]);
+      }) {{ \(P : [p][8]) (S : [s][8]) c -> pbkdf2I`{l} P S c == pbkdf2`{l} P S c }};
+};
+for [(6, 4, 64), (8, 4, 64), (8, 4, 32), (24, 36, 25), (32, 16, 32), (80, 16, 32)] (\(p, s, l) -> pbkdf2_at p s l);
+print "Proved: PBKDF2Impl256.cry's pbkdf2I is PBKDF2_SHA256.cry's RFC 8018 PBKDF2 over cryptol-specs' HMAC-SHA-256, for every iteration count, at the lengths proofs/pbkdf2.saw proves the C at";

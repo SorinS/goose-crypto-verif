@@ -1,0 +1,16 @@
+/*
+ * HKDF.cry over goose-crypto's SHA-256 and HMAC-SHA-256 as the C proofs
+ * conclude them (SHA256Hash.cry's hashI, HMACAny.cry's
+ * hmac256AnyI): what goose-crypto's hkdf_extract, hkdf_expand,
+ * hkdf_expand_label and derive_secret compute with SHA-256
+ * (proofs/hkdf.saw), which proofs/hkdf_fips.saw proves equal to
+ * HKDF_SHA256.cry's at the lengths proved.
+ */
+module HKDFImpl256 = HKDF where
+
+import SHA256Hash (hashI)
+import HMACAny (hmac256AnyI)
+
+type HashLen = 32
+Hash m = hashI m
+HMAC k m = hmac256AnyI k m

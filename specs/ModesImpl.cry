@@ -1,0 +1,54 @@
+/*
+ * goose-crypto's AES-CBC (bignum/modes.goose's cbc_encrypt_impl and
+ * cbc_decrypt_impl for an Aes key, over aes.goose's aes_encrypt_words and
+ * aes_decrypt_n) as its C computes it on the bitsliced code: encryption a
+ * block at a time in lane 0 of a four-block pass (each block needs the one
+ * before), decryption four blocks to a pass, the last pass's unused lanes
+ * zero. proofs/aes_cbc.saw proves the C to compute these and these to be
+ * SP 800-38A's CBC (cryptol-specs').
+ */
+module ModesImpl where
+
+import AesImpl
+
+// aes_encrypt_words(k, w0, w1): one block as two little-endian words, in
+// lane 0.
+encryptWords : {nr} (fin nr, nr >= 2, nr <= 14) => [nr + 1]Planes -> [64] -> [64] -> ([64], [64])
+encryptWords sk w0 w1 = (q @ 0, q @ 4)
+  where q = unbitslice (encrypt4 sk (bitslice [w0, 0, 0, 0, w1, 0, 0, 0]))
+
+// cbc_encrypt_impl's chain: the words before each encryption (the
+// plaintext block XOR the last ciphertext block, the IV first), and the
+// ciphertext.
+cbcEncIns : {nr, m} (fin nr, nr >= 2, nr <= 14, fin m) => [nr + 1]Planes -> [16][8] -> [m][16][8] -> [m]([64], [64])
+cbcEncIns sk iv ps = ins
+  where
+    xs = [(ld64 (take iv), ld64 (drop iv))] # [ encryptWords sk i.0 i.1 | i <- ins ]
+    ins = [ (x.0 ^ ld64 (take p), x.1 ^ ld64 (drop p)) | x <- xs | p <- ps ]
+
+cbcEncC : {nr, m} (fin nr, nr >= 2, nr <= 14, fin m) => [nr + 1]Planes -> [16][8] -> [m][16][8] -> [m][16][8]
+cbcEncC sk iv ps = [ st64 e.0 # st64 e.1 | e <- es ]
+  where es = [ encryptWords sk i.0 i.1 | i <- cbcEncIns sk iv ps ]
+
+// A block's bytes from its two little-endian words.
+wordsBlock : ([64], [64]) -> [16][8]
+wordsBlock (w0, w1) = st64 w0 # st64 w1
+
+// aes_decrypt4 on four blocks, read back.
+decryptBlocks4 : {nr} (fin nr, nr >= 2, nr <= 14) => [nr + 1]Planes -> [4][16][8] -> [4][16][8]
+decryptBlocks4 sk bs = planesBlocks (unbitslice (decrypt4 sk (bitslice (loadPlanes bs))))
+
+// aes_decrypt_n(k, data, n): n blocks (1 to 4) in place, in one pass.
+decryptN : {nr, n} (fin nr, nr >= 2, nr <= 14, fin n, n >= 1, n <= 4) => [nr + 1]Planes -> [n][16][8] -> [n][16][8]
+decryptN sk bs = take`{n} (decryptBlocks4 sk (bs # zero))
+
+// The passes of cbc_decrypt_impl: the ciphertext in groups of four, the
+// last padded with zero blocks.
+cbcGroups : {m} (fin m) => [m][16][8] -> [m /^ 4][4][16][8]
+cbcGroups cs = split (cs # zero)
+
+// cbc_decrypt_impl: each block decrypted, XOR the ciphertext block before
+// it (the IV first).
+cbcDecC : {nr, m} (fin nr, nr >= 2, nr <= 14, fin m) => [nr + 1]Planes -> [16][8] -> [m][16][8] -> [m][16][8]
+cbcDecC sk iv cs = [ d ^ p | d <- ds | p <- [iv] # cs ]
+  where ds = take`{m} (join [ decryptBlocks4 sk g | g <- cbcGroups cs ])
