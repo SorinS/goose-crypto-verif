@@ -167,9 +167,9 @@ list:
 	row aes              $(call group,aes)              "3 min"    "AES-128/192/256's key schedule, block encryption and decryption (C, the bitsliced code) against their Cryptol forms, given the CPU query"; \
 	row aes_fips         $(call group,aes_fips)         "17 min"   "AES-128/192/256's key schedule, encryption and decryption (Cryptol, the bitsliced and fixsliced forms) against FIPS 197 (cryptol-specs)"; \
 	row gcm              $(call group,gcm)              "6 min"    "AES-GCM's GHASH, CTR, set-up, encryption and decryption (C) against their Cryptol forms, AES-128/256, TLS record lengths"; \
-	row gcm_fips         $(call group,gcm_fips)         "> 30 min" "AES-GCM (Cryptol) against SP 800-38D's GCM-AE and GCM-AD (cryptol-specs), AES-128/256, 12-byte nonces, 16-byte tags"; \
-	row aes_ctr          $(call group,aes_ctr)          "9 min"    "AES-CTR (C, and Cryptol against SP 800-38A's CTR, cryptol-specs), AES-128/256, whole blocks"; \
-	row aes_cbc          $(call group,aes_cbc)          "?"        "AES-CBC encryption and decryption (C, and Cryptol against SP 800-38A's CBC, cryptol-specs), AES-128/256, 1 to 5 and 8 blocks"; \
+	row gcm_fips         $(call group,gcm_fips)         "1 h"      "AES-GCM (Cryptol) against SP 800-38D's GCM-AE and GCM-AD (cryptol-specs), AES-128/256, 12-byte nonces, 16-byte tags"; \
+	row aes_ctr          $(call group,aes_ctr)          "7 min"    "AES-CTR (C, and Cryptol against SP 800-38A's CTR, cryptol-specs), AES-128/256, 1 to 129 bytes"; \
+	row aes_cbc          $(call group,aes_cbc)          "7 min"    "AES-CBC encryption and decryption (C, and Cryptol against SP 800-38A's CBC, cryptol-specs), AES-128/256, 1 to 5 and 8 blocks"; \
 	row gcm_nonce        $(call group,gcm_nonce)        "7 min"    "AES-GCM with 8- and 16-byte nonces (C, and Cryptol against SP 800-38D's GCM-AE/AD, cryptol-specs)"; \
 	row gcm_seal         $(call group,gcm_seal)         "3 min"    "AES-GCM's one-shot aes_gcm_seal and aes_gcm_open (C) against gcm_encrypt's and gcm_decrypt's forms on gcm_init's state"
 
