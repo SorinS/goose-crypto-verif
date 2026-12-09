@@ -1,0 +1,127 @@
+// goose-crypto's RSAES-OAEP encryption (bignum/rsa.goose's
+// rsa_encrypt_oaep_with_seed with SHA-256, MGF1-SHA-256, the empty label
+// and the seed given) for RSA-2048 keys with e = 65537 and r2 cached, at
+// message lengths 0, 32 and 190 (the longest):
+//
+//   1. the C computes specs/OAEP.cry's oaepEncryptC: lHash (hash_bits of
+//      the empty label), DB, the two masks (mgf1), EM on the data stack and
+//      the public operation (rsa_public_op_ct, its C proved again here at
+//      the stacks encryption gives it, over the dispatcher proved here too
+//      and the kernel cited from proofs/rsa_public.saw), its assertion that
+//      EM is below n never failing; SHA-256 as proofs/rsa_sha256.saw proves
+//      its C here (the CPU queries ASSUMED as in proofs/sha256_hash.saw);
+//   2. oaepEncryptC is RFC 8017 §7.1.1's RSAES-OAEP-ENCRYPT with MGF1 over
+//      cryptol-specs' SHA-256 (oaepEncrypt), from rsa_public.saw's
+//      rsaPublicI (cited) and hashI being cryptol-specs' SHA-256 at the
+//      lengths hashed (0, 36 and 227 bytes; from
+//      proofs/sha256_hash_fips.saw's two compression theorems, cited).
+//
+// Build: GOOSE_FLAGS="--no-inline-fns -O0" scripts/bitcode.sh rsa
+
+include "rsa_common.saw";
+include "rsa_math.saw";
+include "ct_math.saw";
+import "../specs/RSAOps.cry";
+import "../specs/RSAPrim.cry" (rsaep);
+include "rsa_public_specs.saw";
+include "rsa_sha256.saw";
+import "../specs/OAEP.cry";
+
+let e65537 = {{ [65537] : [1][32] }};
+let mlens = [0, 32, 190];
+
+/* -- part 1: the C ------------------------------------------------------------------- */
+
+// rsa_encrypt_oaep_with_seed(key, msg, "", seed, 256, 0) for an mlen-byte
+// msg at gs_sp 0: stacks 0 (EM), 1 (lHash), 2 (the masks' blocks, then the
+// ciphertext), 3 .. 6 (the public operation's); the ciphertext on gs_dst.
+let oaep_spec mlen = do {
+    soft <- globals_pre;
+    st <- stacks_at 0 7 528;
+    (n, r2, kp) <- pub_key true;
+    (msg, mp) <- slice_in mlen i8 "msg";
+    (lbl, lp) <- slice_in 0 i8 "label";
+    (seed, sdp) <- slice_in 32 i8 "seed";
+    (dst, buf, rl) <- dest 256;
+    llvm_execute_func [kp, mp, len mlen, lp, len 0, sdp, len 32, llvm_term {{ 256 : [64] }}, llvm_term {{ 0 : [64] }}, dst, rl, llvm_term {{ 0 : [64] }}];
+    llvm_points_to buf (llvm_term {{ oaepEncryptC`{mlen} n [65537] r2 msg seed }});
+    llvm_points_to (llvm_elem dst 0) (llvm_elem buf 256);
+    llvm_points_to rl (llvm_term {{ 256 : [64] }});
+    stacks_at_post 0 7 st;
+    globals_post soft;
+};
+
+kp32 <- cite_spec "bignum_mont_modexp_public64_g6_101" (modexp_pub64_spec 32 1 e65537);   // proofs/rsa_public.saw
+dp64 <- cstep "mont_modexp_public, limbs: 64, e = 65537, at gs_sp 6"
+    (llvm_verify m "bignum_mont_modexp_public_g6_94" [kp32] true (modexp_public_spec 32 1 e65537 6) (w4_unint_z3 ["modExpPub64"]));
+pub_ok <- cstep "rsa_public_op_ct, r2 cached, x below n, result on stack 2, at gs_sp 3"
+    (llvm_verify m "bignum_rsa_public_op_ct_g6_115" [dp64, barrier] true (public_op_spec_at true 2 3 true true) (w4_unint_z3 ["modExpPub64"]));
+// rsa_size(key) for a public key with a 2048-bit n: 256 (an override, so
+// that EM's length and the loops over it are concrete).
+let pub_size_spec = do {
+    (n, r2, kp) <- pub_key true;
+    llvm_execute_func [kp];
+    llvm_return (llvm_term {{ 256 : [64] }});
+};
+psz <- cstep "rsa_size, a 2048-bit public key" (llvm_verify m "bignum_rsa_size_g6_116" [] true pub_size_spec (w4_unint_z3 []));
+hb0 <- hash_bits_c 0 1 2;
+h2a <- hash2_c 32 4 2 3;
+h2b <- hash2_c 223 4 2 3;
+mgf_db <- cstep "mgf1, SHA-256, 223 bytes from a 32-byte seed, at gs_sp 2"
+    (llvm_verify m "bignum_mgf1_g6_521" [h2a] true (mgf1_spec 223 32 2) (w4_unint_z3 ["hashI"]));
+mgf_sd <- cstep "mgf1, SHA-256, 32 bytes from a 223-byte seed, at gs_sp 2"
+    (llvm_verify m "bignum_mgf1_g6_521" [h2b] true (mgf1_spec 32 223 2) (w4_unint_z3 ["hashI"]));
+enc <- for mlens (\l -> cstep (str_concat "rsa_encrypt_oaep_with_seed, RSA-2048, e = 65537, SHA-256, message bytes: " (show l))
+    (llvm_verify m "bignum_rsa_encrypt_oaep_with_seed_g6" [pub_ok, hb0, mgf_db, mgf_sd, psz] false (oaep_spec l)
+        (w4_unint_z3 ["rsaPublicC", "mgf1C"])));    // lHash a constant: hashI evaluated
+
+
+/* -- part 2: RSAES-OAEP-ENCRYPT ---------------------------------------------------------- */
+
+(impl_is_fips, fips_is_copy) <- sha_fips_cites;
+// The empty message: a constant, evaluated whole (as in
+// proofs/sha256_hash_fips.saw).
+h0 <- step "hashI is cryptol-specs', bytes: 0" (do { unfolding ["specHash"]; w4_unint_yices []; }) {{ \(m : [0][8]) -> hashI m == specHash m }};
+h36 <- hash_at impl_is_fips fips_is_copy 36;
+h227 <- hash_at impl_is_fips fips_is_copy 227;
+
+let em_eq l = step (str_concat "the C's EME-OAEP encoding is §7.1.1's, message bytes: " (show l)) (do {
+    msg <- goal_intro "msg"; seed <- goal_intro "seed";
+    goal_insert_and_specialize h0 [{{ [] : [0][8] }}];
+    for (eval_list {{ [0 .. 6] : [7][8] }}) (\c ->
+        goal_insert_and_specialize h36 [{{ seed # i2osp4 (toInteger c) }}]);
+    let mdb = {{ (hashI ([] : [0][8]) # (zero : [190 - l][8]) # [0x01] # msg) ^ mgf1C`{223} seed }};
+    goal_insert_and_specialize h227 [{{ mdb # i2osp4 0 }}];
+    unfolding ["oaepEmC", "oaepEm", "mgf1C", "mgf1", "i2osp4"];
+    w4_unint_z3 ["hashI", "specHash"];
+  }) {{ \(msg : [l][8]) seed -> oaepEmC msg seed == oaepEm msg seed }};
+let below_at l = step (str_concat "EM is below a 2048-bit n, message bytes: " (show l)) (do {
+    unfolding ["oaepBelow", "oaepEmC", "wide"];
+    w4_unint_bitwuzla ["hashI", "mgf1C"];
+  }) {{ \n (msg : [l][8]) seed -> oaepBelow n msg seed }};
+
+pub_i <- cite "proofs/rsa_public.saw: rsaPublicI at 32 limbs, e = 65537" {{ \n r2 x -> rsaPublicI`{32, 1} n [65537] r2 x }};
+vw64 <- val_wide 64;
+i2o <- step "I2OSP of a 2048-bit number's value" (do { unfolding ["ti", "i2osp256"]; w4_unint_z3 []; })
+    {{ \(x : [2048]) -> i2osp256 (ti x) == split x }};
+let oaep_i l = do {
+    eq <- em_eq l;
+    bl <- below_at l;
+    step (str_concat "rsa_encrypt_oaep_with_seed is RSAES-OAEP-ENCRYPT, RSA-2048, SHA-256, message bytes: " (show l)) (do {
+        n <- goal_intro "n"; r2 <- goal_intro "r2"; msg <- goal_intro "msg"; seed <- goal_intro "seed";
+        let c = {{ oaepEncryptC`{l} n [65537] r2 msg seed }};
+        let em = {{ oaepEmC`{l} msg seed }};
+        goal_insert_and_specialize pub_i [n, r2, em];
+        goal_insert_and_specialize vw64 [n];
+        goal_insert_and_specialize i2o [{{ join c }}];
+        goal_insert_and_specialize eq [msg, seed];
+        goal_insert_and_specialize bl [n, msg, seed];
+        unfolding ["oaepEncryptC", "oaepEncrypt", "rsaPublicI", "valWide", "oaepBelow"];
+        beta_reduce_goal;
+        w4_unint_z3 ["ti", "val32", "wide", "modI", "rsaPublicC", "oaepEmC", "oaepEm", "rsaep", "i2osp256"];
+      }) {{ \n r2 (msg : [l][8]) seed -> (n @ 0 @ 31 /\ n ! 0 != 0 /\ n ! 0 @ 0 /\ val32 r2 == modI (2 ^^ 2048 * 2 ^^ 2048) (val32 n))
+                                       ==> oaepEncryptC n [65537] r2 msg seed == oaepEncrypt (val32 n) [65537] msg seed }};
+};
+for mlens oaep_i;
+
+print "Proved: the C of rsa_encrypt_oaep_with_seed for RSA-2048 keys with e = 65537 and r2 cached, SHA-256 and MGF1-SHA-256, the empty label, at message lengths 0, 32 and 190, is RFC 8017's RSAES-OAEP-ENCRYPT over cryptol-specs' SHA-256 with the seed given, given rsa_public.saw's cited rsaPublicI and kernel (so mulInt), sha256_hash_fips.saw's cited compression theorems, the CPU queries and ct_barrier_u32";

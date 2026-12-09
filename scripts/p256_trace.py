@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 # Writes specs/P256Trace.cry and proofs/p256_trace.saw from P-256's point
-# formulas (bignum/ec.goose's fx_jdbl, fx_jadd with fx_jadd_hr, fx_jmadd
+# formulas (or, given P384 or P521, the same files of that curve:
+# specs/P384Trace.cry and proofs/p384_trace.saw, over P384Point.cry's
+# forms, whose steps are the same) (bignum/ec.goose's fx_jdbl, fx_jadd with fx_jadd_hr, fx_jmadd
 # with fx_jmadd_hr, as their steps below): each formula's intermediate
 # values in order, in limbs and in Z p, and the SAW steps that prove, a
 # value at a time, that on canonical inputs the limb value stands for the
 # Z p value (proofs/p256_point.saw includes them). A whole formula at once
 # holds too many values in Z p for the solvers.
 #
-#   scripts/p256_trace.py
+#   scripts/p256_trace.py [P384 | P521]
 import os
 import sys
 
@@ -232,8 +234,17 @@ def saw():
         out.append('')
     return '\n'.join(out)
 
+# Another curve's files: the same text with its modules' and proof's names.
+curve = sys.argv[1] if len(sys.argv) > 1 else 'P256'
+assert curve in ('P256', 'P384', 'P521')
+def named(text):
+    for old in ['P256Trace', 'P256Limbs', 'P256Proof', 'P256Point', 'p256_point.saw', 'p256_trace.saw']:
+        text = text.replace(old, old.replace('P256', curve).replace('p256', curve.lower()))
+    text = text.replace("scripts/p256_trace.py:", "scripts/p256_trace.py" + ('' if curve == 'P256' else ' ' + curve) + ":")
+    return text.replace("P-256's", 'P-' + curve[1:] + "'s")
+
 root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-with open(os.path.join(root, 'specs', 'P256Trace.cry'), 'w') as f:
-    f.write(cry() + '\n')
-with open(os.path.join(root, 'proofs', 'p256_trace.saw'), 'w') as f:
-    f.write(SAW_HEADER + saw() + '\n')
+with open(os.path.join(root, 'specs', curve + 'Trace.cry'), 'w') as f:
+    f.write(named(cry()) + '\n')
+with open(os.path.join(root, 'proofs', curve.lower() + '_trace.saw'), 'w') as f:
+    f.write(named(SAW_HEADER + saw()) + '\n')

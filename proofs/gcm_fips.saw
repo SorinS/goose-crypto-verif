@@ -1,0 +1,243 @@
+// AES-GCM as goose-crypto computes it is SP 800-38D's, at the Cryptol
+// level: specs/GcmImpl.cry's GHASH pieces are the GF(2^128) arithmetic of
+// SP 800-38D §6.3-6.4, and gcmEncryptC and gcmDecryptC on gcm_init's state
+// (the forms proofs/gcm.saw proves the C to compute) are GCM-AE and GCM-AD
+// (Algorithms 4 and 5) over AES-128 and AES-256, with 12-byte nonces and
+// 16-byte tags, at the lengths below; GcmCopy.cry's GCM_AE and GCM_AD are
+// cryptol-specs' (the same code).
+//
+// GHASH (specs/GcmProof.cry): bmul64 is a carry-less product (z3, a pair
+// of lanes at a time); a block times H^k on the C's operands, and four
+// blocks against gcm_init's powers H to H^4 with one reduction, are SAW's
+// `rme` (Reed-Muller normal forms, exact for these GF(2) polynomial
+// identities) away from SP 800-38D's product and Horner's rule; over a
+// message, Horner's rule over its zero-padded blocks.
+
+enable_experimental;
+import "../specs/AesImpl.cry";
+import "../specs/AesProof.cry";
+import "../specs/GcmImpl.cry";
+import "../specs/GcmCopy.cry";
+import "../specs/GcmProof.cry";
+import "../specs/cryptol-specs/Primitive/Symmetric/Cipher/Block/AES/Instantiations/AES128.cry" as A;
+import "../specs/cryptol-specs/Primitive/Symmetric/Cipher/Block/AES/Instantiations/AES256.cry" as A256;
+import "../specs/cryptol-specs/Primitive/Symmetric/Cipher/Authenticated/GCM/Instantiations/AES128_GCM.cry" as G;
+import "../specs/cryptol-specs/Primitive/Symmetric/Cipher/Authenticated/GCM/Instantiations/AES256_GCM.cry" as G256;
+let step name tac goal = do { print (str_concat "-- " name); time (prove_print tac goal); };
+let z3_ = w4_unint_z3 [];
+// A lemma of GcmProof.cry as the equation it names (for rewriting).
+let eqn name t = beta_reduce_term (unfold_term [name] t);
+
+/* -- bmul64 ------------------------------------------------------------------------ */
+
+// Each pair of lanes: its integer product is its carry-less product.
+lane00 <- step "lanes 0 and 0" z3_ (eqn "laneL" {{ laneL 0 0 }});
+lane01 <- step "lanes 0 and 1" z3_ (eqn "laneL" {{ laneL 0 1 }});
+lane02 <- step "lanes 0 and 2" z3_ (eqn "laneL" {{ laneL 0 2 }});
+lane03 <- step "lanes 0 and 3" z3_ (eqn "laneL" {{ laneL 0 3 }});
+lane10 <- step "lanes 1 and 0" z3_ (eqn "laneL" {{ laneL 1 0 }});
+lane11 <- step "lanes 1 and 1" z3_ (eqn "laneL" {{ laneL 1 1 }});
+lane12 <- step "lanes 1 and 2" z3_ (eqn "laneL" {{ laneL 1 2 }});
+lane13 <- step "lanes 1 and 3" z3_ (eqn "laneL" {{ laneL 1 3 }});
+lane20 <- step "lanes 2 and 0" z3_ (eqn "laneL" {{ laneL 2 0 }});
+lane21 <- step "lanes 2 and 1" z3_ (eqn "laneL" {{ laneL 2 1 }});
+lane22 <- step "lanes 2 and 2" z3_ (eqn "laneL" {{ laneL 2 2 }});
+lane23 <- step "lanes 2 and 3" z3_ (eqn "laneL" {{ laneL 2 3 }});
+lane30 <- step "lanes 3 and 0" z3_ (eqn "laneL" {{ laneL 3 0 }});
+lane31 <- step "lanes 3 and 1" z3_ (eqn "laneL" {{ laneL 3 1 }});
+lane32 <- step "lanes 3 and 2" z3_ (eqn "laneL" {{ laneL 3 2 }});
+lane33 <- step "lanes 3 and 3" z3_ (eqn "laneL" {{ laneL 3 3 }});
+let lanes = [lane00, lane01, lane02, lane03, lane10, lane11, lane12, lane13, lane20, lane21, lane22, lane23, lane30, lane31, lane32, lane33];
+bmul_sum <- step "bmul64 is the sum of its lanes' products" z3_ (eqn "bmulSumL" {{ bmulSumL }});
+// bmul64 is the sum of its sixteen lane products, each of which is the
+// lanes' carry-less product (the lemmas above, specialized), and those sum
+// to the whole carry-less product.
+bmul_lanes <- step "bmul64's terms are the lanes' carry-less products" (do {
+    x <- goal_intro "x";
+    y <- goal_intro "y";
+    for lanes (\l -> goal_insert_and_specialize l [x, y]);
+    w4_unint_z3 ["mulM", "clmulLo"];
+  }) {{ \x y -> bmulM x y == foldl (^) 0 [ clmulLo (x && lane i) (y && lane j) | i <- [0 .. 3], j <- [0 .. 3] ] }};
+lanes_sum <- step "the lanes' carry-less products sum to the whole" z3_ (eqn "lanesL" {{ lanesL }});
+bmul <- step "bmul64 is the low half of the carry-less product" (do {
+    x <- goal_intro "x";
+    y <- goal_intro "y";
+    goal_insert_and_specialize bmul_sum [x, y];
+    goal_insert_and_specialize bmul_lanes [x, y];
+    goal_insert_and_specialize lanes_sum [x, y];
+    w4_unint_z3 ["bmul64", "bmulM", "clmulLo"];
+  }) (eqn "bmulL" {{ bmulL }});
+
+/* -- GHASH ----------------------------------------------------------------------------- */
+
+let gf name goal = step name (do {
+    unfolding ["ghashMul", "ghash1", "ghashAcc", "gcmPowers"];
+    simplify (addsimps [bmul] empty_ss);
+    rme;
+  }) goal;
+mul <- gf "ghash_mul on H's operands is the product" (eqn "mulL" {{ mulL }});
+
+// Four blocks against H^4 .. H (ghash_update's aggregated reduction), in
+// pieces: the one reduction is the sum of four products (z3, the products
+// and bit reversals uninterpreted); gcm_init's powers are H, H H, (H H) H,
+// ((H H) H) H; and Horner's rule over four blocks is that sum, from
+// GF(2^128)'s associativity and distributivity (rme), by rewriting.
+acc <- step "ghash_acc adds a product in" (w4_unint_z3 ["bmul64", "rev64"]) (eqn "accL" {{ accL }});
+reduce_lin <- step "ghash_reduce is linear" rme (eqn "reduceLinL" {{ reduceLinL }});
+split4 <- step "ghash4's reduction is the sum of four products" (do {
+    y <- goal_intro "y";
+    hp <- goal_intro "hp";
+    d <- goal_intro "d";
+    let b i = {{ blockP d i }};
+    let z1 = {{ ghashAcc zero (y.0 ^ (blockP d 0).0) (y.1 ^ (blockP d 0).1) (power hp 3) }};
+    let z2 = {{ ghashAcc zero (blockP d 1).0 (blockP d 1).1 (power hp 2) }};
+    let z3 = {{ ghashAcc zero (blockP d 2).0 (blockP d 2).1 (power hp 1) }};
+    let z4 = {{ ghashAcc zero (blockP d 3).0 (blockP d 3).1 (power hp 0) }};
+    goal_insert_and_specialize acc [z1, {{ (blockP d 1).0 }}, {{ (blockP d 1).1 }}, {{ power hp 2 }}];
+    goal_insert_and_specialize acc [{{ z1 ^ z2 }}, {{ (blockP d 2).0 }}, {{ (blockP d 2).1 }}, {{ power hp 1 }}];
+    goal_insert_and_specialize acc [{{ z1 ^ z2 ^ z3 }}, {{ (blockP d 3).0 }}, {{ (blockP d 3).1 }}, {{ power hp 0 }}];
+    goal_insert_and_specialize reduce_lin [{{ z1 ^ z2 }}, {{ z3 ^ z4 }}];
+    goal_insert_and_specialize reduce_lin [z1, z2];
+    goal_insert_and_specialize reduce_lin [z3, z4];
+    w4_unint_z3 ["ghashAcc", "ghashReduce", "bmul64", "rev64"];
+  }) (eqn "ghash4SplitL" {{ ghash4SplitL }});
+assoc <- step "GF(2^128) multiplication is associative" rme (eqn "assocL" {{ assocL }});
+dist <- step "GF(2^128) multiplication distributes over addition" rme (eqn "distL" {{ distL }});
+horner4 <- step "Horner's rule over four blocks is the aggregated sum" (do {
+    simplify (addsimps [dist] empty_ss);
+    simplify (addsimps [assoc] empty_ss);
+    w4_unint_z3 ["dot"];
+  }) (eqn "horner4L" {{ horner4L }});
+powers <- step "gcm_init's powers" (do {
+    h1 <- goal_intro "h1";
+    h0 <- goal_intro "h0";
+    let hh = {{ (h1, h0) : ([64], [64]) }};
+    let ops = {{ powerOps h1 h0 }};
+    goal_insert_and_specialize mul [hh, h1, h0];
+    goal_insert_and_specialize mul [{{ ghashMul hh ops }}, h1, h0];
+    goal_insert_and_specialize mul [{{ ghashMul (ghashMul hh ops) ops }}, h1, h0];
+    w4_unint_z3 ["ghashMul", "powerOps", "dot"];
+  }) (eqn "powersL" {{ powersL }});
+g4 <- step "four blocks against H^4 .. H are Horner's rule" (do {
+    y <- goal_intro "y";
+    h1 <- goal_intro "h1";
+    h0 <- goal_intro "h0";
+    d <- goal_intro "d";
+    let hh = {{ (h1, h0) : ([64], [64]) }};
+    let p2 = {{ dotP hh hh }};
+    let p3 = {{ dotP p2 hh }};
+    let p4 = {{ dotP p3 hh }};
+    goal_insert_and_specialize split4 [y, {{ gcmPowers h1 h0 }}, d];
+    goal_insert_and_specialize powers [h1, h0];
+    goal_insert_and_specialize mul [{{ xorP y (blockP d 0) }}, {{ p4.0 }}, {{ p4.1 }}];
+    goal_insert_and_specialize mul [{{ blockP d 1 }}, {{ p3.0 }}, {{ p3.1 }}];
+    goal_insert_and_specialize mul [{{ blockP d 2 }}, {{ p2.0 }}, {{ p2.1 }}];
+    goal_insert_and_specialize mul [{{ blockP d 3 }}, h1, h0];
+    goal_insert_and_specialize horner4 [{{ (y.0 # y.1) ^ ((blockP d 0).0 # (blockP d 0).1) }}, {{ (blockP d 1).0 # (blockP d 1).1 }},
+                                        {{ (blockP d 2).0 # (blockP d 2).1 }}, {{ (blockP d 3).0 # (blockP d 3).1 }}, {{ h1 # h0 }}];
+    w4_unint_z3 ["ghash4", "gcmPowers", "ghashMul", "powerOps", "dot"];
+  }) (eqn "ghash4L" {{ ghash4L }});
+g1 <- gf "a block against H is Horner's rule" (eqn "ghash1L" {{ ghash1L }});
+power <- step "gcm_finish's power is H's operands" z3_ (eqn "powerL" {{ powerL }});
+
+// ghash_update on n bytes is Horner's rule over the padded blocks: its
+// loops written out, each pass rewritten.
+updates <- for [0, 13, 1, 16, 17, 64, 65, 128, 129] (\n ->
+    step (str_concat "ghash_update is Horner's rule, bytes: " (show n)) (do {
+        unfolding ["ghashUpdate"];
+        simplify (cryptol_ss ());
+        simplify (addsimps [g4, g1] empty_ss);
+        w4_unint_z3 ["dotP", "gcmPowers"];
+      }) {{ \y h1 h0 (data : [n][8]) -> ghashUpdate y (gcmPowers h1 h0) data == hornerP y (h1, h0) (padBlocks data) }});
+
+/* -- GCM --------------------------------------------------------------------------- */
+
+// AES, as proved in proofs/aes_fips.saw: four blocks through
+// aes_encrypt4 (aes_ctr_xor's passes) and one through aes_encrypt_block
+// (H and E(K, J0)).
+let cite file goal = prove_print (admit file) goal;
+aes4_128 <- cite "proofs/aes_fips.saw: aes_encrypt4 on four blocks is FIPS 197's encryption of each, AES-128"
+  {{ \(key : [16][8]) bs -> unbitslice (encrypt4`{10} (keySchedule`{4} key) (bitslice (loadPlanes bs))) == loadPlanes [ split (A::encrypt (join key) (join b)) | b <- bs ] }};
+blk_128 <- cite "proofs/aes_fips.saw: aes_encrypt_block's form is FIPS 197's encryption, AES-128"
+  {{ \(key : [16][8]) blk -> encryptBlockSk`{10} (keySchedule`{4} key) blk == split (A::encrypt (join key) (join blk)) }};
+aes4_256 <- cite "proofs/aes_fips.saw: aes_encrypt4 on four blocks is FIPS 197's encryption of each, AES-256"
+  {{ \(key : [32][8]) bs -> unbitslice (encrypt4`{14} (keySchedule`{8} key) (bitslice (loadPlanes bs))) == loadPlanes [ split (A256::encrypt (join key) (join b)) | b <- bs ] }};
+blk_256 <- cite "proofs/aes_fips.saw: aes_encrypt_block's form is FIPS 197's encryption, AES-256"
+  {{ \(key : [32][8]) blk -> encryptBlockSk`{14} (keySchedule`{8} key) blk == split (A256::encrypt (join key) (join blk)) }};
+planes_blocks <- cite "proofs/aes_fips.saw: four blocks read back" (eqn "planesBlocksL" {{ planesBlocksL }});
+
+// ghash_update's theorem at n bytes.
+let update_at n = nth updates (eval_int {{ sum [ if x == `n then j else 0 | x <- [0, 13, 1, 16, 17, 64, 65, 128, 129] : [9][64] | j <- [0 .. 8] : [9][64] ] }});
+
+// One length (a bytes of aad, n of data) for nr rounds (nk key words), the
+// cited AES theorems and the instance's encrypt (enc, enc_n): the cited
+// theorems, ghash_update's at a and n bytes, and the finish's product
+// enter as hypotheses, specialized to the terms the C's form computes
+// (rewriting with them stops at the type coercions of the forms' bodies),
+// and z3 matches the rest with AES, GF(2^128)'s product and the C's pieces
+// uninterpreted.
+let gcm_step name nr nk a n aes4 blk enc enc_n decrypt goal = step name (do {
+    key <- goal_intro "key";
+    nonce <- goal_intro "nonce";
+    aad <- goal_intro "aad";
+    data <- goal_intro "data";
+    if decrypt then do { goal_intro "tag"; return (); } else return ();
+    let sk = {{ keySchedule`{nk} key }};
+    let h = {{ encryptBlockSk`{nr} sk zero }};
+    let h1 = {{ ldBe64 (take h) }};
+    let h0 = {{ ldBe64 (drop h) }};
+    let j0 = {{ j0Of nonce }};
+    let c = {{ (ldBe64 (take (inc32 j0)), ldBe64 (drop (inc32 j0))) }};
+    goal_insert_and_specialize blk [key, {{ zero : [16][8] }}];
+    goal_insert_and_specialize blk [key, j0];
+    let np = eval_int {{ (`n + 63) / 64 : [64] }};
+    for (eval_list {{ [0 .. np] : [_][64] }}) (\t -> do {
+        let bs = {{ ctrBlocks (ctrAdd c (4 * t) True) True }};
+        goal_insert_and_specialize aes4 [key, bs];
+        goal_insert_and_specialize planes_blocks [{{ [ split (enc (join key) (join b)) | b <- bs ] : [4][16][8] }}];
+        return ();
+    });
+    let y0 = {{ (0, 0) : ([64], [64]) }};
+    let y1 = {{ ghashUpdate y0 (gcmPowers h1 h0) aad }};
+    let ct = if decrypt then data else {{ (ctrXor`{nr, n} sk (inc32 j0) data True).0 }};
+    let y2 = {{ ghashUpdate y1 (gcmPowers h1 h0) ct }};
+    goal_insert_and_specialize (update_at a) [y0, h1, h0, aad];
+    goal_insert_and_specialize (update_at n) [y1, h1, h0, ct];
+    goal_insert_and_specialize power [h1, h0];
+    goal_insert_and_specialize mul [{{ (y2.0 ^ `a * 8, y2.1 ^ `n * 8) : ([64], [64]) }}, h1, h0];
+    w4_unint_z3 ["dot", enc_n, "encrypt4", "bitslice", "unbitslice", "keySchedule", "loadPlanes", "planesBlocks",
+                 "encryptBlockSk", "ghashUpdate", "gcmPowers", "ghashMul", "power", "powerOps"];
+  }) goal;
+
+let gcm_lens = [(0, 0), (13, 0), (0, 1), (13, 1), (13, 16), (13, 17), (0, 64), (13, 64), (13, 65), (13, 128), (13, 129)];
+for gcm_lens (\(a, n) -> do {
+    let l = show (eval_int {{ `a * 1000 + `n : [64] }});
+    gcm_step (str_concat "AES-128-GCM encryption is GCM-AE, aad and data bytes: " l) 10 4 a n aes4_128 blk_128 {{ A::encrypt }} "A::encrypt" false
+      {{ \key nonce aad data -> gcmEnc128L`{a, n} key nonce aad data }};
+    gcm_step (str_concat "AES-256-GCM encryption is GCM-AE, aad and data bytes: " l) 14 8 a n aes4_256 blk_256 {{ A256::encrypt }} "A256::encrypt" false
+      {{ \key nonce aad data -> gcmEnc256L`{a, n} key nonce aad data }};
+    gcm_step (str_concat "AES-128-GCM decryption is GCM-AD, aad and data bytes: " l) 10 4 a n aes4_128 blk_128 {{ A::encrypt }} "A::encrypt" true
+      {{ \key nonce aad data tag -> gcmDec128L`{a, n} key nonce aad data tag }};
+    gcm_step (str_concat "AES-256-GCM decryption is GCM-AD, aad and data bytes: " l) 14 8 a n aes4_256 blk_256 {{ A256::encrypt }} "A256::encrypt" true
+      {{ \key nonce aad data tag -> gcmDec256L`{a, n} key nonce aad data tag }};
+    return ();
+});
+
+/* -- GcmCopy.cry is cryptol-specs' GCM ------------------------------------------- */
+
+// At each length, the copy's GCM_AE is cryptol-specs' (the same code, AES
+// uninterpreted), and its GCM_AD's (ok, P) is cryptol-specs' Some P when
+// ok and None when not.
+for gcm_lens (\(a, n) -> do {
+    let l = show (eval_int {{ `a * 1000 + `n : [64] }});
+    step (str_concat "GcmCopy's GCM-AE is cryptol-specs', AES-128, aad and data bytes: " l) (w4_unint_z3 ["A::encrypt"])
+      {{ \k (iv : [96]) (p : [8 * n]) (aad : [8 * a]) -> GCM_AE (A::encrypt k) iv p aad == G::GCM_AE`{T = 128} k iv p aad }};
+    step (str_concat "GcmCopy's GCM-AE is cryptol-specs', AES-256, aad and data bytes: " l) (w4_unint_z3 ["A256::encrypt"])
+      {{ \k (iv : [96]) (p : [8 * n]) (aad : [8 * a]) -> GCM_AE (A256::encrypt k) iv p aad == G256::GCM_AE`{T = 128} k iv p aad }};
+    step (str_concat "GcmCopy's GCM-AD is cryptol-specs', AES-128, aad and data bytes: " l) (w4_unint_z3 ["A::encrypt"])
+      {{ \k (iv : [96]) (c : [8 * n]) (aad : [8 * a]) t -> agrees (G::GCM_AD`{T = 128} k iv c aad t) (GCM_AD (A::encrypt k) iv c aad t) }};
+    step (str_concat "GcmCopy's GCM-AD is cryptol-specs', AES-256, aad and data bytes: " l) (w4_unint_z3 ["A256::encrypt"])
+      {{ \k (iv : [96]) (c : [8 * n]) (aad : [8 * a]) t -> agrees (G256::GCM_AD`{T = 128} k iv c aad t) (GCM_AD (A256::encrypt k) iv c aad t) }};
+    return ();
+});
+print "Proved: AES-128-GCM and AES-256-GCM as goose-crypto computes them are SP 800-38D's GCM-AE and GCM-AD (GcmCopy.cry, which is cryptol-specs') at the lengths above";

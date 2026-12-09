@@ -1,0 +1,171 @@
+// AES as goose-crypto computes it is FIPS 197's, at the Cryptol level:
+// specs/AesImpl.cry's keySchedule and encryptBlock (the forms
+// proofs/aes.saw proves the C to compute) are cryptol-specs' AES key
+// expansion and cipher, for AES-128, AES-192 and AES-256, for every key
+// and block.
+//
+// The way (specs/AesProof.cry): `phi` reads the eight planes as four AES
+// states. Each of aes_encrypt4's rounds, on keys stored as aes_init stores
+// them, is FIPS 197's round with the state kept ShiftRows^-u behind: a
+// lemma per round kind, proved by z3 on the planes. aes_encrypt4 written
+// out over its rounds (z3, the rounds uninterpreted) is rewritten round by
+// round into FIPS 197's rounds under `phi`, and those are cryptol-specs'
+// cipher written out. The key schedule's words are keyExpansion's (the
+// S-box circuit rewritten to FIPS 197's SubWord) and its planes the round
+// keys so shifted (z3).
+
+enable_experimental;
+import "../specs/AesImpl.cry";
+import "../specs/AesProof.cry";
+import "../specs/cryptol-specs/Primitive/Symmetric/Cipher/Block/AES/Instantiations/AES128.cry" as A;
+import "../specs/cryptol-specs/Primitive/Symmetric/Cipher/Block/AES/Instantiations/AES192.cry" as A192;
+import "../specs/cryptol-specs/Primitive/Symmetric/Cipher/Block/AES/Instantiations/AES256.cry" as A256;
+let step name tac goal = do { print (str_concat "-- " name); time (prove_print tac goal); };
+let z3_ = w4_unint_z3 [];
+// A lemma of AesProof.cry as the equation it names (for rewriting).
+let eqn name t = beta_reduce_term (unfold_term [name] t);
+
+/* -- the planes ----------------------------------------------------------------- */
+
+block_in <- step "a block in lane 0, bitsliced, is phi of its state" z3_ (eqn "blockInL" {{ blockInL }});
+block_out <- step "lane 0 read back" z3_ (eqn "blockOutL" {{ blockOutL }});
+sbox <- step "the S-box circuit is SubBytes ^ 0x63" z3_ (eqn "sboxL" {{ sboxL }});
+inv_sbox <- step "aes_inv_sbox64 is InvSubBytes of the state ^ 0x63" z3_ (eqn "invSboxL" {{ invSboxL }});
+mixes <- for [0, 1, 2, 3] (\k -> step (str_concat "aes_mix64 at k = " (show k)) z3_ (eqn "mixL" {{ mixL `k }}));
+inv_mixes <- for [0, 1, 2, 3] (\k -> step (str_concat "aes_inv_mix64 at k = " (show k)) z3_ (eqn "invMixL" {{ invMixL `k }}));
+sr2 <- step "aes_shift_rows2 is ShiftRows twice" z3_ (eqn "sr2L" {{ sr2L }});
+xor <- step "XOR" z3_ (eqn "xorL" {{ xorL }});
+let pieces = concat [sbox, inv_sbox, sr2, xor] (concat mixes inv_mixes);
+
+// A round: its pieces rewritten, then the states, with the S-box and its
+// inverse uninterpreted (MixColumns and InvMixColumns interpreted: 0x63
+// passes through them).
+let round_step name goal = step name (do {
+    unfolding ["round64", "invRound64", "kFirst", "kMid", "kLast"];
+    simplify (addsimps pieces empty_ss);
+    w4_unint_z3 ["A::SBox", "A::SBoxInv"];
+  }) goal;
+first <- round_step "round key 0" (eqn "firstL" {{ firstL }});
+round1 <- round_step "a round u = 1 mod 4" (eqn "round1L" {{ round1L }});
+round2 <- round_step "a round u = 2 mod 4" (eqn "round2L" {{ round2L }});
+round3 <- round_step "a round u = 3 mod 4" (eqn "round3L" {{ round3L }});
+round0 <- round_step "a round u = 0 mod 4" (eqn "round0L" {{ round0L }});
+last_a <- round_step "the last round after one u = 1 mod 4 (AES-128, AES-256)" (eqn "lastAL" {{ lastAL }});
+last_b <- round_step "the last round after one u = 3 mod 4 (AES-192)" (eqn "lastBL" {{ lastBL }});
+d_first_a <- round_step "decryption's first steps, 10 and 14 rounds" (eqn "dFirstAL" {{ dFirstAL }});
+d_first_b <- round_step "decryption's first steps, 12 rounds" (eqn "dFirstBL" {{ dFirstBL }});
+// An inverse round: the inverse S-box applies last, to linear functions of
+// the state, so their equality (each kind's linear part, an affine identity
+// over GF(2), by rme) enters as a hypothesis.
+let lin name t = step name rme (beta_reduce_term (unfold_term [name, "invLin"] t));
+inv1_lin <- lin "inv1Lin" {{ inv1Lin }};
+inv0_lin <- lin "inv0Lin" {{ inv0Lin }};
+inv3_lin <- lin "inv3Lin" {{ inv3Lin }};
+inv2_lin <- lin "inv2Lin" {{ inv2Lin }};
+let inv_step name l goal = step name (do {
+    unfolding ["round64", "invRound64", "kFirst", "kMid", "kLast"];
+    simplify (addsimps pieces empty_ss);
+    x <- goal_intro "X";
+    w <- goal_intro "w";
+    goal_insert_and_specialize l [x, w];
+    w4_unint_z3 ["A::SBox", "A::SBoxInv"];
+  }) goal;
+inv1 <- inv_step "an inverse round u = 1 mod 4" inv1_lin (eqn "inv1L" {{ inv1L }});
+inv0 <- inv_step "an inverse round u = 0 mod 4" inv0_lin (eqn "inv0L" {{ inv0L }});
+inv3 <- inv_step "an inverse round u = 3 mod 4" inv3_lin (eqn "inv3L" {{ inv3L }});
+inv2 <- inv_step "an inverse round u = 2 mod 4" inv2_lin (eqn "inv2L" {{ inv2L }});
+
+/* -- the key schedule and the cipher, per key size --------------------------------- */
+
+load <- step "aes_bitslice of four blocks is phi of their states" z3_ (eqn "loadL" {{ loadL }});
+store <- step "aes_unbitslice of phi is the states' blocks" z3_ (eqn "storeL" {{ storeL }});
+block_load <- step "a block in lane 0 is four blocks loaded" z3_ (eqn "blockLoadL" {{ blockLoadL }});
+planes_block <- step "lane 0 read back from four loaded blocks" z3_ (eqn "planesBlockL" {{ planesBlockL }});
+planes_blocks <- step "four blocks read back" z3_ (eqn "planesBlocksL" {{ planesBlocksL }});
+
+// For nk key words, nr = nk + 6 rounds, the cryptol-specs instance i (its
+// SubWord, keyExpansion, encrypt and decrypt), the round-by-round forms
+// for nr rounds and the last rounds' lemmas: the key schedule is fixKeys
+// of keyExpansion's, and aes_encrypt4 and aes_decrypt4 on four blocks are
+// four encryptions and decryptions. sbox: the S-box names left
+// uninterpreted when cryptol-specs' cipher is written out (AES-128's; the
+// other instances' tables are their own constants, so those are evaluated
+// on both sides).
+let aes_at nk nr i sw kexp enc dec encfix decfix nested invnested lastl dfirstl sbox sboxinv = do {
+    let nested_n = str_concat "specNested" (show nr);
+    let invnested_n = str_concat "invNested" (show nr);
+    let kexp_n = str_concat i "::keyExpansion";
+    print (str_concat "== key words: " (show nk));
+    sub <- step "the S-box circuit on a word is SubWord" z3_ {{ \x -> subWord x == subWordLE sw x }};
+    ksw <- step "the expansion's words are keyExpansion's" (do {
+        unfolding ["expandWords"];
+        simplify (addsimps [sub] empty_ss);
+        w4_unint_z3 [str_concat i "::SBox"];
+      }) {{ \(key : [4 * nk][8]) -> expandWords`{nk} (keyWords`{nk} key) == specWords (kexp (join key)) }};
+    ksp <- step "the round keys' planes are fixKeys'" z3_ {{ \(W : [nr + 1]St) -> schedulePlanes`{nr} (specWords W) == fixKeys`{nr} W }};
+    // (Its two steps enter as hypotheses: rewriting with them stops at the
+    // type coercions keySchedule's body has.)
+    ks <- step "keySchedule is fixKeys of keyExpansion" (do {
+        key <- goal_intro "key";
+        goal_insert_and_specialize ksw [key];
+        goal_insert_and_specialize ksp [{{ kexp (join key) }}];
+        w4_unint_z3 ["expandWords", "schedulePlanes", "fixKeys", kexp_n, "keyWords", "specWords"];
+      }) {{ \(key : [4 * nk][8]) -> keySchedule`{nk} key == fixKeys`{nr} (kexp (join key)) }};
+    let un_rounds = ["round64", "invRound64", "ark", "sboxN", "invSbox64", "shiftRows2", "kFirst", "kMid", "kLast"];
+    unroll <- step "aes_encrypt4 written out" (w4_unint_z3 un_rounds) {{ \(W : [nr + 1]St) q -> encrypt4`{nr} (fixKeys`{nr} W) q == encfix W q }};
+    unroll_d <- step "aes_decrypt4 written out" (w4_unint_z3 un_rounds) {{ \(W : [nr + 1]St) q -> decrypt4`{nr} (fixKeys`{nr} W) q == decfix W q }};
+    let encrounds = [first, round1, round2, round3, round0, lastl];
+    let decrounds = [first, dfirstl, inv1, inv0, inv3, inv2];
+    let un_spec = ["phi", "firstRound", "specRound", "lastRound", "invFirst", "invRoundS", "SRn"];
+    fix <- step "the rounds, a round at a time, are FIPS 197's" (do {
+        unfolding ["encFix10", "encFix12", "encFix14"];
+        simplify (addsimps encrounds empty_ss);
+        w4_unint_z3 un_spec;
+      }) {{ \(W : [nr + 1]St) X -> encfix W (phi X) == phi (map (nested W) X) }};
+    fix_d <- step "the inverse rounds, a round at a time, are FIPS 197's" (do {
+        unfolding ["decFix10", "decFix12", "decFix14"];
+        simplify (addsimps decrounds empty_ss);
+        w4_unint_z3 un_spec;
+      }) {{ \(W : [nr + 1]St) X -> decfix W (phi X) == phi (map (invnested W) X) }};
+    cipher <- step "cryptol-specs' encrypt written out" (w4_unint_z3 sbox)
+      {{ \(key : [32 * nk]) pt -> enc key pt == A::stateToMsg (nested (kexp key) (A::msgToState pt)) }};
+    inv_cipher <- step "cryptol-specs' decrypt written out" (w4_unint_z3 sboxinv)
+      {{ \(key : [32 * nk]) ct -> dec key ct == A::stateToMsg (invnested (kexp key) (A::msgToState ct)) }};
+    let un_end = [kexp_n, nested_n, invnested_n];
+    aes4 <- step "aes_encrypt4 on four blocks is FIPS 197's encryption of each" (do {
+        simplify (addsimps [load, ks] empty_ss);
+        simplify (addsimps [unroll] empty_ss);
+        simplify (addsimps [fix] empty_ss);
+        simplify (addsimps [store, cipher] empty_ss);
+        w4_unint_z3 un_end;
+      }) {{ \(key : [4 * nk][8]) bs -> unbitslice (encrypt4`{nr} (keySchedule`{nk} key) (bitslice (loadPlanes bs))) == loadPlanes [ split (enc (join key) (join b)) | b <- bs ] }};
+    aes4_d <- step "aes_decrypt4 on four blocks is FIPS 197's decryption of each" (do {
+        simplify (addsimps [load, ks] empty_ss);
+        simplify (addsimps [unroll_d] empty_ss);
+        simplify (addsimps [fix_d] empty_ss);
+        simplify (addsimps [store, inv_cipher] empty_ss);
+        w4_unint_z3 un_end;
+      }) {{ \(key : [4 * nk][8]) bs -> unbitslice (decrypt4`{nr} (keySchedule`{nk} key) (bitslice (loadPlanes bs))) == loadPlanes [ split (dec (join key) (join b)) | b <- bs ] }};
+    blk <- step "aes_encrypt_block's form is FIPS 197's encryption" (do {
+        key <- goal_intro "key";
+        blk <- goal_intro "blk";
+        goal_insert_and_specialize block_load [blk];
+        goal_insert_and_specialize aes4 [key, {{ [blk, zero, zero, zero] }}];
+        goal_insert_and_specialize planes_block [{{ [ split (enc (join key) (join b)) | b <- [blk, zero, zero, zero] ] : [4][16][8] }}];
+        w4_unint_z3 ["unbitslice", "encrypt4", "keySchedule", "bitslice", "loadPlanes", "blockPlanes", "planesBlock", str_concat i "::encrypt"];
+      }) {{ \(key : [4 * nk][8]) blk -> encryptBlockSk`{nr} (keySchedule`{nk} key) blk == split (enc (join key) (join blk)) }};
+    blk_d <- step "aes_decrypt_block's form is FIPS 197's decryption" (do {
+        key <- goal_intro "key";
+        blk <- goal_intro "blk";
+        goal_insert_and_specialize block_load [blk];
+        goal_insert_and_specialize aes4_d [key, {{ [blk, zero, zero, zero] }}];
+        goal_insert_and_specialize planes_block [{{ [ split (dec (join key) (join b)) | b <- [blk, zero, zero, zero] ] : [4][16][8] }}];
+        w4_unint_z3 ["unbitslice", "decrypt4", "keySchedule", "bitslice", "loadPlanes", "blockPlanes", "planesBlock", str_concat i "::decrypt"];
+      }) {{ \(key : [4 * nk][8]) blk -> decryptBlockSk`{nr} (keySchedule`{nk} key) blk == split (dec (join key) (join blk)) }};
+    return [ks, aes4, aes4_d, blk, blk_d];
+};
+
+aes128 <- aes_at 4 10 "A" {{ A::SubWord }} {{ A::keyExpansion }} {{ A::encrypt }} {{ A::decrypt }} {{ encFix10 }} {{ decFix10 }} {{ specNested10 }} {{ invNested10 }} last_a d_first_a ["A::SBox"] ["A::SBoxInv"];
+aes192 <- aes_at 6 12 "A192" {{ A192::SubWord }} {{ A192::keyExpansion }} {{ A192::encrypt }} {{ A192::decrypt }} {{ encFix12 }} {{ decFix12 }} {{ specNested12 }} {{ invNested12 }} last_b d_first_b [] [];
+aes256 <- aes_at 8 14 "A256" {{ A256::SubWord }} {{ A256::keyExpansion }} {{ A256::encrypt }} {{ A256::decrypt }} {{ encFix14 }} {{ decFix14 }} {{ specNested14 }} {{ invNested14 }} last_a d_first_a [] [];
+print "Proved: keySchedule, encryptBlock, decryptBlock and aes_encrypt4/aes_decrypt4 on four blocks are FIPS 197's AES-128, AES-192 and AES-256";

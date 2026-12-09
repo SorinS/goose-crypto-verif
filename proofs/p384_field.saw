@@ -1,0 +1,374 @@
+// P-384's field arithmetic mod p = 2^384 - 2^128 - 2^96 + 2^32 - 1
+// (goose-crypto's bignum/ec.goose, its fixed-width engine at T = u64[6]),
+// in two parts:
+//
+//   1. the C computes the limb forms of specs/EcLimbs.cry and MontLimbs.cry,
+//      one function at a time with the callees as overrides (cpu::mul_wide,
+//      cpu::add_carry, cpu::sub_borrow, cond_sub64, mont_mul64,
+//      mont_sqr64, and for fx_pow fx_mont and fx_sqr);
+//   2. the limb forms compute the field operations, for canonical inputs
+//      (below p), with canonical outputs (specs/P384Proof.cry).
+//
+// Which code runs on P-384. The curve's arithmetic goes through ec.goose's
+// fixed-width engine at T = u64[6] (a const for over the widths picks it
+// from the curve's twelve 32-bit limbs). P-384 has no field code of its
+// own: ec_special is false for it, and fx_mont and fx_sqr at u64[6] are
+// mont.goose's mont_mul64 and mont_sqr64 (the generic fx_mont, and the
+// u64[6] overload of fx_sqr, which names the double width u64[12]); fxa
+// and fxs are fx_add_mod and fx_sub_mod at u64[6], with cond_sub64. The
+// inversion (finv) and the square root of point decompression are fx_pow
+// at u64[6] over the same two.
+//
+// The products: the C of mont_mul64 and mont_sqr64 at six limbs is proved
+// here on this harness's bitcode against MontLimbs.cry's montMul64 and
+// montSqr64, and what those compute (a b / R mod p, montMulMod and
+// montSqrMod at six limbs) is proved in proofs/mont.saw and cited. The
+// steps' integer lemmas are proofs/mont_common.saw's (included), whose
+// mulInt is admitted there (proofs/mul_int.saw proves it).
+//
+// The C shim: cpu::mul_wide, add_carry and sub_borrow are the C of
+// goose-crypto's src/cpu.h, compiled into the program; these proofs
+// execute it as clang compiles it.
+//
+// Build: GOOSE_FLAGS="--no-inline-fns -O0" scripts/bitcode.sh p384
+
+include "mont_common.saw";
+import "../specs/EcLimbs.cry";
+import "../specs/EcProof.cry";
+import "../specs/P384Limbs.cry";
+import "../specs/P384Proof.cry";
+
+m384 <- llvm_load_module "../build/p384.bc";
+let i8 = llvm_int 8;
+let i32 = llvm_int 32;
+let cite file goal = prove_print (admit file) goal;
+
+/* -- part 1: the C ---------------------------------------------------------------- */
+
+// The same as mont_common.saw's specs (cpu::mul_wide, add_carry,
+// sub_borrow, cond_sub64, mont_mul64, mont_sqr64), on this bitcode.
+mw6 <- cstep "cpu::mul_wide" (llvm_verify m384 "cpu_mul_wide_g3" [] true mul_wide_spec (w4_unint_z3 []));
+ac6 <- cstep "cpu::add_carry" (llvm_verify m384 "cpu_add_carry_g3" [] true (carry_spec {{ addCarry3 }}) (w4_unint_z3 []));
+sb6 <- cstep "cpu::sub_borrow" (llvm_verify m384 "cpu_sub_borrow_g3" [] true (carry_spec {{ subBorrow3 }}) (w4_unint_z3 []));
+cs6 <- cstep "cond_sub64, limbs: 6" (llvm_verify m384 "bignum_cond_sub64_g6_100" [sb6] true (cond_sub_spec 6) (w4_unint_z3 ["subBorrow3"]));
+mm6 <- cstep "mont_mul64, limbs: 6" (llvm_verify m384 "bignum_mont_mul64_g6_99" [mw6, ac6, cs6] true (mont_mul_spec 6) c_tac);
+sq6 <- cstep "mont_sqr64, limbs: 6" (llvm_verify m384 "bignum_mont_sqr64_g6_137" [mw6, ac6, cs6] true (mont_sqr_spec 6) c_tac);
+
+// fx_mont(r, a, b, m, m0i, special) at u64[6], the generic one (special
+// not read), and fx_sqr(r, a, m, m0i, special) at u64[6], special clear
+// as P-384's curve has it (mont_sqr64 with a zero u64[12]).
+let fx_mont_spec = do {
+    rp <- llvm_alloc_aligned 1 (limbs_t 6);
+    (a, ap) <- limbs_in 6 "a";
+    (b, bp) <- limbs_in 6 "b";
+    (mm, mp) <- limbs_in 6 "m";
+    m0i <- llvm_fresh_var "m0i" i64;
+    special <- llvm_fresh_var "special" i8;
+    llvm_execute_func [rp, ap, bp, mp, llvm_term m0i, llvm_term special];
+    llvm_points_to rp (limbs_val {{ montMul64 a b mm m0i }});
+};
+let fx_sqr_spec = do {
+    rp <- llvm_alloc_aligned 1 (limbs_t 6);
+    (a, ap) <- limbs_in 6 "a";
+    (mm, mp) <- limbs_in 6 "m";
+    m0i <- llvm_fresh_var "m0i" i64;
+    llvm_execute_func [rp, ap, mp, llvm_term m0i, llvm_term {{ 0 : [8] }}];
+    llvm_points_to rp (limbs_val {{ montSqr64 a mm m0i }});
+};
+let m_tac = w4_unint_z3 ["mulWide", "addCarry3", "subBorrow3", "condSub64", "montMul64", "montSqr64"];
+fxmont <- cstep "fx_mont at u64[6]" (llvm_verify m384 "bignum_fx_mont_g6_98" [mm6] true fx_mont_spec m_tac);
+fxsqr <- cstep "fx_sqr at u64[6], special clear" (llvm_verify m384 "bignum_fx_sqr_g6_136" [sq6] true fx_sqr_spec m_tac);
+
+// fx_add_mod(r, a, b, p) and fx_sub_mod(r, a, b, p) at u64[6], for any p.
+let addsub_spec f = do {
+    rp <- llvm_alloc_aligned 1 (limbs_t 6);
+    (a, ap) <- limbs_in 6 "a";
+    (b, bp) <- limbs_in 6 "b";
+    (p, pp) <- limbs_in 6 "p";
+    llvm_execute_func [rp, ap, bp, pp];
+    llvm_points_to rp (limbs_val {{ f a b p }});
+};
+fadd <- cstep "fx_add_mod at u64[6]" (llvm_verify m384 "bignum_fx_add_mod_g6_140" [ac6, cs6] true (addsub_spec {{ fxAdd }}) m_tac);
+fsub <- cstep "fx_sub_mod at u64[6]" (llvm_verify m384 "bignum_fx_sub_mod_g6_142" [ac6, sb6] true (addsub_spec {{ fxSub }}) m_tac);
+
+// The conversions, at P-384's widths: limbs_from_be(dst, s) and
+// be_from_limbs(out, src) with 12 limbs and 48 bytes, load64(dst, src)
+// and store64(dst, src) at u64[6].
+let u32s_in name = do {
+    x <- llvm_fresh_var name (llvm_array 12 i32);
+    p <- llvm_alloc_readonly_aligned 1 (llvm_array 12 i32);
+    llvm_points_to p (llvm_term x);
+    return (x, p);
+};
+let from_be_spec = do {
+    dst <- llvm_alloc_aligned 1 (llvm_array 12 i32);
+    s <- llvm_fresh_var "s" (llvm_array 48 i8);
+    sp <- llvm_alloc_readonly_aligned 1 (llvm_array 48 i8);
+    llvm_points_to sp (llvm_term s);
+    llvm_execute_func [dst, llvm_term {{ 12 : [64] }}, sp, llvm_term {{ 48 : [64] }}];
+    llvm_points_to dst (llvm_term {{ fromBe`{12} s }});
+};
+let to_be_spec = do {
+    out <- llvm_alloc_aligned 1 (llvm_array 48 i8);
+    (x, xp) <- u32s_in "x";
+    llvm_execute_func [out, llvm_term {{ 48 : [64] }}, xp, llvm_term {{ 12 : [64] }}];
+    llvm_points_to out (llvm_term {{ toBe`{12} x }});
+};
+let load_spec = do {
+    rp <- llvm_alloc_aligned 1 (limbs_t 6);
+    (x, xp) <- u32s_in "x";
+    llvm_execute_func [rp, xp, llvm_term {{ 12 : [64] }}];
+    llvm_points_to rp (limbs_val {{ load64`{6} x }});
+};
+let store_spec = do {
+    out <- llvm_alloc_aligned 1 (llvm_array 12 i32);
+    (a, ap) <- limbs_in 6 "a";
+    llvm_execute_func [out, llvm_term {{ 12 : [64] }}, ap];
+    llvm_points_to out (llvm_term {{ store64 a }});
+};
+fbe <- cstep "limbs_from_be, 48 bytes" (llvm_verify m384 "bignum_limbs_from_be_g6_144" [] true from_be_spec (w4_unint_z3 []));
+tbe <- cstep "be_from_limbs, 48 bytes" (llvm_verify m384 "bignum_be_from_limbs_g6_146" [] true to_be_spec (w4_unint_z3 []));
+ld <- cstep "load64 at u64[6]" (llvm_verify m384 "bignum_load64_g6_148" [] true load_spec (w4_unint_z3 []));
+st <- cstep "store64 at u64[6]" (llvm_verify m384 "bignum_store64_g6_150" [] true store_spec (w4_unint_z3 []));
+
+// fx_pow(x, e, p, -1/p, r2, false) at e = p - 2 (finv) and (p + 1) / 4
+// (ec_decode_compressed's square root), for any x and r2.
+let pow_spec e = do {
+    out <- llvm_alloc_aligned 1 (limbs_t 6);
+    (x, xp) <- limbs_in 6 "x";
+    ep <- llvm_alloc_readonly_aligned 1 (llvm_array 12 i32);
+    llvm_points_to ep (llvm_term e);
+    pp <- llvm_alloc_readonly_aligned 1 (limbs_t 6);
+    llvm_points_to pp (limbs_val {{ pLimbs }});
+    (r2, r2p) <- limbs_in 6 "r2";
+    llvm_execute_func [out, xp, ep, llvm_term {{ 12 : [64] }}, pp, llvm_term {{ p0i }}, r2p, llvm_term {{ 0 : [8] }}];
+    llvm_points_to out (limbs_val {{ powWin pLimbs p0i x e r2 }});
+};
+let pm2 = {{ reverse (split (`P - 2 : [384])) : [12][32] }};
+let sqrt_e = {{ reverse (split ((`P + 1) / 4 : [384])) : [12][32] }};
+fpow_inv <- cstep "fx_pow at u64[6], e = p - 2" (llvm_verify m384 "bignum_fx_pow_g6_152" [fxmont, fxsqr] true (pow_spec pm2) m_tac);
+fpow_sqrt <- cstep "fx_pow at u64[6], e = (p + 1) / 4" (llvm_verify m384 "bignum_fx_pow_g6_152" [fxmont, fxsqr] true (pow_spec sqrt_e) m_tac);
+
+/* -- part 2: the limb forms mod p ----------------------------------------------------- */
+
+// As in proofs/p256_field.saw, through the limbs' integer values (ti,
+// toInteger, kept opaque) and mont_common.saw's step lemmas; the
+// products' meaning cited from proofs/mont.saw. Statements in
+// specs/EcProof.cry (any width) and specs/P384Proof.cry.
+
+mu6 <- cite "proofs/mont.saw: montMulMod" {{ \(a : [6][64]) b mm m0i -> montMulMod a b mm m0i }};
+su6 <- cite "proofs/mont.saw: montSqrMod" {{ \(a : [6][64]) mm m0i -> montSqrMod a mm m0i }};
+
+p_consts <- step "p's limbs, -1/p, 1, R^2 mod p" (do { unfolding ["pConsts", "valN", "ti", "pLimbs", "p0i", "oneL", "r2L"]; w4_unint_z3 []; }) {{ pConsts }};
+
+/* -- addition and subtraction, any width ------------------------------------------- */
+ac_chain <- step "add_carry's value in a chain" (do {
+    a <- goal_intro "a"; b <- goal_intro "b"; c <- goal_intro "c";
+    goal_insert_and_specialize ac_int [a, b, c];
+    goal_insert_and_specialize cbit_le [c];
+    unfolding ["addCarryJ", "addCarryI"];
+    beta_reduce_goal;
+    w4_unint_z3 ["ti", "addCarry3", "cbitI"];
+  }) {{ \a b c -> addCarryJ a b c }};
+let add_row n = step (str_concat "an addition row, limbs: " (show n)) (do {
+    a <- goal_intro "a"; b <- goal_intro "b";
+    for (idx n) (\j -> goal_insert_and_specialize ac_chain [{{ a @ j }}, {{ b @ j }}, {{ addCarries a b @ j }}]);
+    goal_insert ti0;
+    unfolding ["addRowI", "addRow", "addCarryJ", "valN"];
+    beta_reduce_goal;
+    w4_unint_z3 ["ti", "addCarry3"];
+  }) {{ \(a : [n][64]) b -> addRowI a b }};
+mask_limb <- step "a limb masked by 0 - borrow" (w4_unint_bitwuzla []) {{ \k y -> maskLimb k y }};
+let mask_p n = step (str_concat "p masked by 0 - borrow, limbs: " (show n)) (do {
+    mm <- goal_intro "m"; k <- goal_intro "k";
+    for (idx n) (\j -> goal_insert_and_specialize mask_limb [k, {{ mm @ j }}]);
+    goal_insert_and_specialize le1 [k];
+    goal_insert_and_specialize eq1 [k];
+    goal_insert ti0;
+    unfolding ["maskPI", "maskP", "maskLimb", "valN"];
+    beta_reduce_goal;
+    w4_unint_z3 ["ti"];
+  }) {{ \(mm : [n][64]) k -> maskPI mm k }};
+let fx_add_i n ar csi vr = step (str_concat "fx_add_mod, limbs: " (show n)) (do {
+    a <- goal_intro "a"; b <- goal_intro "b"; mm <- goal_intro "m";
+    let s = {{ (addRow a b).0 }};
+    let c = {{ (addRow a b).1 }};
+    goal_insert_and_specialize ar [a, b];
+    goal_insert_and_specialize csi [s, c, mm];
+    for [s, a, b, mm] (\x -> goal_insert_and_specialize vr [x]);
+    goal_insert_and_specialize r64 [c];
+    unfolding ["fxAddI", "fxAdd", "addRowI", "condSubI", "stateVal", "valRange", "rangeB"];
+    beta_reduce_goal;
+    w4_unint_z3 ["ti", "valN", "addRow", "condSub64"];
+  }) {{ \(a : [n][64]) b mm -> fxAddI a b mm }};
+let fx_sub_i n sr mp ar vr = step (str_concat "fx_sub_mod, limbs: " (show n)) (do {
+    a <- goal_intro "a"; b <- goal_intro "b"; mm <- goal_intro "m";
+    let d = {{ (subRow a b).0 }};
+    let bw = {{ (subRow a b).1 }};
+    let mk = {{ maskP mm (subRow a b).1 }};
+    goal_insert_and_specialize sr [a, b];
+    goal_insert_and_specialize mp [mm, bw];
+    goal_insert_and_specialize ar [d, mk];
+    for [d, a, b, mm, {{ (addRow (subRow a b).0 (maskP mm (subRow a b).1)).0 }}] (\x -> goal_insert_and_specialize vr [x]);
+    goal_insert_and_specialize r64 [bw];
+    goal_insert_and_specialize r64 [{{ (addRow (subRow a b).0 (maskP mm (subRow a b).1)).1 }}];
+    unfolding ["fxSubI", "fxSub", "subRowI", "maskPI", "addRowI", "valRange", "rangeB"];
+    beta_reduce_goal;
+    w4_unint_z3 ["ti", "valN", "addRow", "subRow", "maskP"];
+  }) {{ \(a : [n][64]) b mm -> fxSubI a b mm }};
+vr6 <- val_range 6;
+ar6 <- add_row 6;
+sr6 <- sub_row 6;
+mp6 <- mask_p 6;
+cs6i <- cond_sub 6 sr6 vr6;
+fx_add6 <- fx_add_i 6 ar6 cs6i vr6;
+fx_sub6 <- fx_sub_i 6 sr6 mp6 ar6 vr6;
+
+/* -- the operations in integers ----------------------------------------------------- */
+let int_unint = ["valN", "montMul64", "montSqr64", "fxAdd", "fxSub"];
+mul_mont <- step "fxm (mont_mul64 with p)" (do {
+    a <- goal_intro "a"; b <- goal_intro "b";
+    goal_insert_and_specialize mu6 [a, b, {{ pLimbs }}, {{ p0i }}];
+    goal_insert p_consts;
+    goal_insert_and_specialize vr6 [a];
+    goal_insert_and_specialize vr6 [b];
+    unfolding ["mulMontInt", "p384Mul", "montMulMod", "montPre", "modI", "pConsts", "canon", "valRange"];
+    w4_unint_z3 int_unint;
+  }) {{ \a b -> mulMontInt a b }};
+sqr_mont <- step "fxq (mont_sqr64 with p)" (do {
+    a <- goal_intro "a";
+    goal_insert_and_specialize su6 [a, {{ pLimbs }}, {{ p0i }}];
+    goal_insert p_consts;
+    goal_insert_and_specialize vr6 [a];
+    unfolding ["sqrMontInt", "p384Sqr", "montSqrMod", "modI", "pConsts", "canon", "valRange"];
+    w4_unint_z3 int_unint;
+  }) {{ \a -> sqrMontInt a }};
+add_mod <- step "fx_add_mod with p" (do {
+    a <- goal_intro "a"; b <- goal_intro "b";
+    goal_insert_and_specialize fx_add6 [a, b, {{ pLimbs }}];
+    goal_insert p_consts;
+    goal_insert_and_specialize vr6 [a];
+    goal_insert_and_specialize vr6 [b];
+    unfolding ["addModInt", "fxAddI", "pConsts", "canon", "valRange"];
+    w4_unint_z3 int_unint;
+  }) {{ \a b -> addModInt a b }};
+sub_mod <- step "fx_sub_mod with p" (do {
+    a <- goal_intro "a"; b <- goal_intro "b";
+    goal_insert_and_specialize fx_sub6 [a, b, {{ pLimbs }}];
+    goal_insert p_consts;
+    goal_insert_and_specialize vr6 [a];
+    goal_insert_and_specialize vr6 [b];
+    unfolding ["subModInt", "fxSubI", "pConsts", "canon", "valRange"];
+    w4_unint_z3 int_unint;
+  }) {{ \a b -> subModInt a b }};
+
+/* -- bytes ------------------------------------------------------------------------- */
+val_join <- step "six limbs' value" (do { unfolding ["valJoin", "valN", "ti"]; unint_z3 []; }) {{ \(f : [6][64]) -> valJoin f }};
+from_bv <- step "limbs_from_be and load64, bits" (w4_unint_bitwuzla []) {{ \s -> fromBytesBV`{6} s }};
+to_bv <- step "store64 and be_from_limbs, bits" (w4_unint_bitwuzla []) {{ \(f : [6][64]) -> toBytesBV f }};
+from_bytes <- step "limbs_from_be and load64" (do {
+    s <- goal_intro "s";
+    goal_insert_and_specialize from_bv [s];
+    goal_insert_and_specialize val_join [{{ load64`{6} (fromBe`{12} s) }}];
+    unfolding ["fromBytesInt", "fromBytesBV", "valJoin"];
+    simplify (cryptol_ss ());
+    w4_unint_z3 ["ti", "valN"];
+  }) {{ \s -> fromBytesInt`{6} s }};
+to_bytes <- step "store64 and be_from_limbs" (do {
+    f <- goal_intro "f";
+    goal_insert_and_specialize to_bv [f];
+    goal_insert_and_specialize val_join [f];
+    unfolding ["toBytesInt", "toBytesBV", "valJoin"];
+    simplify (cryptol_ss ());
+    w4_unint_z3 ["ti", "valN"];
+  }) {{ \(f : [6][64]) -> toBytesInt f }};
+
+/* -- in Z p ------------------------------------------------------------------------- */
+z_eq <- step "equal mod p, equal in Z p" (w4_unint_z3 []) {{ \a b -> zEq a b }};
+z_add <- step "fromInteger of a sum" (w4_unint_z3 []) {{ \a b -> zAdd a b }};
+z_sub <- step "fromInteger of a difference" (w4_unint_z3 []) {{ \a b -> zSub a b }};
+z_mul <- step "fromInteger of a product" (w4_unint_z3 []) {{ \a b -> zMul a b }};
+z_rinv <- step "R R^-1 = 1" (w4_unint_z3 []) {{ zRinv }};
+let zr_tac = do { unfolding ["zr"]; w4_unint_z3 []; };
+z_from_r <- step "out of a factor R" zr_tac {{ \x y -> zFromR x y }};
+z_mv2 <- step "a product of two R^-1 multiples" zr_tac {{ \a b -> zMv2 a b }};
+z_dadd <- step "R^-1 times a sum" zr_tac {{ \a b -> zDistAdd a b }};
+z_dsub <- step "R^-1 times a difference" zr_tac {{ \a b -> zDistSub a b }};
+z_zero <- step "R^-1 times 0" zr_tac {{ zZero }};
+mod_mod <- step "mod p twice" (w4_unint_z3 []) {{ \(x : Integer) -> (x % `P) % `P == x % `P }};
+let zp_unfold = ["mulZp", "sqrZp", "addZp", "subZp", "mulMontInt", "sqrMontInt", "addModInt", "subModInt", "zEq", "zAdd", "zSub", "zMul", "fz", "cR"];
+let zp_tac = do { unfolding zp_unfold; w4_unint_z3 ["valN", "canon", "p384Mul", "p384Sqr", "fxAdd", "fxSub"]; };
+mul_zp <- step "fxm in Z p" (do { a <- goal_intro "a"; b <- goal_intro "b";
+    goal_insert_and_specialize mul_mont [a, b];
+    goal_insert_and_specialize z_eq [{{ valN (p384Mul a b) * 2 ^^ 384 }}, {{ valN a * valN b }}];
+    goal_insert_and_specialize z_mul [{{ valN (p384Mul a b) }}, {{ 2 ^^ 384 : Integer }}];
+    goal_insert_and_specialize z_mul [{{ valN a }}, {{ valN b }}];
+    zp_tac; }) {{ \a b -> mulZp a b }};
+sqr_zp <- step "fxq in Z p" (do { a <- goal_intro "a";
+    goal_insert_and_specialize sqr_mont [a];
+    goal_insert_and_specialize z_eq [{{ valN (p384Sqr a) * 2 ^^ 384 }}, {{ valN a * valN a }}];
+    goal_insert_and_specialize z_mul [{{ valN (p384Sqr a) }}, {{ 2 ^^ 384 : Integer }}];
+    goal_insert_and_specialize z_mul [{{ valN a }}, {{ valN a }}];
+    zp_tac; }) {{ \a -> sqrZp a }};
+add_zp <- step "fx_add_mod in Z p" (do { a <- goal_intro "a"; b <- goal_intro "b";
+    goal_insert_and_specialize add_mod [a, b];
+    goal_insert_and_specialize mod_mod [{{ valN a + valN b }}];
+    goal_insert_and_specialize z_eq [{{ (valN a + valN b) % `P }}, {{ valN a + valN b }}];
+    goal_insert_and_specialize z_add [{{ valN a }}, {{ valN b }}];
+    zp_tac; }) {{ \a b -> addZp a b }};
+sub_zp <- step "fx_sub_mod in Z p" (do { a <- goal_intro "a"; b <- goal_intro "b";
+    goal_insert_and_specialize sub_mod [a, b];
+    goal_insert_and_specialize mod_mod [{{ valN a - valN b }}];
+    goal_insert_and_specialize z_eq [{{ (valN a - valN b) % `P }}, {{ valN a - valN b }}];
+    goal_insert_and_specialize z_sub [{{ valN a }}, {{ valN b }}];
+    zp_tac; }) {{ \a b -> subZp a b }};
+let mv_tac = do { unfolding ["mulMv", "sqrMv", "addMv", "subMv", "mulZp", "sqrZp", "addZp", "subZp", "zFromR", "zMv2", "zDistAdd", "zDistSub", "mv"];
+                  w4_unint_z3 ["fz", "zr", "canon", "p384Mul", "p384Sqr", "fxAdd", "fxSub", "cR"]; };
+mul_mv <- step "fxm in Montgomery form" (do { a <- goal_intro "a"; b <- goal_intro "b";
+    goal_insert_and_specialize mul_zp [a, b];
+    goal_insert_and_specialize z_from_r [{{ fz (p384Mul a b) }}, {{ fz a * fz b }}];
+    goal_insert_and_specialize z_mv2 [{{ fz a }}, {{ fz b }}];
+    mv_tac; }) {{ \a b -> mulMv a b }};
+sqr_mv <- step "fxq in Montgomery form" (do { a <- goal_intro "a";
+    goal_insert_and_specialize sqr_zp [a];
+    goal_insert_and_specialize z_from_r [{{ fz (p384Sqr a) }}, {{ fz a * fz a }}];
+    goal_insert_and_specialize z_mv2 [{{ fz a }}, {{ fz a }}];
+    mv_tac; }) {{ \a -> sqrMv a }};
+add_mv <- step "fx_add_mod in Montgomery form" (do { a <- goal_intro "a"; b <- goal_intro "b";
+    goal_insert_and_specialize add_zp [a, b];
+    goal_insert_and_specialize z_dadd [{{ fz a }}, {{ fz b }}];
+    mv_tac; }) {{ \a b -> addMv a b }};
+sub_mv <- step "fx_sub_mod in Montgomery form" (do { a <- goal_intro "a"; b <- goal_intro "b";
+    goal_insert_and_specialize sub_zp [a, b];
+    goal_insert_and_specialize z_dsub [{{ fz a }}, {{ fz b }}];
+    mv_tac; }) {{ \a b -> subMv a b }};
+neg_mv <- step "fx_sub_mod from 0 in Montgomery form" (do { b <- goal_intro "b";
+    goal_insert_and_specialize sub_mv [{{ zero : Fe }}, b];
+    goal_insert p_consts;
+    goal_insert z_zero;
+    unfolding ["negMv", "subMv", "mv", "fz", "canon", "pConsts", "zZero"];
+    w4_unint_z3 ["valN", "fxSub", "zr"]; }) {{ \b -> negMv b }};
+z_rcancel <- step "R^-1 R" zr_tac {{ \x -> zRcancel x }};
+z_r2cancel <- step "R^-1 R^-1 R^2" (do { unfolding ["zR2cancel", "zr", "fz", "valN", "r2L", "ti"]; w4_unint_z3 []; }) {{ \x -> zR2cancel x }};
+z_from <- step "fromZ below p" (w4_unint_z3 []) {{ \a -> zFrom a }};
+from_mont <- step "from_mont: fxm by 1" (do { f <- goal_intro "f";
+    goal_insert_and_specialize mul_zp [f, {{ oneL }}];
+    goal_insert_and_specialize z_rcancel [{{ fz (p384Mul f oneL) }}];
+    goal_insert p_consts;
+    unfolding ["fromMontZp", "mulZp", "zRcancel", "pConsts", "mv", "canon"];
+    unfolding ["fz"];
+    w4_unint_z3 ["valN", "p384Mul", "zr", "cR"]; }) {{ \f -> fromMontZp f }};
+to_mont <- step "to_mont: fxm by R^2 mod p" (do { x <- goal_intro "x";
+    goal_insert_and_specialize mul_zp [x, {{ r2L }}];
+    goal_insert_and_specialize z_rcancel [{{ fz (p384Mul x r2L) }}];
+    goal_insert_and_specialize z_r2cancel [{{ fz x }}];
+    goal_insert p_consts;
+    unfolding ["toMontZp", "mulZp", "zRcancel", "zR2cancel", "pConsts", "mv", "canon"];
+    w4_unint_z3 ["valN", "fz", "p384Mul", "zr", "cR"]; }) {{ \x -> toMontZp x }};
+canon_z <- step "a canonical value" (do { f <- goal_intro "f";
+    goal_insert_and_specialize z_from [{{ valN f }}];
+    goal_insert_and_specialize vr6 [f];
+    unfolding ["canonZ", "zFrom", "fz", "canon", "valRange"];
+    w4_unint_z3 ["valN"]; }) {{ \f -> canonZ f }};
+
+print "Proved: the C of mont_mul64, mont_sqr64, cond_sub64, fx_mont, fx_sqr, fx_add_mod and fx_sub_mod at u64[6], limbs_from_be, be_from_limbs (48 bytes), load64, store64 and fx_pow (e = p - 2, (p + 1) / 4) computes the limb forms of MontLimbs.cry and EcLimbs.cry, which with P-384's p are the field operations mod p in Z p for canonical inputs, Montgomery products and the byte encodings (P384Proof.cry); given mulInt and proofs/mont.saw's montMulMod and montSqrMod at six limbs (cited)";

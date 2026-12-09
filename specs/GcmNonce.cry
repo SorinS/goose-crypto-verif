@@ -1,0 +1,68 @@
+/*
+ * AES-GCM with a nonce other than 12 bytes, as goose-crypto's C computes it
+ * (gcm_j0's other branch: J0 the GHASH of the nonce, zero-padded, and its
+ * length in bits), and SP 800-38D's (cryptol-specs' define_J0 for len(IV)
+ * not 96, copied with GcmCopy.cry's functions). proofs/gcm_nonce.saw and
+ * proofs/gcm_nonce_fips.saw prove the C to compute the first and the first
+ * to be the second, at the lengths they list.
+ */
+module GcmNonce where
+
+import AesImpl
+import GcmImpl
+import GcmCopy
+
+// gcm_j0 for a k-byte nonce, k not 12.
+j0Hash : {k} (fin k, width k <= 60) => [24][64] -> [k][8] -> [16][8]
+j0Hash hp nonce = split r.0 # split r.1
+  where y = ghashUpdate (0, 0) hp nonce
+        r = ghashMul (y.0, y.1 ^ `k * 8) (power hp 0)
+
+// gcm_encrypt and gcm_decrypt with such a nonce.
+gcmEncryptN : {nr, k, a, n} (fin nr, nr >= 2, nr <= 14, fin k, width k <= 60, fin a, width a <= 60, fin n, width n <= 60) =>
+              [nr + 1]Planes -> [24][64] -> [k][8] -> [a][8] -> [n][8] -> ([n][8], [16][8])
+gcmEncryptN sk hp nonce aad data = (ct, gcmFinish sk hp j0 y2 `a `n)
+  where
+    j0 = j0Hash hp nonce
+    y1 = ghashUpdate (0, 0) hp aad
+    ct = (ctrXor`{nr, n} sk (inc32 j0) data True).0
+    y2 = ghashUpdate y1 hp ct
+
+gcmDecryptN : {nr, k, a, n} (fin nr, nr >= 2, nr <= 14, fin k, width k <= 60, fin a, width a <= 60, fin n, width n <= 60) =>
+              [nr + 1]Planes -> [24][64] -> [k][8] -> [a][8] -> [n][8] -> [16][8] -> (Bit, [n][8])
+gcmDecryptN sk hp nonce aad ct tag = if want == tag then (True, pt) else (False, zero)
+  where
+    j0 = j0Hash hp nonce
+    want = gcmFinish sk hp j0 (ghashUpdate (ghashUpdate (0, 0) hp aad) hp ct) `a `n
+    pt = (ctrXor`{nr, n} sk (inc32 j0) ct True).0
+
+// SP 800-38D's J0 for len(IV) not 96 (Algorithm 4 step 2), and GCM-AE and
+// GCM-AD with it (GcmCopy's, the IV any length).
+define_J0H : {len_IV} (fin len_IV, width len_IV <= 64) => [128] -> [len_IV] -> [128]
+define_J0H H iv = GHASH`{len_IV /^ 128 + 1} H (iv # (0 : [len_IV %^ 128 + 64]) # (`len_IV : [64]))
+
+GCM_AEH : { len_C, len_IV, len_A } (ValidText len_C, fin len_IV, width len_IV <= 64, ValidAAD len_A)
+ => ([128] -> [128]) -> [len_IV] -> [len_C] -> [len_A] -> ([len_C], [128])
+GCM_AEH CIPHk iv p a = (C, T)
+  where
+    H = CIPHk 0
+    J0 = define_J0H H iv
+    C = GCTR CIPHk (inc`{32} J0) p
+    type u = len_C %^ 128
+    type v = len_A %^ 128
+    S = GHASH`{len_A /^ 128 + len_C /^ 128 + 1}
+            H (a # (0 : [v]) # C # (0 : [u]) # (`len_A : [64]) # (`len_C : [64]))
+    T = MSB`{128} (GCTR CIPHk J0 S)
+
+GCM_ADH : { len_C, len_IV, len_A } (ValidText len_C, fin len_IV, width len_IV <= 64, ValidAAD len_A)
+ => ([128] -> [128]) -> [len_IV] -> [len_C] -> [len_A] -> [128] -> (Bit, [len_C])
+GCM_ADH CIPHk iv ct aad tag = (tag == T', P)
+  where
+    H = CIPHk 0
+    J0 = define_J0H H iv
+    P = GCTR CIPHk (inc`{32} J0) ct
+    type u = len_C %^ 128
+    type v = len_A %^ 128
+    S = GHASH`{len_A /^ 128 + len_C /^ 128 + 1}
+            H (aad # (0 : [v]) # ct # (0 : [u]) # (`len_A : [64]) # (`len_C : [64]))
+    T' = MSB`{128} (GCTR CIPHk J0 S)

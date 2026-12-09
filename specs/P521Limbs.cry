@@ -1,0 +1,62 @@
+/*
+ * P-521's field arithmetic as goose-crypto computes it (bignum/ec.goose's
+ * fixed-width engine at T = u64[9]): an element of GF(p), p = 2^521 - 1,
+ * in nine 64-bit limbs, little-endian, in plain form (P-521's curve sets
+ * the special flag: fx_mont and fx_sqr are p521_mul and p521_sqr, the
+ * whole product then p521_fold's reduction, with no factor 1/R). Each
+ * function here is the C's steps over cpu::mul_wide, cpu::add_carry and
+ * MontLimbs.cry's forms (the rows of a product, mont_sqr64's square, which
+ * p521_sqr's is step for step, and cond_sub64), so that
+ * proofs/p521_field.saw only matches them.
+ */
+module P521Limbs where
+
+import Poly1305Limbs (mulWide)
+import MontLimbs (addCarry3, mulRow, sqrWide, condSub64)
+
+type Fe = [9][64]
+
+// p = 2^521 - 1 as nine limbs (p521_fold's constant, and the curve's c.p).
+pLimbs : Fe
+pLimbs = repeat`{8} 0xffffffffffffffff # [0x00000000000001ff]
+
+// p521_mul's product: row i adds a b[i] at limbs i .. i + 8 (mont_mul64's
+// row, MontLimbs.cry's mulRow) and writes its carry to limb i + 9, still 0.
+mulT : Fe -> Fe -> [18][64]
+mulT a b = foldl step zero [0 .. 8 : [64]]
+  where
+    step t i = updates (updates t idx row.0) [i + 9] [row.1]
+      where
+        idx = [ i + j | j <- [0 .. 8 : [64]] ]
+        row = mulRow a (b @ i) (t @@ idx)
+
+// p521_fold(r, t): t mod p for t < 2^1042: lo + hi with hi = t >> 521,
+// bit 521 of the sum folded once more, then p taken off when the result
+// is p (cond_sub64 with hi 0).
+p521Fold : [18][64] -> Fe
+p521Fold t = condSub64 r2 0 pLimbs
+  where
+    lo i = if i < 8 then t @ i else (t @ 8) && 0x00000000000001ff
+    hi i = ((t @ (8 + i)) >> 9) || ((t @ (9 + i)) << 55)
+    st = [(0, 0)] # [ addCarry3 (lo i) (hi i) c | i <- [0 .. 8 : [64]] | (_, c) <- st ]
+    r = [ s | (s, _) <- drop`{1} st ] : Fe
+    f0 = (r @ 8) >> 9
+    r1 = take`{8} r # [(r @ 8) && 0x00000000000001ff]
+    st2 = [(0, f0)] # [ addCarry3 x f 0 | x <- r1 | (_, f) <- st2 ]
+    r2 = [ s | (s, _) <- drop`{1} st2 ] : Fe
+
+// p521_mul and p521_sqr: the product, the square (mont_sqr64's: the cross
+// products once, doubled, the squares on the diagonal), folded.
+p521Mul : Fe -> Fe -> Fe
+p521Mul a b = p521Fold (mulT a b)
+
+p521Sqr : Fe -> Fe
+p521Sqr a = p521Fold (sqrWide a)
+
+// limbs_from_be with P-521's 66 bytes into 18 limbs (the top one's high
+// half 0), be_from_limbs back.
+fromBe66 : [66][8] -> [18][32]
+fromBe66 s = reverse (split (zext (join s) : [576]))
+
+toBe66 : [18][32] -> [66][8]
+toBe66 x = split (drop`{48} (join (reverse x)))

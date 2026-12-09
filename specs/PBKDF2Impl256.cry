@@ -1,0 +1,58 @@
+/*
+ * PBKDF2 with HMAC-SHA-256 as goose-crypto's pbkdf2(256, ...) computes it
+ * (bignum/kdf.goose): U_1 by HMAC (HMACAny.cry's hmac256AnyI), then the
+ * iterations from HMAC's two keyed states (the compressions of the padded
+ * key ^ ipad and ^ opad, made once): each U from the last by one
+ * compression from each state of a block that is U, 0x80, zeros and the
+ * bit length of 64 + 32 bytes (prfS), as pbkdf2_iter_sha256 does. What
+ * proofs/pbkdf2.saw proves the C computes, and proofs/pbkdf2_fips.saw
+ * proves equal to PBKDF2_SHA256.cry's.
+ */
+module PBKDF2Impl256 where
+
+import SHA256Compress (H0, State, Block)
+import SHA256Impl (compressImpl)
+import SHA256Hash (hashI)
+import HMACAny (hmac256AnyI)
+import PBKDF2Loop
+
+// HMAC's key, padded to the block (hashed first if longer, RFC 2104).
+kpadOf : {p} (fin p, 61 >= width p) => [p][8] -> [64][8]
+kpadOf P
+  | p <= 64 => take`{64} (P # (zero : [64][8]))
+  | p > 64 => hashI P # (zero : [32][8])
+
+// The keyed states.
+innerOf : [64][8] -> State
+innerOf kp = compressImpl H0 (kp ^ repeat 0x36)
+outerOf : [64][8] -> State
+outerOf kp = compressImpl H0 (kp ^ repeat 0x5c)
+
+// The block of a 32-byte message after a block of key: U, 0x80, zeros,
+// and the length (64 + 32 bytes, in bits) in its last four bytes.
+padBlk : [32][8] -> Block
+padBlk u = u # [0x80] # (zero : [27][8]) # split (768 : [32])
+
+// HMAC of a 32-byte U from the keyed states.
+prfS : State -> State -> [32][8] -> [32][8]
+prfS i o u = split (join (compressImpl o (padBlk (split (join (compressImpl i (padBlk u)))))))
+
+// The iterations from the keyed states (loopU2: the same, under another
+// name, for the unfolding's proof).
+loopU : State -> State -> [32][8] -> [64] -> [64] -> [32][8]
+loopU i o u j c = loop32 (\v -> prfS i o v) u j c
+loopU2 : State -> State -> [32][8] -> [64] -> [64] -> [32][8]
+loopU2 i o u j c = loop32 (\v -> prfS i o v) u j c
+
+// loopU unfolded once (proofs/pbkdf2.saw: from fix_unfold).
+loopUnfold : State -> State -> [32][8] -> [64] -> [64] -> Bit
+loopUnfold i o u j c = loopU i o u j c == (if j <$ c then prfS i o u ^ loopU i o (prfS i o u) (j + 1) c else zero)
+
+pbkdf2FI : {p, s} (fin p, 32 >= width p, fin s, 31 >= width s) => [p][8] -> [s][8] -> [64] -> [32] -> [32][8]
+pbkdf2FI P S c i = u1 ^ loopU (innerOf kp) (outerOf kp) u1 1 c
+  where u1 = hmac256AnyI P (S # split i)
+        kp = kpadOf P
+
+pbkdf2I : {dkLen, p, s} (fin dkLen, dkLen >= 1, 32 >= width (dkLen /^ 32), fin p, 32 >= width p, fin s, 31 >= width s) =>
+          [p][8] -> [s][8] -> [64] -> [dkLen][8]
+pbkdf2I P S c = take (join [ pbkdf2FI P S c i | i <- [1 .. dkLen /^ 32] ])

@@ -1,0 +1,73 @@
+// P-384's curve structure (goose-crypto's bignum/ec.goose,
+// ec_build_p384, which the program runs at its start to make EC_P384):
+// the fields the ECDH proofs take as given (specs/P384Ecdh.cry's
+// constants) and the rest (specs/P384Curve.cry's: R^2 mod n, n - 2, the
+// comb's points) are what it computes. proofs/p256_curve.saw's proof at
+// P-384's twelve limbs.
+//
+// ec_build_p384 parses the curve's hex constants (bignum's parse, on
+// goose's data stacks), computes R^2 mod p and mod n (mont_r2), p - 2 and
+// n - 2, and a = -3, b, 3b and the comb's fifteen points in Montgomery
+// form (to_mont, fsub, fadd). Its inputs are all constants, so SAW
+// executes it whole.
+//
+// ASSUMED, as in p384_point.saw: ct_barrier_u32 returns its input.
+//
+// Build: GOOSE_FLAGS="--no-inline-fns -O0" scripts/bitcode.sh p384
+
+enable_experimental;
+import "../specs/P384Ecdh.cry";
+import "../specs/P384Curve.cry";
+
+m <- llvm_load_module "../build/p384.bc";
+let i8 = llvm_int 8;
+let i32 = llvm_int 32;
+let barrier_spec = do {
+    v <- llvm_fresh_var "v" i32;
+    llvm_execute_func [llvm_term v];
+    llvm_return (llvm_term v);
+};
+barrier <- llvm_unsafe_assume_spec m "bignum_ct_barrier_u32_g6" barrier_spec;
+
+// goose's data stacks (gs_stks), eight of 16 KiB from gs_sp = 0: the
+// bignum parse's working space.
+let stacks n size = do {
+    llvm_alloc_global "gs_stks";
+    stks <- llvm_alloc (llvm_array n (llvm_alias "struct.gs_stack"));
+    llvm_points_to (llvm_global "gs_stks") stks;
+    for (eval_list {{ [0 .. n - 1] : [n][8] }}) (\i -> do {
+        buf <- llvm_alloc (llvm_array size i8);
+        llvm_points_to (llvm_elem (llvm_elem stks (eval_int i)) 0) (llvm_elem buf 0);
+    });
+};
+
+// An 18-limb field: its length, 12, then 12 limbs and zeros.
+let l18_val x = llvm_packed_struct_value [llvm_term {{ 12 : [8] }}, llvm_term {{ x # (zero : [6][32]) }}];
+let build_spec = do {
+    stacks 8 16384;
+    c <- llvm_alloc_aligned 1 (llvm_alias "struct.bignum_Curve_g6");
+    llvm_execute_func [c, llvm_term {{ 0 : [64] }}];
+    llvm_points_to (llvm_field c "nl_g") (llvm_term {{ 12 : [64] }});
+    llvm_points_to (llvm_field c "len_g") (llvm_term {{ 48 : [64] }});
+    llvm_points_to (llvm_field c "bits_g") (llvm_term {{ 384 : [64] }});
+    llvm_points_to (llvm_field c "p_g") (l18_val {{ pC }});
+    llvm_points_to (llvm_field c "r2p_g") (l18_val {{ r2pC }});
+    llvm_points_to (llvm_field c "pm2_g") (l18_val {{ pm2C }});
+    llvm_points_to (llvm_field c "n_g") (l18_val {{ nC }});
+    llvm_points_to (llvm_field c "r2n_g") (l18_val {{ r2nC }});
+    llvm_points_to (llvm_field c "nm2_g") (l18_val {{ nm2C }});
+    llvm_points_to (llvm_field c "a_g") (l18_val {{ aC }});
+    llvm_points_to (llvm_field c "b_g") (l18_val {{ bC }});
+    llvm_points_to (llvm_field c "b3_g") (l18_val {{ b3C }});
+    let xs = eval_list {{ txC }};
+    let ys = eval_list {{ tyC }};
+    for (eval_list {{ [0 .. 14] : [15][8] }}) (\k -> do {
+        llvm_points_to (llvm_elem (llvm_elem (llvm_elem c 17) 0) (eval_int k)) (l18_val (nth xs (eval_int k)));
+        llvm_points_to (llvm_elem (llvm_elem (llvm_elem c 18) 0) (eval_int k)) (l18_val (nth ys (eval_int k)));
+    });
+    llvm_points_to (llvm_field c "a_is_minus3_g") (llvm_term {{ 1 : [8] }});
+};
+print "-- ec_build_p384";
+time (llvm_verify m "bignum_ec_build_p384_g6" [barrier] true build_spec (w4_unint_z3 []));
+
+print "Proved: ec_build_p384 makes P-384's curve structure with the constants P384Ecdh.cry and P384Curve.cry state (p, R^2 mod p, p - 2, n, R^2 mod n, n - 2, a, b, 3b in Montgomery form, the comb's points); given ct_barrier_u32";

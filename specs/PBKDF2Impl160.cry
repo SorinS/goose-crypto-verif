@@ -1,0 +1,54 @@
+/*
+ * PBKDF2 with HMAC-SHA-1 as goose-crypto's pbkdf2(160, ...) computes it,
+ * as PBKDF2Impl256.cry for SHA-256: U_1 by HMAC (hmac1AnyI), the
+ * iterations from HMAC's keyed states, one compression from each of a
+ * block that is U, 0x80, zeros and the bit length of 64 + 20 bytes, as
+ * pbkdf2_iter_sha1 does. What proofs/pbkdf2_sha1.saw proves the C computes
+ * and proves equal to PBKDF2_SHA1.cry's.
+ */
+module PBKDF2Impl160 where
+
+import SHA1Compress (H0, State, Block)
+import SHA1Impl (compressImpl)
+import SHA1Hash (sha1I, hmac1I, hmac1LongI)
+import PBKDF2_SHA1 (loop20)
+
+// goose-crypto's HMAC-SHA-1 for a key of any length.
+hmac1AnyI : {k, n} (fin k, 32 >= width k, fin n, 32 >= width n) => [k][8] -> [n][8] -> [20][8]
+hmac1AnyI key msg
+  | k <= 64 => hmac1I key msg
+  | k > 64 => hmac1LongI key msg
+
+kpadOf : {p} (fin p, 61 >= width p) => [p][8] -> [64][8]
+kpadOf P
+  | p <= 64 => take`{64} (P # (zero : [64][8]))
+  | p > 64 => sha1I P # (zero : [44][8])
+
+innerOf : [64][8] -> State
+innerOf kp = compressImpl H0 (kp ^ repeat 0x36)
+outerOf : [64][8] -> State
+outerOf kp = compressImpl H0 (kp ^ repeat 0x5c)
+
+// U, 0x80, zeros, and 672 = (64 + 20) * 8 in the last four bytes.
+padBlk : [20][8] -> Block
+padBlk u = u # [0x80] # (zero : [39][8]) # split (672 : [32])
+
+prfS : State -> State -> [20][8] -> [20][8]
+prfS i o u = split (join (compressImpl o (padBlk (split (join (compressImpl i (padBlk u)))))))
+
+loopU : State -> State -> [20][8] -> [64] -> [64] -> [20][8]
+loopU i o u j c = loop20 (\v -> prfS i o v) u j c
+loopU2 : State -> State -> [20][8] -> [64] -> [64] -> [20][8]
+loopU2 i o u j c = loop20 (\v -> prfS i o v) u j c
+
+loopUnfold : State -> State -> [20][8] -> [64] -> [64] -> Bit
+loopUnfold i o u j c = loopU i o u j c == (if j <$ c then prfS i o u ^ loopU i o (prfS i o u) (j + 1) c else zero)
+
+pbkdf2FI : {p, s} (fin p, 32 >= width p, fin s, 31 >= width s) => [p][8] -> [s][8] -> [64] -> [32] -> [20][8]
+pbkdf2FI P S c i = u1 ^ loopU (innerOf kp) (outerOf kp) u1 1 c
+  where u1 = hmac1AnyI P (S # split i)
+        kp = kpadOf P
+
+pbkdf2I : {dkLen, p, s} (fin dkLen, dkLen >= 1, 32 >= width (dkLen /^ 20), fin p, 32 >= width p, fin s, 31 >= width s) =>
+          [p][8] -> [s][8] -> [64] -> [dkLen][8]
+pbkdf2I P S c = take (join [ pbkdf2FI P S c i | i <- [1 .. dkLen /^ 20] ])

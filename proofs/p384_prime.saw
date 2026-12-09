@@ -1,0 +1,19 @@
+// The numbers behind P-384's admitted facts (specs/P384Prime.cry), by
+// evaluation: p and n are prime (Pocklington certificates, ten numbers
+// each), the base point is on the curve and n G = inf (P384Ec.cry's group
+// law and mulA), and Hasse's window holds one multiple of n only.
+// P384Ec.cry's fermat and orderN are what textbook theorems make of them
+// (Fermat's little theorem for p prime; Lagrange's and Hasse's for the
+// group's order); those steps are not proved here.
+
+import "../specs/P384Prime.cry";
+
+let step name tac goal = do { print (str_concat "-- " name); time (prove_print tac goal); };
+let ev = w4_unint_z3 [];
+step "p is prime (Pocklington)" ev {{ pPrime }};
+step "n is prime (Pocklington)" ev {{ nPrime }};
+step "G is on the curve" ev {{ gOnCurve }};
+step "n G = inf" ev {{ nG }};
+step "2n > p + 1 + 2 sqrt p" ev {{ hasse }};
+
+print "Proved: P-384's p and n are prime, G is on the curve, n G = inf, and 2n > p + 1 + 2 sqrt p";

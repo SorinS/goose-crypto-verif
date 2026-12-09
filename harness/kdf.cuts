@@ -1,0 +1,8 @@
+# SAW cutpoints in build/kdf.ll (scripts/bitcode.sh, scripts/cutpoint.py):
+# the function, the number of the block that heads the loop (in the IR
+# clang -O0 makes of goose's C; it changes when the harness does), the
+# cut's name.
+#
+# pbkdf2_iter_sha256's loop over PBKDF2's iterations 2 to iter (for it in
+# 1..iter): one HMAC of U from the keyed states a pass.
+bignum_pbkdf2_iter_sha256_g6 164 iter256

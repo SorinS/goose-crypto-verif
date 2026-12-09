@@ -1,0 +1,323 @@
+// AES-GCM in C (SP 800-38D; goose-crypto's bignum/gcm.goose over the
+// bitsliced AES): GHASH's pieces (bmul64, rev64, ghash_acc, ghash_reduce,
+// ghash_mul, ghash_set_power, ghash_update), the counter mode GCM runs on
+// (aes_ctr_xor with GCM's inc32), gcm_init, and gcm_encrypt and
+// gcm_decrypt on 12-byte nonces and 16-byte tags, for AES-128 and AES-256,
+// at the lengths below, compute specs/GcmImpl.cry's forms, which
+// proofs/gcm_fips.saw proves to be SP 800-38D's GCM-AE and GCM-AD.
+//
+// The CPU's carry-less multiply query (cpu::hardware_clmul, in gcm_init)
+// is ASSUMED to answer false, as aes_init's AES query is (proofs/aes.saw,
+// included: its AES overrides are used here); the one-pass kernel
+// cpu::gcm_blocks and GHASH on PMULL/PCLMULQDQ are tested, not proved
+// (gcm_bulk returns 0 without them, which is proved). ct_barrier_u32 (an
+// empty inline asm in the tag comparison) is ASSUMED to return its input,
+// as elsewhere. gcm_encrypt's and gcm_decrypt's GCM state is any whose hw
+// fields are 0, which gcm_init makes.
+//
+// Build: GOOSE_FLAGS="--no-inline-fns -O0" scripts/bitcode.sh aes
+
+include "aes.saw";
+import "../specs/GcmImpl.cry";
+
+let gstep name thing = do { print (str_concat "-- " name); time thing; };
+let word_in name = do {
+    x <- llvm_fresh_var name i64;
+    p <- llvm_alloc_aligned 1 i64;
+    llvm_points_to p (llvm_term x);
+    return (x, p);
+};
+let words_in n name = do {
+    x <- llvm_fresh_var name (llvm_array n i64);
+    p <- llvm_alloc_readonly_aligned 1 (llvm_array n i64);
+    llvm_points_to p (llvm_term x);
+    return (x, p);
+};
+let bytes_io name n = do {
+    x <- llvm_fresh_var name (llvm_array n i8);
+    p <- llvm_alloc_aligned 1 (llvm_array n i8);
+    llvm_points_to p (llvm_term x);
+    return (x, p);
+};
+
+/* -- GHASH ------------------------------------------------------------------------- */
+
+let bmul64_spec = do {
+    x <- llvm_fresh_var "x" i64;
+    y <- llvm_fresh_var "y" i64;
+    llvm_execute_func [llvm_term x, llvm_term y];
+    llvm_return (llvm_term {{ bmul64 x y }});
+};
+let rev64_spec = do {
+    v <- llvm_fresh_var "v" i64;
+    llvm_execute_func [llvm_term v];
+    llvm_return (llvm_term {{ rev64 v }});
+};
+// ghash_acc(z, a1, a0, hp, 24, p), p = 0 to 3.
+let acc_spec = do {
+    z <- llvm_fresh_var "z" (llvm_array 6 i64);
+    zp <- llvm_alloc_aligned 1 (arr_t 6 64);
+    llvm_points_to zp (arr_val z);
+    a1 <- llvm_fresh_var "a1" i64;
+    a0 <- llvm_fresh_var "a0" i64;
+    (hp, hpp) <- words_in 24 "hp";
+    p <- llvm_fresh_var "p" i64;
+    llvm_precond {{ p <= 3 }};
+    llvm_execute_func [zp, llvm_term a1, llvm_term a0, hpp, llvm_term {{ 24 : [64] }}, llvm_term p];
+    llvm_points_to zp (arr_val {{ ghashAcc z a1 a0 (power hp (drop p)) }});
+};
+// ghash_reduce(z, &lo): the high word; lo the low.
+let reduce_spec = do {
+    z <- llvm_fresh_var "z" (llvm_array 6 i64);
+    zp <- llvm_alloc_readonly_aligned 1 (arr_t 6 64);
+    llvm_points_to zp (arr_val z);
+    lo <- llvm_alloc_aligned 1 i64;
+    llvm_execute_func [zp, lo];
+    llvm_points_to lo (llvm_term {{ (ghashReduce z).1 }});
+    llvm_return (llvm_term {{ (ghashReduce z).0 }});
+};
+// ghash_mul(&y1, &y0, hp, 24, p).
+let mul_spec = do {
+    (y1, y1p) <- word_in "y1";
+    (y0, y0p) <- word_in "y0";
+    (hp, hpp) <- words_in 24 "hp";
+    p <- llvm_fresh_var "p" i64;
+    llvm_precond {{ p <= 3 }};
+    llvm_execute_func [y1p, y0p, hpp, llvm_term {{ 24 : [64] }}, llvm_term p];
+    let r = {{ ghashMul (y1, y0) (power hp (drop p)) }};
+    llvm_points_to y1p (llvm_term {{ r.0 }});
+    llvm_points_to y0p (llvm_term {{ r.1 }});
+};
+// ghash_set_power(hp, p, h1, h0), p = 0 to 3.
+let set_power_spec = do {
+    hp <- llvm_fresh_var "hp" (llvm_array 24 i64);
+    hpp <- llvm_alloc_aligned 1 (arr_t 24 64);
+    llvm_points_to hpp (arr_val hp);
+    p <- llvm_fresh_var "p" i64;
+    h1 <- llvm_fresh_var "h1" i64;
+    h0 <- llvm_fresh_var "h0" i64;
+    llvm_precond {{ p <= 3 }};
+    llvm_execute_func [hpp, llvm_term p, llvm_term h1, llvm_term h0];
+    llvm_points_to hpp (arr_val {{ join (update (split hp : [4][6][64]) (drop`{62} p) (powerOps h1 h0)) }});
+};
+// ghash_update(&y1, &y0, hp, 24, data, n).
+let update_spec n = do {
+    (y1, y1p) <- word_in "y1";
+    (y0, y0p) <- word_in "y0";
+    (hp, hpp) <- words_in 24 "hp";
+    (data, dp) <- bytes_in "data" n;
+    llvm_execute_func [y1p, y0p, hpp, llvm_term {{ 24 : [64] }}, dp, llvm_term {{ `n : [64] }}];
+    let r = {{ ghashUpdate (y1, y0) hp data }};
+    llvm_points_to y1p (llvm_term {{ r.0 }});
+    llvm_points_to y0p (llvm_term {{ r.1 }});
+};
+
+let gz3 = w4_unint_z3 ["bmul64", "rev64", "ghashAcc", "ghashReduce", "ghashMul", "powerOps"];
+bmul64 <- gstep "bmul64" (llvm_verify m "bignum_bmul64_g6" [] true bmul64_spec z3_);
+rev64 <- gstep "rev64" (llvm_verify m "bignum_rev64_g6" [] true rev64_spec z3_);
+acc <- gstep "ghash_acc" (llvm_verify m "bignum_ghash_acc_g6_113" [bmul64, rev64] true acc_spec (w4_unint_z3 ["bmul64", "rev64"]));
+reduce <- gstep "ghash_reduce" (llvm_verify m "bignum_ghash_reduce_g6" [rev64] true reduce_spec (w4_unint_z3 ["rev64"]));
+mul <- gstep "ghash_mul" (llvm_verify m "bignum_ghash_mul_g6_112" [acc, reduce] true mul_spec (w4_unint_z3 ["ghashAcc", "ghashReduce"]));
+set_power <- gstep "ghash_set_power" (llvm_verify m "bignum_ghash_set_power_g6" [rev64] true set_power_spec (w4_unint_z3 ["rev64"]));
+
+// (gcm_ovs, per number of rounds: gcm_mul_h, gcm_finish, gcm_ghash at
+// aad_lens and data_lens, aes_ctr_xor at data_lens, gcm_encrypt and
+// gcm_decrypt at gcm_lens; gcm_inits, gcm_init for 16- and 32-byte keys:
+// proofs/gcm_nonce.saw and proofs/gcm_seal.saw use them.)
+// The lengths: TLS records' additional data (none, and TLS 1.2's 13 bytes)
+// and plaintexts around the block and four-block boundaries.
+let aad_lens = [0, 13];
+let data_lens = [0, 1, 16, 17, 64, 65, 128, 129];
+let gcm_lens = [(0, 0), (13, 0), (0, 1), (13, 1), (13, 16), (13, 17), (0, 64), (13, 64), (13, 65), (13, 128), (13, 129)];
+
+updates <- for [0, 13, 1, 16, 17, 64, 65, 128, 129] (\n ->
+    gstep (str_concat "ghash_update, bytes: " (show n)) (llvm_verify m "bignum_ghash_update_g6_126" [acc, reduce, mul] true (update_spec n) gz3));
+
+/* -- the counter mode ------------------------------------------------------------- */
+
+// ctr_increment(cb, 16, low32): inc32 when low32, else + 1 on all 128 bits.
+let inc_spec = do {
+    (cb, cbp) <- bytes_io "cb" 16;
+    llvm_execute_func [cbp, llvm_term {{ 16 : [64] }}, llvm_term {{ 1 : [8] }}];
+    llvm_points_to cbp (llvm_term {{ inc32 cb }});
+};
+// aes_ctr_add(hi, lo, n, low32, &lo'): hi'.
+let ctr_add_spec low32 = do {
+    hi <- llvm_fresh_var "hi" i64;
+    lo <- llvm_fresh_var "lo" i64;
+    n <- llvm_fresh_var "n" i64;
+    out <- llvm_alloc_aligned 1 i64;
+    llvm_execute_func [llvm_term hi, llvm_term lo, llvm_term n, llvm_term (if low32 then {{ 1 : [8] }} else {{ 0 : [8] }}), out];
+    let r = if low32 then {{ ctrAdd (hi, lo) n True }} else {{ ctrAdd (hi, lo) n False }};
+    llvm_points_to out (llvm_term {{ r.1 }});
+    llvm_return (llvm_term {{ r.0 }});
+};
+// aes_ctr_xor(k, cb, 16, data, n, low32): data ^= the keystream, cb moved.
+let ctr_xor_spec nr n low32 = do {
+    (sk, kp) <- aes_in nr;
+    (cb, cbp) <- bytes_io "cb" 16;
+    (data, dp) <- bytes_io "data" n;
+    llvm_execute_func [kp, cbp, llvm_term {{ 16 : [64] }}, dp, llvm_term {{ `n : [64] }}, llvm_term (if low32 then {{ 1 : [8] }} else {{ 0 : [8] }})];
+    let r = if low32 then {{ ctrXor`{nr, n} (take`{nr + 1} (split sk : [15]Planes)) cb data True }}
+                     else {{ ctrXor`{nr, n} (take`{nr + 1} (split sk : [15]Planes)) cb data False }};
+    llvm_points_to dp (llvm_term {{ r.0 }});
+    llvm_points_to cbp (llvm_term {{ r.1 }});
+};
+
+inc <- gstep "ctr_increment, low 32 bits" (llvm_verify m "bignum_ctr_increment_g6" [] true inc_spec z3_);
+ctr_add32 <- gstep "aes_ctr_add, low 32 bits" (llvm_verify m "bignum_aes_ctr_add_g6" [] true (ctr_add_spec true) z3_);
+let ovs_at nr = nth aes_ovs (eval_int {{ (`nr - 10) / 2 : [64] }});
+let enc4_at nr = nth (ovs_at nr) 3;
+let encb_at nr = nth (ovs_at nr) 5;
+let cz3 = w4_unint_z3 ["encrypt4", "bitslice", "unbitslice", "sboxN", "mix64", "ark", "round64", "shiftRows2"];
+ctr32 <- for [10, 14] (\nr -> for data_lens (\n ->
+    gstep (str_concat "aes_ctr_xor, low 32 bits, rounds and bytes: " (show (eval_int {{ `nr * 1000 + `n : [64] }})))
+      (llvm_verify m "bignum_aes_ctr_xor_g6_63" [enc4_at nr, bitslice, unbitslice, ctr_add32] true (ctr_xor_spec nr n true) cz3)));
+
+/* -- GCM ------------------------------------------------------------------------------ */
+
+// An AesGcm for the table-free code: the AES key as aes_in's (rounds nr,
+// sk any, hw 0), hp any 24 words, hw 0.
+let gcm_t = llvm_alias "struct.bignum_AesGcm_g6";
+let gcm_in nr = do {
+    sk <- llvm_fresh_var "sk" (llvm_array 120 i64);
+    hp <- llvm_fresh_var "hp" (llvm_array 24 i64);
+    g <- llvm_alloc_readonly_aligned 1 gcm_t;
+    let a = llvm_field g "aes_g";
+    llvm_points_to (llvm_field a "rounds_g") (llvm_term {{ `nr : [64] }});
+    llvm_points_to (llvm_field a "sk_g") (arr_val sk);
+    llvm_points_to (llvm_field a "hw_g") (llvm_term {{ 0 : [8] }});
+    llvm_points_to (llvm_field g "hp_g") (arr_val hp);
+    llvm_points_to (llvm_field g "hw_g") (llvm_term {{ 0 : [8] }});
+    return (sk, hp, g);
+};
+let sk_planes nr sk = {{ take`{nr + 1} (split sk : [15]Planes) }};
+// A 16-byte value returned in registers: two little-endian words.
+let ret16 x = llvm_return (llvm_term {{ [ld64 (take x), ld64 (drop x)] }});
+
+// gcm_j0(g, nonce, 12).
+let j0_spec nr = do {
+    (sk, hp, g) <- gcm_in nr;
+    (nonce, np) <- bytes_in "nonce" 12;
+    llvm_execute_func [g, np, llvm_term {{ 12 : [64] }}];
+    ret16 {{ j0Of nonce }};
+};
+// gcm_ghash(g, &y1, &y0, data, n) and gcm_mul_h(g, &y1, &y0).
+let ghash_spec nr n = do {
+    (sk, hp, g) <- gcm_in nr;
+    (y1, y1p) <- word_in "y1";
+    (y0, y0p) <- word_in "y0";
+    (data, dp) <- bytes_in "data" n;
+    llvm_execute_func [g, y1p, y0p, dp, llvm_term {{ `n : [64] }}];
+    let r = {{ ghashUpdate (y1, y0) hp data }};
+    llvm_points_to y1p (llvm_term {{ r.0 }});
+    llvm_points_to y0p (llvm_term {{ r.1 }});
+};
+let mul_h_spec nr = do {
+    (sk, hp, g) <- gcm_in nr;
+    (y1, y1p) <- word_in "y1";
+    (y0, y0p) <- word_in "y0";
+    llvm_execute_func [g, y1p, y0p];
+    let r = {{ ghashMul (y1, y0) (power hp 0) }};
+    llvm_points_to y1p (llvm_term {{ r.0 }});
+    llvm_points_to y0p (llvm_term {{ r.1 }});
+};
+// gcm_finish(g, j0, 16, y1, y0, aad_len, ct_len), lengths below 2^60.
+let finish_spec nr = do {
+    (sk, hp, g) <- gcm_in nr;
+    (j0, jp) <- bytes_in "j0" 16;
+    y1 <- llvm_fresh_var "y1" i64;
+    y0 <- llvm_fresh_var "y0" i64;
+    al <- llvm_fresh_var "al" i64;
+    cl <- llvm_fresh_var "cl" i64;
+    llvm_precond {{ al < 2 ^^ 60 /\ cl < 2 ^^ 60 }};
+    llvm_execute_func [g, jp, llvm_term {{ 16 : [64] }}, llvm_term y1, llvm_term y0, llvm_term al, llvm_term cl];
+    ret16 {{ gcmFinish (take`{nr + 1} (split sk : [15]Planes)) hp j0 (y1, y0) al cl }};
+};
+
+// goose's globals, as aes.saw keeps them (GCM_MAX is the one
+// gcm_encrypt and gcm_decrypt read).
+let gcm_globals = globals_pre;
+let gcm_globals_post = globals_post;
+
+// gcm_encrypt(g, nonce, 12, aad, a, data, n): data encrypted, the tag
+// returned.
+let encrypt_spec nr a n = do {
+    gcm_globals;
+    (sk, hp, g) <- gcm_in nr;
+    (nonce, np) <- bytes_in "nonce" 12;
+    (aad, ap) <- bytes_in "aad" a;
+    (data, dp) <- bytes_io "data" n;
+    llvm_execute_func [g, np, llvm_term {{ 12 : [64] }}, ap, llvm_term {{ `a : [64] }}, dp, llvm_term {{ `n : [64] }}];
+    let r = {{ gcmEncryptC`{nr, a, n} (take`{nr + 1} (split sk : [15]Planes)) hp nonce aad data }};
+    llvm_points_to dp (llvm_term {{ r.0 }});
+    gcm_globals_post;
+    ret16 {{ r.1 }};
+};
+// gcm_decrypt(g, nonce, 12, aad, a, data, n, tag, 16): true and data
+// decrypted when the tag matches; false and data zeroed when not.
+let decrypt_spec nr a n = do {
+    gcm_globals;
+    (sk, hp, g) <- gcm_in nr;
+    (nonce, np) <- bytes_in "nonce" 12;
+    (aad, ap) <- bytes_in "aad" a;
+    (data, dp) <- bytes_io "data" n;
+    (tag, tp) <- bytes_in "tag" 16;
+    llvm_execute_func [g, np, llvm_term {{ 12 : [64] }}, ap, llvm_term {{ `a : [64] }}, dp, llvm_term {{ `n : [64] }}, tp, llvm_term {{ 16 : [64] }}];
+    let r = {{ gcmDecryptC`{nr, a, n} (take`{nr + 1} (split sk : [15]Planes)) hp nonce aad data tag }};
+    llvm_points_to dp (llvm_term {{ r.1 }});
+    gcm_globals_post;
+    llvm_return (llvm_term {{ if r.0 then 1 else 0 : [8] }});
+};
+// ct_barrier_u32(v): ASSUMED to return v (an empty inline asm).
+let barrier_spec = do {
+    v <- llvm_fresh_var "v" i32;
+    llvm_execute_func [llvm_term v];
+    llvm_return (llvm_term v);
+};
+
+barrier <- llvm_unsafe_assume_spec m "bignum_ct_barrier_u32_g6" barrier_spec;
+let ghz3 = w4_unint_z3 ["ghashUpdate", "ghashMul", "encryptBlockSk", "encrypt4", "bitslice", "unbitslice"];
+gcm_ovs <- for [10, 14] (\nr -> do {
+    print (str_concat "== rounds: " (show nr));
+    j0 <- gstep "gcm_j0" (llvm_verify m "bignum_gcm_j0_g6_119" [] true (j0_spec nr) z3_);
+    ghashes <- for (concat aad_lens data_lens) (\n ->
+        gstep (str_concat "gcm_ghash, bytes: " (show n)) (llvm_verify m "bignum_gcm_ghash_g6_120" updates true (ghash_spec nr n) gz3));
+    mul_h <- gstep "gcm_mul_h" (llvm_verify m "bignum_gcm_mul_h_g6_129" [mul] true (mul_h_spec nr) gz3);
+    finish <- gstep "gcm_finish" (llvm_verify m "bignum_gcm_finish_g6_135" [mul_h, encb_at nr] true (finish_spec nr) ghz3);
+    let ctrs = nth ctr32 (eval_int {{ (`nr - 10) / 4 : [64] }});
+    encs <- for gcm_lens (\(a, n) ->
+        gstep (str_concat "gcm_encrypt, aad and data bytes: " (show (eval_int {{ `a * 1000 + `n : [64] }})))
+          (llvm_verify m "bignum_gcm_encrypt_g6_117" (concat [j0, inc, mul_h, finish] (concat ghashes ctrs)) true (encrypt_spec nr a n) ghz3));
+    decs <- for gcm_lens (\(a, n) ->
+        gstep (str_concat "gcm_decrypt, aad and data bytes: " (show (eval_int {{ `a * 1000 + `n : [64] }})))
+          (llvm_verify m "bignum_gcm_decrypt_g6_138" (concat [j0, inc, mul_h, finish, barrier] (concat ghashes ctrs)) true (decrypt_spec nr a n) ghz3));
+    return (mul_h, finish, ghashes, ctrs, encs, decs);
+});
+
+// gcm_init(key, len, out) for 16- and 32-byte keys: out.aes as aes_init
+// makes it, out.hp gcm_init's powers of H, out.hw 0. cpu::hardware_clmul()
+// ASSUMED false.
+let init_gcm_spec nk = do {
+    globals_pre;
+    (key, kp) <- bytes_in "key" (eval_int {{ 4 * `nk : [64] }});
+    out <- llvm_alloc_aligned 1 gcm_t;
+    llvm_execute_func [kp, llvm_term {{ 4 * `nk : [64] }}, out];
+    let a = llvm_field out "aes_g";
+    let sk = {{ keySchedule`{nk} key }};
+    llvm_points_to (llvm_field a "rounds_g") (llvm_term {{ `nk + 6 : [64] }});
+    llvm_points_to (llvm_field a "sk_g") (arr_val {{ join sk # zero : [120][64] }});
+    llvm_points_to (llvm_field a "hw_g") (llvm_term {{ 0 : [8] }});
+    llvm_points_to (llvm_field a "ek_g") (llvm_term {{ zero : [15][2][64] }});
+    llvm_points_to (llvm_field a "dk_g") (llvm_term {{ zero : [15][2][64] }});
+    llvm_points_to (llvm_field a "lk_g") (llvm_term {{ zero : [2][64] }});
+    llvm_points_to (llvm_field out "hp_g") (arr_val {{ gcmInitHp`{nk + 6} sk }});
+    llvm_points_to (llvm_field out "hw_g") (llvm_term {{ 0 : [8] }});
+    globals_post;
+};
+no_clmul <- llvm_unsafe_assume_spec m "cpu_hardware_clmul_g3" no_aes_spec;
+gcm_inits <- for [(4, 10), (8, 14)] (\(nk, nr) ->
+    gstep (str_concat "gcm_init, key words: " (show nk))
+      (llvm_verify m "bignum_gcm_init_g6" [nth init_ovs (eval_int {{ (`nk - 4) / 2 : [64] }}), encb_at nr, no_clmul, set_power, mul] true (init_gcm_spec nk)
+         (w4_unint_z3 ["keySchedule", "encryptBlockSk", "ghashMul", "powerOps"])));
+print "Proved: GHASH's pieces, ghash_update, aes_ctr_xor (inc32), gcm_init, gcm_encrypt and gcm_decrypt compute GcmImpl.cry's forms at the lengths above";

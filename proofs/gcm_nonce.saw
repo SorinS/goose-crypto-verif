@@ -1,0 +1,181 @@
+// AES-GCM with nonces other than 12 bytes (SP 800-38D Algorithm 4 step 2:
+// J0 = GHASH(IV || 0^(s+64) || [len(IV)]_64)), in C and at the Cryptol
+// level: gcm_j0's GHASH branch, gcm_encrypt and gcm_decrypt with 8- and
+// 16-byte nonces for AES-128 and AES-256 at (aad, data) lengths (0, 0)
+// and (13, 17) compute specs/GcmNonce.cry's forms (C, over
+// proofs/gcm.saw's overrides, included), and those are SP 800-38D's GCM-AE
+// and GCM-AD (GcmNonce.cry's GCM_AEH and GCM_ADH, GcmCopy's with the
+// general J0), which are cryptol-specs' GCM_AE and GCM_AD at those
+// lengths. The GHASH and AES theorems are cited from proofs/gcm_fips.saw
+// and proofs/aes_fips.saw.
+//
+// Build: GOOSE_FLAGS="--no-inline-fns -O0" scripts/bitcode.sh aes
+
+include "gcm.saw";
+import "../specs/GcmNonce.cry";
+import "../specs/GcmCopy.cry";
+import "../specs/GcmProof.cry";
+import "../specs/AesProof.cry" (planesBlocksL);
+import "../specs/cryptol-specs/Primitive/Symmetric/Cipher/Block/AES/Instantiations/AES128.cry" as A;
+import "../specs/cryptol-specs/Primitive/Symmetric/Cipher/Block/AES/Instantiations/AES256.cry" as A256;
+import "../specs/cryptol-specs/Primitive/Symmetric/Cipher/Authenticated/GCM/Instantiations/AES128_GCM.cry" as G;
+import "../specs/cryptol-specs/Primitive/Symmetric/Cipher/Authenticated/GCM/Instantiations/AES256_GCM.cry" as G256;
+
+let nonce_lens = [8, 16];
+let lens = [(0, 0), (13, 17)];
+
+/* -- the C ------------------------------------------------------------------------------- */
+
+// ghash_update and gcm_ghash at 8 bytes (16 is among gcm.saw's).
+upd8 <- gstep "ghash_update, bytes: 8" (llvm_verify m "bignum_ghash_update_g6_126" [acc, reduce, mul] true (update_spec 8) gz3);
+
+// gcm_j0(g, nonce, k), k not 12.
+let j0n_spec nr k = do {
+    (sk, hp, g) <- gcm_in nr;
+    (nonce, np) <- bytes_in "nonce" k;
+    llvm_execute_func [g, np, llvm_term {{ `k : [64] }}];
+    ret16 {{ j0Hash hp nonce }};
+};
+let encn_spec nr k a n = do {
+    gcm_globals;
+    (sk, hp, g) <- gcm_in nr;
+    (nonce, np) <- bytes_in "nonce" k;
+    (aad, ap) <- bytes_in "aad" a;
+    (data, dp) <- bytes_io "data" n;
+    llvm_execute_func [g, np, llvm_term {{ `k : [64] }}, ap, llvm_term {{ `a : [64] }}, dp, llvm_term {{ `n : [64] }}];
+    let r = {{ gcmEncryptN`{nr, k, a, n} (take`{nr + 1} (split sk : [15]Planes)) hp nonce aad data }};
+    llvm_points_to dp (llvm_term {{ r.0 }});
+    gcm_globals_post;
+    ret16 {{ r.1 }};
+};
+let decn_spec nr k a n = do {
+    gcm_globals;
+    (sk, hp, g) <- gcm_in nr;
+    (nonce, np) <- bytes_in "nonce" k;
+    (aad, ap) <- bytes_in "aad" a;
+    (data, dp) <- bytes_io "data" n;
+    (tag, tp) <- bytes_in "tag" 16;
+    llvm_execute_func [g, np, llvm_term {{ `k : [64] }}, ap, llvm_term {{ `a : [64] }}, dp, llvm_term {{ `n : [64] }}, tp, llvm_term {{ 16 : [64] }}];
+    let r = {{ gcmDecryptN`{nr, k, a, n} (take`{nr + 1} (split sk : [15]Planes)) hp nonce aad data tag }};
+    llvm_points_to dp (llvm_term {{ r.1 }});
+    gcm_globals_post;
+    llvm_return (llvm_term {{ if r.0 then 1 else 0 : [8] }});
+};
+
+for [10, 14] (\nr -> do {
+    let (mul_h, finish, ghashes, ctrs, encs, decs) = nth gcm_ovs (eval_int {{ (`nr - 10) / 4 : [64] }});
+    gh8 <- gstep "gcm_ghash, bytes: 8" (llvm_verify m "bignum_gcm_ghash_g6_120" [upd8] true (ghash_spec nr 8) gz3);
+    let ghs = concat [gh8] ghashes;
+    j0s <- for nonce_lens (\k ->
+        gstep (str_concat "gcm_j0, nonce bytes: " (show k)) (llvm_verify m "bignum_gcm_j0_g6_119" (concat [mul_h] ghs) true (j0n_spec nr k) ghz3));
+    for nonce_lens (\k -> for lens (\(a, n) -> do {
+        let l = show (eval_int {{ `nr * 1000000 + `k * 10000 + `a * 100 + `n : [64] }});
+        gstep (str_concat "gcm_encrypt, rounds, nonce, aad, data: " l)
+          (llvm_verify m "bignum_gcm_encrypt_g6_117" (concat (concat j0s [inc, mul_h, finish]) (concat ghs ctrs)) true (encn_spec nr k a n) ghz3);
+        gstep (str_concat "gcm_decrypt, rounds, nonce, aad, data: " l)
+          (llvm_verify m "bignum_gcm_decrypt_g6_138" (concat (concat j0s [inc, mul_h, finish, barrier]) (concat ghs ctrs)) true (decn_spec nr k a n) ghz3);
+        return ();
+    }));
+    return ();
+});
+
+/* -- SP 800-38D --------------------------------------------------------------------------- */
+
+let fstep name tac goal = do { print (str_concat "-- " name); time (prove_print tac goal); };
+let cite file goal = prove_print (admit file) goal;
+let eqn name t = beta_reduce_term (unfold_term [name] t);
+mul_l <- cite "proofs/gcm_fips.saw: ghash_mul on H's operands is the product" (eqn "mulL" {{ mulL }});
+power_l <- cite "proofs/gcm_fips.saw: gcm_finish's power is H's operands" (eqn "powerL" {{ powerL }});
+g1 <- cite "proofs/gcm_fips.saw: a block against H is Horner's rule" (eqn "ghash1L" {{ ghash1L }});
+let upd_cited n = cite (str_concat "proofs/gcm_fips.saw: ghash_update is Horner's rule, bytes: " (show n))
+  {{ \y h1 h0 (data : [n][8]) -> ghashUpdate y (gcmPowers h1 h0) data == hornerP y (h1, h0) (padBlocks data) }};
+u0 <- upd_cited 0;
+u13 <- upd_cited 13;
+u16 <- upd_cited 16;
+u17 <- upd_cited 17;
+u8 <- fstep "ghash_update is Horner's rule, bytes: 8" (do {
+    unfolding ["ghashUpdate"];
+    simplify (cryptol_ss ());
+    simplify (addsimps [g1] empty_ss);
+    w4_unint_z3 ["dotP", "gcmPowers"];
+  }) {{ \y h1 h0 (data : [8][8]) -> ghashUpdate y (gcmPowers h1 h0) data == hornerP y (h1, h0) (padBlocks data) }};
+let update_at n = if eval_bool {{ `n == (0 : [64]) }} then u0 else if eval_bool {{ `n == (8 : [64]) }} then u8
+                  else if eval_bool {{ `n == (13 : [64]) }} then u13 else if eval_bool {{ `n == (16 : [64]) }} then u16 else u17;
+aes4_128 <- cite "proofs/aes_fips.saw: aes_encrypt4 on four blocks is FIPS 197's encryption of each, AES-128"
+  {{ \(key : [16][8]) bs -> unbitslice (encrypt4`{10} (keySchedule`{4} key) (bitslice (loadPlanes bs))) == loadPlanes [ split (A::encrypt (join key) (join b)) | b <- bs ] }};
+blk_128 <- cite "proofs/aes_fips.saw: aes_encrypt_block's form is FIPS 197's encryption, AES-128"
+  {{ \(key : [16][8]) blk -> encryptBlockSk`{10} (keySchedule`{4} key) blk == split (A::encrypt (join key) (join blk)) }};
+aes4_256 <- cite "proofs/aes_fips.saw: aes_encrypt4 on four blocks is FIPS 197's encryption of each, AES-256"
+  {{ \(key : [32][8]) bs -> unbitslice (encrypt4`{14} (keySchedule`{8} key) (bitslice (loadPlanes bs))) == loadPlanes [ split (A256::encrypt (join key) (join b)) | b <- bs ] }};
+blk_256 <- cite "proofs/aes_fips.saw: aes_encrypt_block's form is FIPS 197's encryption, AES-256"
+  {{ \(key : [32][8]) blk -> encryptBlockSk`{14} (keySchedule`{8} key) blk == split (A256::encrypt (join key) (join blk)) }};
+planes_blocks <- cite "proofs/aes_fips.saw: four blocks read back" (eqn "planesBlocksL" {{ planesBlocksL }});
+
+// As proofs/gcm_fips.saw's gcm_step, with J0 from the nonce's GHASH (its
+// ghash_update and product as hypotheses too).
+let nonce_step name nr nk k a n aes4 blk enc enc_n decrypt goal = fstep name (do {
+    key <- goal_intro "key";
+    nonce <- goal_intro "nonce";
+    aad <- goal_intro "aad";
+    data <- goal_intro "data";
+    if decrypt then do { goal_intro "tag"; return (); } else return ();
+    let sk = {{ keySchedule`{nk} key }};
+    let h = {{ encryptBlockSk`{nr} sk zero }};
+    let h1 = {{ ldBe64 (take h) }};
+    let h0 = {{ ldBe64 (drop h) }};
+    let y0 = {{ (0, 0) : ([64], [64]) }};
+    let yn = {{ ghashUpdate y0 (gcmPowers h1 h0) nonce }};
+    let j0 = {{ j0Hash (gcmPowers h1 h0) nonce }};
+    let c = {{ (ldBe64 (take (inc32 j0)), ldBe64 (drop (inc32 j0))) }};
+    goal_insert_and_specialize blk [key, {{ zero : [16][8] }}];
+    goal_insert_and_specialize blk [key, j0];
+    let np = eval_int {{ (`n + 63) / 64 : [64] }};
+    for (eval_list {{ [0 .. np] : [_][64] }}) (\t -> do {
+        let bs = {{ ctrBlocks (ctrAdd c (4 * t) True) True }};
+        goal_insert_and_specialize aes4 [key, bs];
+        goal_insert_and_specialize planes_blocks [{{ [ split (enc (join key) (join b)) | b <- bs ] : [4][16][8] }}];
+        return ();
+    });
+    let y1 = {{ ghashUpdate y0 (gcmPowers h1 h0) aad }};
+    let ct = if decrypt then data else {{ (ctrXor`{nr, n} sk (inc32 j0) data True).0 }};
+    let y2 = {{ ghashUpdate y1 (gcmPowers h1 h0) ct }};
+    goal_insert_and_specialize (update_at k) [y0, h1, h0, nonce];
+    goal_insert_and_specialize (update_at a) [y0, h1, h0, aad];
+    goal_insert_and_specialize (update_at n) [y1, h1, h0, ct];
+    goal_insert_and_specialize power_l [h1, h0];
+    goal_insert_and_specialize mul_l [{{ (yn.0, yn.1 ^ `k * 8) : ([64], [64]) }}, h1, h0];
+    goal_insert_and_specialize mul_l [{{ (y2.0 ^ `a * 8, y2.1 ^ `n * 8) : ([64], [64]) }}, h1, h0];
+    w4_unint_z3 ["dot", enc_n, "encrypt4", "bitslice", "unbitslice", "keySchedule", "loadPlanes", "planesBlocks",
+                 "encryptBlockSk", "ghashUpdate", "gcmPowers", "ghashMul", "power", "powerOps"];
+  }) goal;
+
+for nonce_lens (\k -> for lens (\(a, n) -> do {
+    let l = show (eval_int {{ `k * 10000 + `a * 100 + `n : [64] }});
+    nonce_step (str_concat "AES-128-GCM encryption is GCM-AE, nonce, aad, data: " l) 10 4 k a n aes4_128 blk_128 {{ A::encrypt }} "A::encrypt" false
+      {{ \(key : [16][8]) (nonce : [k][8]) (aad : [a][8]) (data : [n][8]) ->
+           gcmEncryptN`{10, k, a, n} (keySchedule`{4} key) (gcmInitHp (keySchedule`{4} key)) nonce aad data
+             == (\r -> (split r.0, split r.1)) (GCM_AEH (A::encrypt (join key)) (join nonce) (join data) (join aad)) }};
+    nonce_step (str_concat "AES-128-GCM decryption is GCM-AD, nonce, aad, data: " l) 10 4 k a n aes4_128 blk_128 {{ A::encrypt }} "A::encrypt" true
+      {{ \(key : [16][8]) (nonce : [k][8]) (aad : [a][8]) (data : [n][8]) tag ->
+           gcmDecryptN`{10, k, a, n} (keySchedule`{4} key) (gcmInitHp (keySchedule`{4} key)) nonce aad data tag
+             == (\r -> (r.0, if r.0 then split r.1 else zero)) (GCM_ADH (A::encrypt (join key)) (join nonce) (join data) (join aad) (join tag)) }};
+    nonce_step (str_concat "AES-256-GCM encryption is GCM-AE, nonce, aad, data: " l) 14 8 k a n aes4_256 blk_256 {{ A256::encrypt }} "A256::encrypt" false
+      {{ \(key : [32][8]) (nonce : [k][8]) (aad : [a][8]) (data : [n][8]) ->
+           gcmEncryptN`{14, k, a, n} (keySchedule`{8} key) (gcmInitHp (keySchedule`{8} key)) nonce aad data
+             == (\r -> (split r.0, split r.1)) (GCM_AEH (A256::encrypt (join key)) (join nonce) (join data) (join aad)) }};
+    nonce_step (str_concat "AES-256-GCM decryption is GCM-AD, nonce, aad, data: " l) 14 8 k a n aes4_256 blk_256 {{ A256::encrypt }} "A256::encrypt" true
+      {{ \(key : [32][8]) (nonce : [k][8]) (aad : [a][8]) (data : [n][8]) tag ->
+           gcmDecryptN`{14, k, a, n} (keySchedule`{8} key) (gcmInitHp (keySchedule`{8} key)) nonce aad data tag
+             == (\r -> (r.0, if r.0 then split r.1 else zero)) (GCM_ADH (A256::encrypt (join key)) (join nonce) (join data) (join aad) (join tag)) }};
+    // The copy with the general J0 is cryptol-specs'.
+    fstep (str_concat "GCM_AEH is cryptol-specs' GCM-AE, AES-128, nonce, aad, data: " l) (w4_unint_z3 ["A::encrypt"])
+      {{ \k (iv : [8 * k]) (p : [8 * n]) (aad : [8 * a]) -> GCM_AEH (A::encrypt k) iv p aad == G::GCM_AE`{T = 128} k iv p aad }};
+    fstep (str_concat "GCM_ADH is cryptol-specs' GCM-AD, AES-128, nonce, aad, data: " l) (w4_unint_z3 ["A::encrypt"])
+      {{ \k (iv : [8 * k]) (c : [8 * n]) (aad : [8 * a]) t -> agrees (G::GCM_AD`{T = 128} k iv c aad t) (GCM_ADH (A::encrypt k) iv c aad t) }};
+    fstep (str_concat "GCM_AEH is cryptol-specs' GCM-AE, AES-256, nonce, aad, data: " l) (w4_unint_z3 ["A256::encrypt"])
+      {{ \k (iv : [8 * k]) (p : [8 * n]) (aad : [8 * a]) -> GCM_AEH (A256::encrypt k) iv p aad == G256::GCM_AE`{T = 128} k iv p aad }};
+    fstep (str_concat "GCM_ADH is cryptol-specs' GCM-AD, AES-256, nonce, aad, data: " l) (w4_unint_z3 ["A256::encrypt"])
+      {{ \k (iv : [8 * k]) (c : [8 * n]) (aad : [8 * a]) t -> agrees (G256::GCM_AD`{T = 128} k iv c aad t) (GCM_ADH (A256::encrypt k) iv c aad t) }};
+    return ();
+}));
+print "Proved: AES-128/256-GCM with 8- and 16-byte nonces (gcm_j0's GHASH branch) are SP 800-38D's GCM-AE and GCM-AD (cryptol-specs') at the lengths above";
