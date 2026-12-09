@@ -165,3 +165,26 @@ lowStep s i = lowVal s (i + 1) == lowVal s i + (if s ! i then 2 ^^ i else 0) /\ 
 // point_mul stands for its own affine point.
 pmSelf : [256] -> Aff -> Bit
 pmSelf s a = onCurve a ==> rep (pointMul s (ext a)) (affOf (pointMul s (ext a)))
+
+// Normal forms: the solvers' Z p values, made canonical.
+nrm : Aff -> Aff
+nrm (x, y) = (fromInteger (fromZ x), fromInteger (fromZ y))
+
+// O + b = b, any b on the curve (as [0] a + b).
+zeroAdd : Aff -> Aff -> Bit
+zeroAdd a b = onCurve b ==> affAdd (mulAff 0 a) b == b
+
+// point_equal of two scaled points (Z != 0), the points given by normal
+// forms.
+peRepN : Z P -> Z P -> Integer -> Integer -> Integer -> Integer -> Bit
+peRepN z1 z2 i1 j1 i2 j2 = (z1 != 0 /\ z2 != 0) ==> (pointEqual (scale a z1) (scale b z2) == (a == b))
+  where
+    a = (fromInteger i1, fromInteger j1) : Aff
+    b = (fromInteger i2, fromInteger j2) : Aff
+
+nrmE : ExtZ -> ExtZ
+nrmE (x, y, z, t) = (fromInteger (fromZ x), fromInteger (fromZ y), fromInteger (fromZ z), fromInteger (fromZ t))
+
+// The equation, for points given by normal forms.
+eqAlgN : Integer -> Integer -> Integer -> Integer -> Integer -> Integer -> Integer -> Integer -> Bit
+eqAlgN ai aj bi bj ri rj k s = eqAlg (fromInteger ai, fromInteger aj) (fromInteger bi, fromInteger bj) (fromInteger ri, fromInteger rj) k s
