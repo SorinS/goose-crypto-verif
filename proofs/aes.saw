@@ -187,13 +187,19 @@ let no_aes_spec = do {
     llvm_return (llvm_term {{ 0 : [8] }});
 };
 
-// goose's globals: AES_RCON is the one aes_init reads.
+// goose's globals: AES_RCON (aes_init reads it) and GCM_MAX (the GCM
+// functions do); every spec that has the globals keeps both, as SAW havocs
+// the rest of an allocation an override does not restate.
 let glob f = llvm_field (llvm_global "gs_globals_main") f;
 let globals_pre = do {
     llvm_alloc_global "gs_globals_main";
     llvm_points_to (llvm_field (glob "bignum_AES_RCON_g6") "e") (llvm_term {{ AES_RCON }});
+    llvm_points_to (glob "bignum_GCM_MAX_g6") (llvm_term {{ 68719476704 : [64] }});
 };
-let globals_post = llvm_points_to (llvm_field (glob "bignum_AES_RCON_g6") "e") (llvm_term {{ AES_RCON }});
+let globals_post = do {
+    llvm_points_to (llvm_field (glob "bignum_AES_RCON_g6") "e") (llvm_term {{ AES_RCON }});
+    llvm_points_to (glob "bignum_GCM_MAX_g6") (llvm_term {{ 68719476704 : [64] }});
+};
 
 // aes_init(key, len, out) for a 4 nk-byte key: rounds nk + 6, sk the
 // round keys' planes then zeros, hw 0, ek, dk and lk zero.

@@ -1,10 +1,13 @@
 // AES-CTR (SP 800-38A §6.5) in C and at the Cryptol level: goose-crypto's
 // aes_ctr (the counter block the whole 16 bytes, big-endian, over the
-// bitsliced aes_ctr_xor, four blocks a pass) at 16 to 128 bytes, for
-// AES-128 and AES-256, computes specs/GcmImpl.cry's ctrXor (C, over the
-// AES overrides of proofs/aes.saw, included), and that is cryptol-specs'
-// CTR encryption (whole blocks: cryptol-specs' CTR takes no partial
-// block), AES through aes_fips' theorems (cited).
+// bitsliced aes_ctr_xor, four blocks a pass) at 1 to 129 bytes (ten
+// lengths around the block and pass boundaries), for AES-128 and AES-256,
+// computes specs/GcmImpl.cry's ctrXor (C, over the AES overrides of
+// proofs/aes.saw, included), and that is cryptol-specs' CTR encryption:
+// cryptol-specs' CTR takes whole blocks, so a message is zero-padded to
+// whole blocks and the result cut to its length, which is SP 800-38A's
+// rule for a partial last block (its keystream block's leading bytes). AES
+// through aes_fips' theorems (cited).
 //
 // Build: GOOSE_FLAGS="--no-inline-fns -O0" scripts/bitcode.sh aes
 
@@ -22,7 +25,7 @@ let bytes_io name n = do {
     llvm_points_to p (llvm_term x);
     return (x, p);
 };
-let lens = [16, 32, 64, 80, 128];
+let lens = [1, 15, 16, 17, 32, 64, 65, 80, 128, 129];
 
 /* -- the C ------------------------------------------------------------------------------ */
 
@@ -61,7 +64,7 @@ let cz3 = w4_unint_z3 ["encrypt4", "bitslice", "unbitslice"];
 for [10, 14] (\nr -> for lens (\n -> do {
     let l = show (eval_int {{ `nr * 1000 + `n : [64] }});
     xor <- step (str_concat "aes_ctr_xor, 128-bit counter, rounds and bytes: " l)
-      (llvm_verify m "bignum_aes_ctr_xor_g6" [nth (nth aes_ovs (eval_int {{ (`nr - 10) / 2 : [64] }})) 3, bitslice, unbitslice, ctr_add] true (ctr_xor_spec nr n) cz3);
+      (llvm_verify m "bignum_aes_ctr_xor_g6_63" [nth (nth aes_ovs (eval_int {{ (`nr - 10) / 2 : [64] }})) 3, bitslice, unbitslice, ctr_add] true (ctr_xor_spec nr n) cz3);
     step (str_concat "aes_ctr, rounds and bytes: " l) (llvm_verify m "bignum_aes_ctr_g6" [xor] true (ctr_spec nr n) (w4_unint_z3 ["ctrXor"]));
     return ();
 }));
@@ -95,9 +98,9 @@ let ctr_fips nr nk n aes4 enc enc_n spec = fstep (str_concat "aes_ctr's form is 
   }) spec;
 for lens (\n -> do {
     ctr_fips 10 4 n aes4_128 {{ A::encrypt }} "A::encrypt"
-      {{ \(key : [16][8]) iv (data : [n][8]) -> join (ctrXor`{10, n} (keySchedule`{4} key) iv data False).0 == join (CTR128::encrypt (join key) (join iv) (split (join data))) }};
+      {{ \(key : [16][8]) iv (data : [n][8]) -> join (ctrXor`{10, n} (keySchedule`{4} key) iv data False).0 == take (join (CTR128::encrypt (join key) (join iv) (split (join (data # zero : [16 * (n /^ 16)][8]))))) }};
     ctr_fips 14 8 n aes4_256 {{ A256::encrypt }} "A256::encrypt"
-      {{ \(key : [32][8]) iv (data : [n][8]) -> join (ctrXor`{14, n} (keySchedule`{8} key) iv data False).0 == join (CTR256::encrypt (join key) (join iv) (split (join data))) }};
+      {{ \(key : [32][8]) iv (data : [n][8]) -> join (ctrXor`{14, n} (keySchedule`{8} key) iv data False).0 == take (join (CTR256::encrypt (join key) (join iv) (split (join (data # zero : [16 * (n /^ 16)][8]))))) }};
     return ();
 });
-print "Proved: aes_ctr (AES-128, AES-256) at 16, 32, 64, 80, 128 bytes is SP 800-38A CTR encryption (cryptol-specs')";
+print "Proved: aes_ctr (AES-128, AES-256) at 1 to 129 bytes is SP 800-38A CTR encryption (cryptol-specs', partial blocks by padding)";

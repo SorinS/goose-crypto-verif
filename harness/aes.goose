@@ -53,3 +53,17 @@ export "verif_gcm_encrypt" fn gcm_encrypt(g: const bignum::AesGcm&, nonce: const
 export "verif_gcm_decrypt" fn gcm_decrypt(g: const bignum::AesGcm&, nonce: const u8[:], aad: const u8[:], data: u8[:], tag: const u8[:]) -> bool {
     return bignum::gcm_decrypt(g, nonce, aad, data, tag);
 }
+
+// The one-shot forms TLS calls: the ciphertext and the tag into out
+// (plaintext length + 16 bytes), and back (out takes the plaintext; false
+// and out untouched when refused).
+export "verif_aes_gcm_seal" fn gcm_seal(key: const u8[:], nonce: const u8[:], aad: const u8[:], pt: const u8[:], out: u8[:]) {
+    let s = bignum::aes_gcm_seal(key, nonce, aad, pt);
+    for i in out.len { out[i] = s[i]; }
+}
+export "verif_aes_gcm_open" fn gcm_open(key: const u8[:], nonce: const u8[:], aad: const u8[:], sealed: const u8[:], out: u8[:]) -> bool {
+    let p, ok = bignum::aes_gcm_open(key, nonce, aad, sealed);
+    if !ok { return false; }
+    for i in out.len { out[i] = p[i]; }
+    return true;
+}
