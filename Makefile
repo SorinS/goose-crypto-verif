@@ -197,14 +197,14 @@ list:
 	row p521_mul         $(call group,p521_mul)         "5 min"    "P-521's scalar multiplications fx_mul_jac, fx_mul_base_jac (the comb) and the vartime additions (C) against their limb forms"; \
 	row p521_scalar      $(call group,p521_scalar)      "28 min"   "P-521's scalar loops (Cryptol): Booth's recoding exact, the windows' and the comb's multiples, no p = q but where handled"; \
 	row p521_mul2        $(call group,p521_mul2)        "hours"    "P-521's ec_wnaf_vartime and fx_mul2_jac_vartime (C), a loop pass at a time, against their Cryptol forms"; \
-	row p521_smul        $(call group,p521_smul)        "not run"  "P-521's fx_mul_jac and fx_mul_base_jac (Cryptol) are [s]P (s < 2^521) and [s]G (s < n) in the group, given fermat, multiples, orderN"; \
+	row p521_smul        $(call group,p521_smul)        "2 h 22 min" "P-521's fx_mul_jac and fx_mul_base_jac (Cryptol) are [s]P (s < 2^521) and [s]G (s < n) in the group, given fermat, multiples, orderN"; \
 	row p521_wnaf        $(call group,p521_wnaf)        "not run"  "P-521's NAF (Cryptol): digits 0 or odd in [-15, 15], and for a scalar below 2^521 their weighted sum the scalar"; \
 	row p521_wnaf_value  $(call group,p521_wnaf_value)  "not run"  "P-521's NAF (Cryptol): the digits weighted are the scalar, in Integer, for a scalar below 2^521"; \
 	row p521_ecdh        $(call group,p521_ecdh)        "9 min"    "P-521's ecdh_shared_into (C) against its Cryptol form, given mulInt and ct_barrier_u32"; \
 	row p521_ecdh_fips   $(call group,p521_ecdh_fips)   "40 s"    "P-521 ECDH (Cryptol) against SEC 1 / SP 800-56A with the key checks, given fermat, multiples, orderN"; \
 	row p521_ninv        $(call group,p521_ninv)        "2 min"   "P-521 mod n (Cryptol): fx_pow at n - 2 (flag clear, 131 windows) is x^(n - 2) mod n, nmul is a b mod n, given mulInt"; \
 	row p521_ecdsa       $(call group,p521_ecdsa)       "5 min"   "P-521's ecdsa_verify_digest (C) against its Cryptol form, fx_mul2_jac_vartime cited from p521_mul2, given mulInt and ct_barrier_u32"; \
-	row p521_ecdsa_fips  $(call group,p521_ecdsa_fips)  "not run"  "P-521 ECDSA verification (Cryptol) against FIPS 186-5, given cyclic, multiples, orderN (and fermat, mulInt through citations)"; \
+	row p521_ecdsa_fips  $(call group,p521_ecdsa_fips)  "57 min"  "P-521 ECDSA verification (Cryptol) against FIPS 186-5, given cyclic, multiples, orderN (and fermat, mulInt through citations)"; \
 	row p521_curve       $(call group,p521_curve)       "1 min"    "P-521's ec_build_p521 (C) makes the curve structure the ECDH proof takes, given ct_barrier_u32"; \
 	row p521_prime       $(call group,p521_prime)       "1 min"    "P-521's p prime (a Pocklington certificate) and n prime (an elliptic-curve primality certificate), G on the curve, n G = inf, Hasse's window (by evaluation)"; \
 	row p384_prime       $(call group,p384_prime)       "25 s"     "P-384's p and n prime (Pocklington certificates), n G = inf, Hasse's window (by evaluation)"; \
