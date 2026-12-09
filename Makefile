@@ -170,11 +170,11 @@ list:
 	row p384_curve       $(call group,p384_curve)       "1 min"     "P-384's ec_build_p384 (C) makes the curve structure the ECDH proofs take, given ct_barrier_u32"; \
 	row p384_ninv        $(call group,p384_ninv)        "2 min"     "P-384's arithmetic mod n for ECDSA (Cryptol): fx_pow at n - 2 is x^(n - 2) mod n, nmul a b mod n"; \
 	row p521_field       $(call group,p521_field)       "30 s"     "P-521's field arithmetic (p521_mul, p521_sqr, p521_fold, fx_add_mod, fx_sub_mod at u64[9]), conversions (C) against their limb forms (not yet Z p)"; \
-	row p384_prime       $(call group,p384_prime)       "15 s"     "P-384's p and n prime (Pocklington certificates), n G = inf, Hasse's window (by evaluation)"; \
+	row p384_prime       $(call group,p384_prime)       "25 s"     "P-384's p and n prime (Pocklington certificates), n G = inf, Hasse's window (by evaluation)"; \
 	row p384_mul         $(call group,p384_mul)         "15 min"     "P-384's scalar multiplications fx_mul_jac, fx_mul_base_jac (the comb) and the vartime additions (C) against their limb forms; the recodings exact"; \
 	row p384_smul        $(call group,p384_smul)        "21 min"     "P-384's fx_mul_jac and fx_mul_base_jac (Cryptol) are [s]P and [s]G in the group, given fermat, multiples, orderN"; \
 	row p384_ecdh        $(call group,p384_ecdh)        "10 min"     "P-384's ecdh_shared_into (C) against its Cryptol form, given mulInt and ct_barrier_u32"; \
-	row p384_ecdh_fips   $(call group,p384_ecdh_fips)   "4 min"     "P-384 ECDH (Cryptol) against SEC 1 / SP 800-56A with the key checks, given fermat, multiples, orderN"
+	row p384_ecdh_fips   $(call group,p384_ecdh_fips)   "6 min"     "P-384 ECDH (Cryptol) against SEC 1 / SP 800-56A with the key checks, given fermat, multiples, orderN"
 
 status:
 	@for p in $(PROOFS); do \
