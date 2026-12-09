@@ -1,8 +1,28 @@
 // ed25519_sign with the empty message, on its own (proofs/ed25519_sign.saw
-// covers the other lengths; this goal took longer than all of them).
+// covers the other lengths). The message's pointer is one readable byte
+// here, not any pointer: with any pointer, SAW did not finish matching
+// ed_hram's two specifications at its first call (the one for R || A
+// reads 32 bytes at the message's pointer; SAW was killed for memory
+// after 50 minutes on Linux, 2026-12-09).
 //
 // Build: GOOSE_FLAGS="--no-inline-fns -O0" scripts/bitcode.sh ed25519d
 
 include "ed25519_sign_common.saw";
-sign_at 0;
-print "Proved: the C of ed25519_sign computes signL for the empty message (as proofs/ed25519_sign.saw at the other lengths)";
+
+let sign0_spec = do {
+    (soft, tab, bn, bn128) <- frame_pre;
+    (stks, bufs) <- stacks 4 4096;
+    (seed, sp) <- scalar_in "seed";
+    mp <- llvm_alloc_readonly_aligned 1 (llvm_array 1 byte);
+    out <- llvm_alloc_aligned 1 (llvm_alias "struct.a64_u8");
+    llvm_execute_func [out, sp, llvm_term {{ 32 : [64] }}, mp, llvm_term {{ 0 : [64] }}, llvm_term {{ 0 : [64] }}];
+    frame_post soft tab bn bn128;
+    stacks_post 4 stks bufs;
+    llvm_points_to (llvm_field out "e") (llvm_term {{ signL tab seed (zero : [0][8]) }});
+};
+h1 <- hram_at 32 0 0;
+h2 <- hram_at 32 32 0;
+cstep "ed25519_sign, the empty message" (llvm_verify md "bignum_ed25519_sign_g6"
+    (concat [sexpand, smulbase, denc, h1, h2, smuladd] sred) true sign0_spec
+    (do { goal_eval_unint top_un; w4_unint_z3 top_un; }));
+print "Proved: the C of ed25519_sign computes signL for the empty message (as proofs/ed25519_sign.saw at the other lengths), its pointer one readable byte";

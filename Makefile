@@ -148,7 +148,7 @@ list:
 	row ed25519_sign_rfc3 $(call group,ed25519_sign_rfc3) "1 h 25 min" "The same, messages of 224 to 335 bytes"; \
 	row ed25519_sign_rfc4 $(call group,ed25519_sign_rfc4) "1 h 25 min" "The same, messages of 336 to 447 bytes"; \
 	row ed25519_verify   $(call group,ed25519_verify)   "8 min"    "Ed25519's ed25519_public_key (C) against its form, and ed25519_verify's refusals (C), RFC 8032 §5.1.7's, given mulInt and memcmp"; \
-	row ed25519_sign0    $(call group,ed25519_sign0)    "?"        "Ed25519's ed25519_sign (C) with the empty message, as ed25519_sign at the others"; \
+	row ed25519_sign0    $(call group,ed25519_sign0)    "10 min"     "Ed25519's ed25519_sign (C) with the empty message, as ed25519_sign at the others"; \
 	row ed25519_straus_skip $(call group,ed25519_straus_skip) "1 h 55 min"  "Ed25519's ed_double_mul_tab_vartime (C): its skip of the leading zero digits and the whole function, from ed25519_straus's main loop (cited), given mulInt"; \
 	row ed25519_straus_group $(call group,ed25519_straus_group) "1 h 35 min" "Ed25519's double multiplication (Cryptol) stands for [c n] a + [m] b, given fieldInv, complete, groupHom and groupLaw"; \
 	row ed25519_naf      $(call group,ed25519_naf)      "49 min"   "Ed25519's ed_naf_vartime (C), widths 5 and 8, against its scan's states, its loop a position at a time"; \
