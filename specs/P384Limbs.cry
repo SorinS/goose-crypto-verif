@@ -1,0 +1,31 @@
+/*
+ * P-384's field arithmetic as goose-crypto computes it (bignum/ec.goose's
+ * fixed-width engine at T = u64[6]): an element of GF(p), p = 2^384 -
+ * 2^128 - 2^96 + 2^32 - 1, in six 64-bit limbs, little-endian, in
+ * Montgomery form with R = 2^384. P-384 has no reduction of its own (its
+ * curve's special flag is clear): fxm is fx_mont, mont.goose's mont_mul64
+ * at six limbs (MontLimbs.cry's montMul64), fxq is fx_sqr, mont_sqr64 at
+ * six limbs (montSqr64), with -1/p mod 2^64; fxa and fxs are fx_add_mod
+ * and fx_sub_mod (EcLimbs.cry's fxAdd, fxSub) with p.
+ */
+module P384Limbs where
+
+import MontLimbs (montMul64, montSqr64)
+import EcLimbs
+
+type Fe = [6][64]
+
+// P-384's p as the engine's limbs (the curve's c.p loaded as 64-bit limbs).
+pLimbs : Fe
+pLimbs = [0x00000000ffffffff, 0xffffffff00000000, 0xfffffffffffffffe, 0xffffffffffffffff, 0xffffffffffffffff, 0xffffffffffffffff]
+
+// -1/p mod 2^64 (the curve's mont_m0i64(c.p)).
+p0i : [64]
+p0i = 0x0000000100000001
+
+// fxm, fxq: a b / R mod p and a^2 / R mod p.
+p384Mul : Fe -> Fe -> Fe
+p384Mul a b = montMul64 a b pLimbs p0i
+
+p384Sqr : Fe -> Fe
+p384Sqr a = montSqr64 a pLimbs p0i
