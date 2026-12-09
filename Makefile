@@ -26,7 +26,7 @@ endif
 SAW ?= saw
 
 QUICK := chacha20 sha256 sha256_hash sha256_hash_fips sha512 sha512_hash sha512_hash_fips sha1 sha1_hash sha1_hash_fips poly1305_fips keccak mlkem mlkem_cbd mlkem_rej x25519_field p256_field p256_point p256_pow p256_scalar p256_mul x25519_inv ed25519_point p256_prime p256_ecdh_fips mont mont_exp_pub mont_modexp mul_int ed25519_codec ed25519_codec_rfc ed25519_scalar p256_ninv p256_curve p256_ecdsa_sign_fips p384_field p384_point p384_pow p384_prime p384_curve p384_ninv p521_field
-SLOW := sha512_hash_lengths chacha20_aead sha3 mlkem_hash mlkem_ntt mlkem_basemul mlkem_kpke mlkem_kpke_fips mlkem_kem mlkem_kem_fips x25519 ed25519_mul ed25519_group p256_smul p256_ecdh mont_rsa mont_exp mont_exp_rsa mont_exp_rsa_c mont_r2 rsa_public ffdh mont32 rsa_crt rsa_pkcs1 mont_rsa4k ed25519_sign_rfc ed25519_sign_rfc2 ed25519_sign_rfc3 ed25519_sign_rfc4 ed25519_sign ed25519_verify p256_wnaf p256_mul2 p256_ecdsa p256_wnaf_value p256_ecdsa_fips rsa_private ffdh_full rsa_sign rsa_pss rsa_pss_sign rsa_oaep p256_ecdsa_sign p384_mul p384_smul p384_ecdh p384_ecdh_fips p384_mul2 p384_wnaf p384_wnaf_value
+SLOW := sha512_hash_lengths chacha20_aead sha3 mlkem_hash mlkem_ntt mlkem_basemul mlkem_kpke mlkem_kpke_fips mlkem_kem mlkem_kem_fips x25519 ed25519_mul ed25519_group p256_smul p256_ecdh mont_rsa mont_exp mont_exp_rsa mont_exp_rsa_c mont_r2 rsa_public ffdh mont32 rsa_crt rsa_pkcs1 mont_rsa4k ed25519_sign_rfc ed25519_sign_rfc2 ed25519_sign_rfc3 ed25519_sign_rfc4 ed25519_sign ed25519_verify p256_wnaf p256_mul2 p256_ecdsa p256_wnaf_value p256_ecdsa_fips rsa_private ffdh_full rsa_sign rsa_pss rsa_pss_sign rsa_oaep p256_ecdsa_sign p384_mul p384_smul p384_ecdh p384_ecdh_fips p384_mul2 p384_wnaf p384_wnaf_value p384_ecdsa
 PROOFS := $(QUICK) $(SLOW)
 
 # The harnesses whose proofs need every function kept a function: built at
@@ -170,6 +170,7 @@ list:
 	row p384_mul2        $(call group,p384_mul2)        "hours"    "P-384's ec_wnaf_vartime and fx_mul2_jac_vartime (C), a loop pass at a time, against their Cryptol forms"; \
 	row p384_wnaf        $(call group,p384_wnaf)        "1 h"      "P-384's width-5 NAF (Cryptol): digits 0 or odd in [-15, 15], summing to the scalar"; \
 	row p384_wnaf_value  $(call group,p384_wnaf_value)  "1 h"      "P-384's width-5 NAF (Cryptol): the digits weighted are the scalar, in Integer"; \
+	row p384_ecdsa       $(call group,p384_ecdsa)       "7 min"    "P-384's ecdsa_verify_digest (C) against its Cryptol form, given mulInt and ct_barrier_u32"; \
 	row p384_curve       $(call group,p384_curve)       "1 min"     "P-384's ec_build_p384 (C) makes the curve structure the ECDH proofs take, given ct_barrier_u32"; \
 	row p384_ninv        $(call group,p384_ninv)        "2 min"     "P-384's arithmetic mod n for ECDSA (Cryptol): fx_pow at n - 2 is x^(n - 2) mod n, nmul a b mod n"; \
 	row p521_field       $(call group,p521_field)       "30 s"     "P-521's field arithmetic (p521_mul, p521_sqr, p521_fold, fx_add_mod, fx_sub_mod at u64[9]), conversions (C) against their limb forms (not yet Z p)"; \

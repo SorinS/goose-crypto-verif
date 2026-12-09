@@ -1,0 +1,47 @@
+/*
+ * P384Ecdsa.cry's verifyC (the C's form) and verifySpec (FIPS 186-5's)
+ * evaluated on RFC 6979 A.2.6's P-384 / SHA-384 signatures ("sample",
+ * "test"; the digests by shasum -a 384) and on signatures to refuse.
+ * Tests, not proofs. Run:
+ *
+ *   cd specs && CRYPTOLPATH=.:cryptol-specs cryptol -b P384EcdsaCheck.icry
+ */
+module P384EcdsaCheck where
+
+import P384Ecdsa
+
+pk : [97][8]
+pk = [4] # split 0xEC3A4E415B4E19A4568618029F427FA5DA9A8BC4AE92E02E06AAE5286B300C64DEF8F0EA9055866064A254515480BC13
+         # split 0x8015D9B72D7D57244EA8EF9AC0C621896708A59367F9DFB9F54CA84B3F1C9DB1288B231C3AE0D4FE7344FD2533264720
+
+hSample : [48][8]
+hSample = split 0x9a9083505bc92276aec4be312696ef7bf3bf603f4bbd381196a029f340585312313bca4a9b5b890efee42c77b1ee25fe
+
+hTest : [48][8]
+hTest = split 0x768412320f7b0aa5812fce428dc4706b3cae50e02a64caa16a782249bfe8efc4b7ef1ccb126255d196047dfedf17a0a9
+
+sigSample : [96][8]
+sigSample = split 0x94EDBB92A5ECB8AAD4736E56C691916B3F88140666CE9FA73D64C4EA95AD133C81A648152E44ACF96E36DD1E80FABE46
+          # split 0x99EF4AEB15F178CEA1FE40DB2603138F130E740A19624526203B6351D0A3A94FA329C145786E679E7B82C71A38628AC8
+
+sigTest : [96][8]
+sigTest = split 0x8203B63D3C853E8D77227FB377BCF7B7B772E97892A80F36AB775D509D7A5FEB0542A7F0812998DA8F1DD3CA3CF023DB
+        # split 0xDDD0760448D42D8A43AF45AF836FCE4DE8BE06B485E9B61B827C2F13173923E06A739F040649A667BF3B828246BAA5A5
+
+nBytes : [48][8]
+nBytes = split 0xffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973
+
+good : [2]([48][8], [96][8])
+good = [(hSample, sigSample), (hTest, sigTest)]
+
+bad : [4]([48][8], [96][8])
+bad = [ (hSample, update sigSample 95 (sigSample @ 95 ^ 1)),
+        (hSample, zero # drop`{48} sigSample),
+        (hSample, take`{48} sigSample # nBytes),
+        (hTest, sigSample) ]
+
+specVectors : Bit
+specVectors = and [ verifySpec pk h s | (h, s) <- good ] /\ and [ ~ verifySpec pk h s | (h, s) <- bad ]
+
+cVectors : Bit
+cVectors = and [ verifyC pk h s | (h, s) <- good ] /\ and [ ~ verifyC pk h s | (h, s) <- bad ]

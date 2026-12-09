@@ -1,0 +1,114 @@
+// P-384 ECDSA verification (goose-crypto's bignum/ec.goose,
+// ecdsa_verify_digest on P-384's curve): the C against
+// specs/P384Ecdsa.cry's verifyC, the C's steps over the proved field
+// operations, the arithmetic mod n and the double multiplication.
+// proofs/p256_ecdsa.saw's proof at P-384's sizes.
+//
+// ecdsa_verify_digest(c, pk, digest, sig) is proved for P-384's curve
+// structure, a 97-byte public key (the uncompressed encoding), a 48-byte
+// digest (SHA-384's) and a 96-byte r || s: it returns verifyC's verdict.
+// The functions it calls run in the proof (ec_decode, ec_scalar,
+// ec_bits2int, nreduce, ninv, fx_inv, fx_inv_at, nmul, nmul_at,
+// mont_m0i64, ec_mul2_vartime, ec_mul2_at_vartime, fx_curve,
+// fx_comb_table, fx_point, fx_store, ec_infinity, ec_x_is, ct_add, ...),
+// but for the overrides: the field's (fmul, fadd, ct_lt, ct_eq,
+// ct_is_zero, load64, store64, limbs_from_be from proofs/p384_ecdh.saw,
+// included, with mont_mul64, mont_sqr64, fx_mont and fx_sqr at six limbs
+// from p384_field.saw), ct_cond_sub on twelve limbs and fx_pow at e = n -
+// 2 (P384Ninv.cry's nPow) proved here; and fx_mul2_jac_vartime, CITED
+// from proofs/p384_mul2.saw (its spec restated here, proved there).
+//
+// ASSUMED, as in p384_point.saw: ct_barrier_u32 returns its input.
+//
+// Build: GOOSE_FLAGS="--no-inline-fns -O0" scripts/bitcode.sh p384
+
+include "p384_ecdh.saw";
+import "../specs/P384Mul2.cry";
+import "../specs/P384Ninv.cry" (nPow, nMulC, n0i);
+import "../specs/P384Curve.cry";
+import "../specs/P384Ecdsa.cry";
+
+let cite_spec name spec = llvm_unsafe_assume_spec m384 name spec;
+
+/* -- the curve ---------------------------------------------------------------------- */
+
+let p384_curve_ecdsa = do {
+    c <- p384_curve;
+    llvm_points_to (llvm_field c "r2n_g") (l18_val {{ r2nC }});
+    llvm_points_to (llvm_field c "nm2_g") (l18_val {{ nm2C }});
+    let xs = eval_list {{ txC }};
+    let ys = eval_list {{ tyC }};
+    for (eval_list {{ [0 .. 14] : [15][8] }}) (\k -> do {
+        llvm_points_to (llvm_elem (llvm_elem (llvm_elem c 17) 0) (eval_int k)) (l18_val (nth xs (eval_int k)));
+        llvm_points_to (llvm_elem (llvm_elem (llvm_elem c 18) 0) (eval_int k)) (l18_val (nth ys (eval_int k)));
+    });
+    return c;
+};
+
+/* -- arithmetic mod n --------------------------------------------------------------- */
+
+// ct_cond_sub(r, 0, m) on twelve limbs: r - m when r >= m.
+let cond_sub_n_spec = do {
+    r <- llvm_fresh_var "r" (llvm_array 12 i32);
+    rp <- llvm_alloc_aligned 1 (llvm_array 12 i32);
+    llvm_points_to rp (llvm_term r);
+    (n, np) <- u32s_in "n";
+    llvm_execute_func [rp, llvm_term {{ 12 : [64] }}, llvm_term {{ 0 : [32] }}, np, llvm_term {{ 12 : [64] }}];
+    llvm_points_to rp (llvm_term {{ condSubN r n }});
+};
+csubn <- cstep "ct_cond_sub" (llvm_verify m384 "bignum_ct_cond_sub_g6_42" [barrier] true cond_sub_n_spec (w4_unint_bitwuzla []));
+
+// fx_pow(x, n - 2, n, m0i, r2, false), for any x, m0i and r2.
+let pow0_spec = do {
+    out <- llvm_alloc_aligned 1 (limbs_t 6);
+    (x, xp) <- limbs_in 6 "x";
+    ep <- llvm_alloc_readonly_aligned 1 (llvm_array 12 i32);
+    llvm_points_to ep (llvm_term {{ nm2C }});
+    mp <- llvm_alloc_readonly_aligned 1 (limbs_t 6);
+    llvm_points_to mp (limbs_val {{ load64`{6} nC }});
+    m0i <- llvm_fresh_var "m0i" i64;
+    (r2, r2p) <- limbs_in 6 "r2";
+    llvm_execute_func [out, xp, ep, llvm_term {{ 12 : [64] }}, mp, llvm_term m0i, r2p, llvm_term {{ 0 : [8] }}];
+    llvm_points_to out (limbs_val {{ nPow x nm2C r2 (load64 nC) m0i }});
+};
+fpow_n <- cstep "fx_pow at u64[6], e = n - 2, the flag clear" (llvm_verify m384 "bignum_fx_pow_g6_152" [fxmont, fxsqr] true pow0_spec m_tac);
+
+/* -- fx_mul2_jac_vartime, cited ------------------------------------------------------ */
+
+// As proofs/p384_mul2.saw proves it (mul2_spec there).
+let mul2_spec = do {
+    out <- llvm_alloc_aligned 1 fpoint_t;
+    (kk, one) <- k_curve bits_384;
+    tabw <- llvm_fresh_var "tab" (llvm_array 288 i64);
+    tabp <- llvm_alloc_readonly_aligned 1 (llvm_array 288 i64);
+    llvm_points_to tabp (llvm_term tabw);
+    (u1, u1p) <- u32s_in "u1";
+    (q, qp) <- pt_in "q";
+    (u2, u2p) <- u32s_in "u2";
+    llvm_execute_func [out, kk, tabp, u1p, llvm_term {{ 12 : [64] }}, qp, u2p, llvm_term {{ 12 : [64] }}];
+    llvm_points_to out (pt_val {{ mul2P one (ptsOf tabw) u1 (mul2Odd one (toJacL q)) (wnafSt u2 385).2 }});
+};
+mul2 <- cite_spec "bignum_fx_mul2_jac_vartime_g6_294" mul2_spec;
+
+/* -- ecdsa_verify_digest ------------------------------------------------------------ */
+
+let verify_spec = do {
+    c <- p384_curve_ecdsa;
+    pk <- llvm_fresh_var "pk" (llvm_array 97 i8);
+    pkp <- llvm_alloc_readonly_aligned 1 (llvm_array 97 i8);
+    llvm_points_to pkp (llvm_term pk);
+    dg <- llvm_fresh_var "digest" (llvm_array 48 i8);
+    dgp <- llvm_alloc_readonly_aligned 1 (llvm_array 48 i8);
+    llvm_points_to dgp (llvm_term dg);
+    sig <- llvm_fresh_var "sig" (llvm_array 96 i8);
+    sigp <- llvm_alloc_readonly_aligned 1 (llvm_array 96 i8);
+    llvm_points_to sigp (llvm_term sig);
+    llvm_execute_func [c, pkp, llvm_term {{ 97 : [64] }}, dgp, llvm_term {{ 48 : [64] }}, sigp, llvm_term {{ 96 : [64] }}];
+    llvm_return (llvm_term {{ if verifyC pk dg sig then 1 else 0 : [8] }});
+};
+let verify_unint = ["fmulC", "faddC", "mul2P", "nPow", "montMul64", "montSqr64", "p384Mul", "condSubN", "wnafSt", "toJacL", "mul2Odd", "ltC", "eqC", "isZeroC", "fromBe"];
+verify <- cstep "ecdsa_verify_digest" (llvm_verify m384 "bignum_ecdsa_verify_digest_g6"
+    [fmul, fadd8, ctlt, cteq8, ctzero8, fbe, tbe, ld97, st101, barrier, csubn, mm6, fpow_n, mul2] true verify_spec
+    (w4_unint_z3 verify_unint));
+
+print "Proved: on P-384's curve, ecdsa_verify_digest with a 97-byte key, a 48-byte digest and a 96-byte r || s computes P384Ecdsa.cry's verifyC, over the field operations, mont_mul64, fx_pow at n - 2 and fx_mul2_jac_vartime (cited from p384_mul2.saw); given mulInt and ct_barrier_u32";
