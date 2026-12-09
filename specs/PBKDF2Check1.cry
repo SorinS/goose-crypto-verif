@@ -2,8 +2,9 @@
  * PBKDF2_SHA1.cry evaluated on RFC 6070's PBKDF2-HMAC-SHA1 test vectors
  * (and PBKDF2Impl160.cry on the first two). `allOK` is True (`cryptol -b
  * PBKDF2Check1.icry`, from specs/, with cryptol-specs on CRYPTOLPATH;
- * minutes, for the 4096 iterations of three of them). The fourth vector,
- * 16777216 iterations, is written out and left out of allOK.
+ * 27 minutes on macOS arm64, for the 4096 iterations of three of them).
+ * The fourth vector, 16777216 iterations, is written out and left out of
+ * allOK.
  */
 module PBKDF2Check1 where
 

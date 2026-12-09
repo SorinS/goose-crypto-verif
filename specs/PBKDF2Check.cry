@@ -2,8 +2,9 @@
  * PBKDF2_SHA256.cry evaluated on RFC 7914 §11's PBKDF2-HMAC-SHA256 test
  * vectors. `allOK` is True (`cryptol -b PBKDF2Check.icry`, from specs/,
  * with cryptol-specs on CRYPTOLPATH). The second vector has 80000
- * iterations: `rfc7914b`, by itself, takes the interpreter a long time,
- * and is left out of allOK.
+ * iterations: `rfc7914b`, by itself, had not finished after 80 minutes on
+ * macOS arm64 (RFC 6070's 3 x 4096 iterations of SHA-1 take 27), and is
+ * left out of allOK.
  */
 module PBKDF2Check where
 
