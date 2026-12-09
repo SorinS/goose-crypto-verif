@@ -23,7 +23,9 @@
 include "ed25519_group_law.saw";
 import "../specs/Ed25519Rfc.cry";
 import "../specs/Ed25519Codec.cry" (edEncodeL, edDecodeL, feEq, feIsOdd);
-import "../specs/Ed25519CodecProof.cry" (fromOK, canonOK, toBytesEnc, yBytes, feEqZ, feOddZ, decodeOnCurve, decodeOK);
+import "../specs/Ed25519CodecProof.cry" (fromOK, canonOK, toBytesEnc, yBytes, feEqZ, feOddZ, feZeroZ, negZ, decodeOnCurve, decodeOK);
+import "../specs/Ed25519Verify.cry";
+import "../specs/Ed25519StrausProof.cry" (accAt, tabAt, cachedAt, lin, negMul, strausOK, horn, kDigit, sDigit, bnAt);
 import "../specs/Ed25519VerifyProof.cry";
 import "../specs/X25519Proof.cry" (reducedB54);
 
@@ -185,3 +187,168 @@ enc_cmp <- step "ed_encode's octets are R's exactly when the point is R" (do {
     unfolding ["encCmp", "curveSame", "decodeOnCurve", "reducedB54", "redExt"];
     w4_unint_z3 ["fz", "feMul", "feInvert", "feToBytes", "feFromBytes", "affOf", "fzExt", "oddZ", "onCurve", "decodePoint", "b54", "reduced", "yBytes", "x0Of", "edEncodeL"];
   }) {{ \q rs -> encCmp q rs }};
+
+/* -- the key's table and small order ------------------------------------------------------- */
+
+cong_rep <- step "rep of the normal form" (do { simplify (addsimps [norm_z] empty_ss); w4_unint_z3 ["rep"]; })
+    {{ \(p : ExtZ) (b : Aff) -> rep p (fromInteger (fromZ b.0), fromInteger (fromZ b.1)) == rep p b }};
+neg_mul <- step "[-t] a is -[t] a" (do { unfolding ["negMul", "mulAff", "affNeg"]; w4_unint_z3 ["mulNat"]; }) {{ \t a -> negMul t a }};
+neg_z <- cite "proofs/ed25519_codec_rfc.saw: fe_neg (negZ)" {{ \f -> negZ f }};
+mul_m1 <- step "[-1] a is -a" (do {
+    a <- goal_intro "a";
+    goal_insert_and_specialize neg_mul [{{ 1 : Integer }}, a];
+    goal_insert_and_specialize mul_one [a];
+    unfolding ["negMul", "mulOne", "affNeg"];
+    w4_unint_z3 ["mulAff", "onCurve"];
+  }) {{ \a -> onCurve a ==> affNeg a == mulAff (-1) a }};
+cong_rep2 <- step "rep of the normal forms" (do { simplify (addsimps [norm_z] empty_ss); w4_unint_z3 ["rep"]; })
+    {{ \(p : ExtZ) (b : Aff) -> rep (fromInteger (fromZ p.0), fromInteger (fromZ p.1), fromInteger (fromZ p.2), fromInteger (fromZ p.3)) b == rep p b }};
+neg_fz <- step "ed_neg's values" (do {
+    x <- goal_intro "x";
+    goal_insert_and_specialize neg_z [{{ x.0 }}];
+    goal_insert_and_specialize neg_z [{{ x.3 }}];
+    unfolding ["fzExt", "edNegL", "negExt", "negZ", "redExt"];
+    w4_unint_z3 ["fz", "reduced", "feNeg"];
+  }) {{ \(x : Ext) -> redExt x ==> (redExt (edNegL x) /\ fzExt (edNegL x) == negExt (fzExt x)) }};
+neg_at <- step "ed_neg stands for [-1] a" (do {
+    x <- goal_intro "x"; a <- goal_intro "a";
+    let p1 = {{ fzExt (edNegL x) }};
+    let p2 = {{ negExt (fzExt x) }};
+    goal_insert_and_specialize neg_fz [x];
+    goal_insert_and_specialize neg_rep [{{ fzExt x }}, a];
+    goal_insert_and_specialize mul_m1 [a];
+    goal_insert_and_specialize cong_rep2 [p1, {{ affNeg a }}];
+    goal_insert_and_specialize cong_rep2 [p2, {{ affNeg a }}];
+    goal_insert_and_specialize cong_rep [p1, {{ affNeg a }}];
+    goal_insert_and_specialize cong_rep [p1, {{ mulAff (-1) a }}];
+    unfolding ["negAt", "accOK", "accAt", "negRep"];
+    w4_unint_z3 ["fz", "reduced", "feNeg", "rep", "mulAff", "onCurve", "affNeg", "fzExt", "negExt", "edNegL", "redExt"];
+  }) {{ \x a -> negAt x a }};
+dbl_acc <- step "ed_dbl of [n] a" (do {
+    p <- goal_intro "p"; a <- goal_intro "a"; n <- goal_intro "n";
+    goal_insert_and_specialize p32_step [a, p, n];
+    goal_insert_and_specialize dbl3_step [a, {{ edP3ToP2 p }}, n];
+    unfolding ["dblAcc", "edDbl", "p32Step", "dbl3Step", "inRange"];
+    w4_unint_z3 ["accOK", "acc2OK", "edP3ToP2", "edToP3", "edDblP1P1", "onCurve", "mulAff"];
+  }) {{ \p a n -> dblAcc p a n }};
+tab_neg <- step "the key's table: [-(2 j + 1)] a" (do {
+    x <- goal_intro "x"; a <- goal_intro "a";
+    let p = {{ edNegL x }};
+    let p2 = {{ edDbl (edNegL x) }};
+    goal_insert_and_specialize neg_at [x, a];
+    goal_insert_and_specialize dbl_acc [p, a, {{ -1 : Integer }}];
+    goal_insert_and_specialize cached_step [a, p, {{ -1 : Integer }}];
+    for (eval_list {{ [0 .. 6] : [7][8] }}) (\jj -> do {
+        let j = eval_int jj;
+        let tj = {{ oddMultiplesL (edNegL x) @ (`j : Integer) }};
+        goal_insert_and_specialize cadd_step [a, p2, tj, {{ -2 : Integer }}, {{ - (2 * `j + 1) : Integer }}];
+        goal_insert_and_specialize cached_step [a, {{ edToP3 (edAddP1P1 (edDbl (edNegL x)) (oddMultiplesL (edNegL x) @ (`j : Integer))) }}, {{ - (2 * `j + 3) : Integer }}];
+    });
+    unfolding ["tabNeg", "tabAt", "negAt", "dblAcc", "cachedStep", "caddStep", "cachedAt", "cachedOK", "oddMultiplesL", "inRange"];
+    w4_unint_z3 ["accOK", "accAt", "edNegL", "edDbl", "edCached", "edToP3", "edAddP1P1", "mulAff", "onCurve", "cachedBnd", "fzExt", "scale", "cachedZ", "dRfc"];
+  }) {{ \x a -> tabNeg x a }};
+is_on <- step "a point is O exactly when X = 0 and Y = Z" (do {
+    p <- goal_intro "p"; i <- goal_intro "i"; j <- goal_intro "j";
+    let b0 = {{ fromInteger i : Z P }}; let b1 = {{ fromInteger j : Z P }};
+    goal_insert_and_specialize z01 [{{ p.2 }}];
+    goal_insert_and_specialize nz_mul [b0, {{ p.2 }}];
+    goal_insert_and_specialize z_dist [b1, {{ 1 : Z P }}, {{ p.2 }}];
+    goal_insert_and_specialize nz_mul [{{ (fromInteger j : Z P) - 1 }}, {{ p.2 }}];
+    unfolding ["isON", "isO", "rep", "scale", "affO", "zmul01", "nzMul", "zmulDist"];
+    w4_unint_z3 ["zmul"];
+  }) {{ \p i j -> isON p i j }};
+fe_zero_z <- cite "proofs/ed25519_codec_rfc.saw: fe_to_bytes is zero exactly for 0 (feZeroZ)" {{ \f -> feZeroZ f }};
+small_eq <- step "ed_small_order is [8] a = O" (do {
+    x <- goal_intro "x"; a <- goal_intro "a";
+    let p2 = {{ edDbl x }}; let p4 = {{ edDbl (edDbl x) }}; let p8 = {{ edDbl (edDbl (edDbl x)) }};
+    let b = {{ mulAff 8 a }};
+    goal_insert_and_specialize mul_one [a];
+    goal_insert_and_specialize cong_rep [{{ fzExt x }}, a];
+    goal_insert_and_specialize cong_rep [{{ fzExt x }}, {{ mulAff 1 a }}];
+    goal_insert_and_specialize dbl_acc [x, a, {{ 1 : Integer }}];
+    goal_insert_and_specialize dbl_acc [p2, a, {{ 2 : Integer }}];
+    goal_insert_and_specialize dbl_acc [p4, a, {{ 4 : Integer }}];
+    goal_insert_and_specialize fe_zero_z [{{ (edDbl (edDbl (edDbl x))).0 }}];
+    goal_insert_and_specialize fe_eq_z [{{ (edDbl (edDbl (edDbl x))).1 }}, {{ (edDbl (edDbl (edDbl x))).2 }}];
+    goal_insert_and_specialize cong_rep [{{ fzExt (edDbl (edDbl (edDbl x))) }}, b];
+    goal_insert_and_specialize is_on [{{ fzExt (edDbl (edDbl (edDbl x))) }}, {{ fromZ (mulAff 8 a).0 }}, {{ fromZ (mulAff 8 a).1 }}];
+    unfolding ["smallEq", "smallOrderL", "smallOrderRfc", "accAt", "accOK", "mulOne", "dblAcc", "feZeroZ", "feEqZ", "feEq", "isON", "isO", "fzExt", "inRange", "affO"];
+    w4_unint_z3 ["edDbl", "fz", "feToBytes", "rep", "mulAff", "onCurve", "redExt"];
+  }) {{ \x a -> smallEq x a }};
+
+/* -- RFC 8032's point_mul and point_equal ------------------------------------------------------ */
+
+pm_eq <- step "point_mul from its states" (do { unfolding ["pmEq", "pointMul", "pmSts"]; w4_unint_z3 ["pointAdd"]; }) {{ \s p -> pmEq s p }};
+pm_q <- step "point_mul's Q step" (do {
+    a <- goal_intro "a"; q <- goal_intro "q"; r <- goal_intro "r"; b <- goal_intro "b"; n <- goal_intro "n"; t <- goal_intro "t";
+    goal_insert_and_specialize add_rep [q, r, {{ mulAff n a }}, {{ mulAff t a }}];
+    goal_insert_and_specialize group_hom [a, n, t];
+    goal_insert_and_specialize group_hom [a, t, n];
+    goal_insert_and_specialize cong_rep [{{ pointAdd q r }}, {{ affAdd (mulAff n a) (mulAff t a) }}];
+    goal_insert_and_specialize cong_rep [{{ pointAdd q r }}, {{ mulAff (n + t) a }}];
+    unfolding ["pmStepQ", "addRep", "groupHom", "inRange"];
+    w4_unint_z3 ["rep", "mulAff", "affAdd", "onCurve", "pointAdd"];
+  }) {{ \a q r b n t -> pmStepQ a q r b n t }};
+pm_r <- step "point_mul's P step" (do {
+    a <- goal_intro "a"; r <- goal_intro "r"; t <- goal_intro "t";
+    goal_insert_and_specialize add_rep [r, r, {{ mulAff t a }}, {{ mulAff t a }}];
+    goal_insert_and_specialize group_hom [a, t, t];
+    goal_insert_and_specialize cong_rep [{{ pointAdd r r }}, {{ affAdd (mulAff t a) (mulAff t a) }}];
+    goal_insert_and_specialize cong_rep [{{ pointAdd r r }}, {{ mulAff (2 * t) a }}];
+    unfolding ["pmStepR", "addRep", "groupHom", "inRange"];
+    w4_unint_z3 ["rep", "mulAff", "affAdd", "onCurve", "pointAdd"];
+  }) {{ \a r t -> pmStepR a r t }};
+let st_rule i = do {
+    let i1 = eval_int {{ `i + 1 : [16] }};
+    prove_print (do { unfolding ["pmSts"]; w4_unint_z3 ["pointAdd"]; })
+        (rewrite (cryptol_ss ()) {{ \s p -> pmSts s p @ (`i1 : Integer) == (if s ! (`i : Integer) then pointAdd (pmSts s p @ (`i : Integer)).0 (pmSts s p @ (`i : Integer)).1 else (pmSts s p @ (`i : Integer)).0, pointAdd (pmSts s p @ (`i : Integer)).1 (pmSts s p @ (`i : Integer)).1) }});
+};
+let low_step i = prove_print (do { unfolding ["lowStep", "lowVal"]; w4_unint_z3 []; }) (rewrite (cryptol_ss ()) {{ \s -> lowStep s `i }});
+// pmInv a step at a time; at 256 only Q's part (P's would be [2^256] a).
+let pm_inv_q s a i = {{ rep (pmSts s (ext a) @ (`i : Integer)).0 (mulAff (lowVal s `i) a) }};
+let pm_inv_r s a i = {{ rep (pmSts s (ext a) @ (`i : Integer)).1 (mulAff (2 ^^ `i) a) }};
+pm0 <- step "point_mul's start" (do {
+    s <- goal_intro "s"; a <- goal_intro "a";
+    goal_insert o_rep;
+    goal_insert_and_specialize ext_rep [a];
+    goal_insert_and_specialize mul_zero [a];
+    goal_insert_and_specialize mul_one [a];
+    goal_insert_and_specialize cong_rep [{{ pointO }}, {{ affO }}];
+    goal_insert_and_specialize cong_rep [{{ pointO }}, {{ mulAff 0 a }}];
+    goal_insert_and_specialize cong_rep [{{ ext a }}, a];
+    goal_insert_and_specialize cong_rep [{{ ext a }}, {{ mulAff 1 a }}];
+    unfolding ["pmSts", "lowVal", "pointORep", "extRep", "mulZero", "mulOne"];
+    w4_unint_z3 ["rep", "mulAff", "onCurve", "pointAdd", "pointO", "ext", "affO", "bAff"];
+  }) {{ \s a -> onCurve a ==> (rep (pmSts s (ext a) @ (0 : Integer)).0 (mulAff (lowVal s 0) a) /\ rep (pmSts s (ext a) @ (0 : Integer)).1 (mulAff (2 ^^ 0) a)) }};
+rec pm_chain is prev = if null is then return prev else do {
+    let i = eval_int (head is);
+    let i1 = eval_int {{ `i + 1 : [16] }};
+    rule <- st_rule i;
+    lo <- low_step i;
+    let last = eval_bool {{ (`i : [16]) == 255 }};
+    th <- prove_print (do {
+        s <- goal_intro "s"; a <- goal_intro "a";
+        let st = {{ pmSts s (ext a) @ (`i : Integer) }};
+        goal_insert_and_specialize prev [s, a];
+        goal_insert_and_specialize lo [s];
+        goal_insert_and_specialize pm_q [a, {{ (pmSts s (ext a) @ (`i : Integer)).0 }}, {{ (pmSts s (ext a) @ (`i : Integer)).1 }}, {{ s ! (`i : Integer) }}, {{ lowVal s `i }}, {{ 2 ^^ `i : Integer }}];
+        if last then return () else goal_insert_and_specialize pm_r [a, {{ (pmSts s (ext a) @ (`i : Integer)).1 }}, {{ 2 ^^ `i : Integer }}];
+        simplify (addsimps [rule] empty_ss);
+        unfolding ["lowStep", "pmStepQ", "pmStepR"];
+        w4_unint_z3 ["rep", "mulAff", "onCurve", "pointAdd", "pmSts", "lowVal", "ext"];
+      }) (rewrite (cryptol_ss ()) (if last then {{ \s a -> onCurve a ==> rep (pmSts s (ext a) @ (256 : Integer)).0 (mulAff (lowVal s 256) a) }}
+                                           else {{ \s a -> onCurve a ==> (rep (pmSts s (ext a) @ (`i1 : Integer)).0 (mulAff (lowVal s `i1) a) /\ rep (pmSts s (ext a) @ (`i1 : Integer)).1 (mulAff (2 ^^ `i1) a)) }}));
+    pm_chain (tail is) th;
+};
+print "-- point_mul's states, a bit at a time";
+pm256 <- time (pm_chain (eval_list {{ [0 .. 255] : [256][16] }}) pm0);
+pm_self <- step "point_mul stands for its own affine point" (do {
+    s <- goal_intro "s"; a <- goal_intro "a";
+    goal_insert_and_specialize pm256 [s, a];
+    goal_insert_and_specialize pm_eq [s, {{ ext a }}];
+    goal_insert_and_specialize aff_rep [{{ pointMul s (ext a) }}, {{ mulAff (lowVal s 256) a }}];
+    goal_insert_and_specialize cong_rep [{{ pointMul s (ext a) }}, {{ mulAff (lowVal s 256) a }}];
+    goal_insert_and_specialize cong_rep [{{ pointMul s (ext a) }}, {{ affOf (pointMul s (ext a)) }}];
+    unfolding ["pmSelf", "affOfRep"];
+    w4_unint_z3 ["rep", "mulAff", "onCurve", "pointMul", "pmSts", "lowVal", "ext", "affOf"];
+  }) {{ \s a -> pmSelf s a }};

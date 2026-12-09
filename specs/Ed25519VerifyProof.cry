@@ -141,3 +141,27 @@ dNotM1 = 1 + dRfc != 0
 encCmp : Ext -> [32][8] -> Bit
 encCmp q rs = (redExt q /\ onCurve (affOf (fzExt q)) /\ (decodePoint rs).0) ==>
     ((edEncodeL q == rs) == (affOf (fzExt q) == (decodePoint rs).1))
+
+// isO for a point given by its normal form.
+isON : ExtZ -> Integer -> Integer -> Bit
+isON p i j = isO p (fromInteger i, fromInteger j)
+
+// point_mul from its states.
+pmEq : [256] -> ExtZ -> Bit
+pmEq s p = pointMul s p == (pmSts s p @ (256 : Integer)).0
+
+// A step of point_mul: Q and P standing for [n] a and [t] a.
+pmStepQ : Aff -> ExtZ -> ExtZ -> Bit -> Integer -> Integer -> Bit
+pmStepQ a q r b n t = (onCurve a /\ rep q (mulAff n a) /\ rep r (mulAff t a) /\ 0 <= n /\ n < t /\ 0 < t /\ t <= 2 ^^ 255) ==>
+    rep (if b then pointAdd q r else q) (mulAff (if b then n + t else n) a)
+
+pmStepR : Aff -> ExtZ -> Integer -> Bit
+pmStepR a r t = (onCurve a /\ rep r (mulAff t a) /\ 0 < t /\ t <= 2 ^^ 254) ==> rep (pointAdd r r) (mulAff (2 * t) a)
+
+// The i lowest bits' value grows by bit i.
+lowStep : [256] -> Integer -> Bit
+lowStep s i = lowVal s (i + 1) == lowVal s i + (if s ! i then 2 ^^ i else 0) /\ 0 <= lowVal s i /\ lowVal s i < 2 ^^ i
+
+// point_mul stands for its own affine point.
+pmSelf : [256] -> Aff -> Bit
+pmSelf s a = onCurve a ==> rep (pointMul s (ext a)) (affOf (pointMul s (ext a)))
