@@ -171,7 +171,7 @@ list:
 	row aes_ctr          $(call group,aes_ctr)          "9 min"    "AES-CTR (C, and Cryptol against SP 800-38A's CTR, cryptol-specs), AES-128/256, whole blocks"; \
 	row aes_cbc          $(call group,aes_cbc)          "?"        "AES-CBC encryption and decryption (C, and Cryptol against SP 800-38A's CBC, cryptol-specs), AES-128/256, 1 to 5 and 8 blocks"; \
 	row gcm_nonce        $(call group,gcm_nonce)        "?"        "AES-GCM with 8- and 16-byte nonces (C, and Cryptol against SP 800-38D's GCM-AE/AD, cryptol-specs)"; \
-	row gcm_seal         $(call group,gcm_seal)         "?"        "AES-GCM's one-shot aes_gcm_seal and aes_gcm_open (C) against gcm_encrypt's and gcm_decrypt's forms on gcm_init's state"
+	row gcm_seal         $(call group,gcm_seal)         "3 min"    "AES-GCM's one-shot aes_gcm_seal and aes_gcm_open (C) against gcm_encrypt's and gcm_decrypt's forms on gcm_init's state"
 
 status:
 	@for p in $(PROOFS); do \

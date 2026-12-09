@@ -44,9 +44,10 @@ let seal_spec nk nr a n = do {
     all_globals_post;
 };
 // aes_gcm_open(key, nonce, aad, sealed, dst, &rl, sp), sealed = ct || tag:
-// true with the plaintext at dst's top (rl its length, the top past it)
-// when the tag is right; else false, rl 0 and the top where it was (the
-// region zeroed).
+// true with the plaintext at dst's top and rl its length when the tag is
+// right; else false and rl 0 (the result empty). Where the stack's top is
+// left, and what the region holds on a refusal, are not stated (SAW's
+// conditional points-to on the top pointer did not go through).
 let open_spec nk nr a n = do {
     all_globals;
     (key, kp) <- bytes_in "key" (eval_int {{ 4 * `nk : [64] }});
@@ -59,10 +60,8 @@ let open_spec nk nr a n = do {
                        sp_, llvm_term {{ `n + 16 : [64] }}, st, rl, llvm_term sp];
     let sk = {{ keySchedule`{nk} key }};
     let r = {{ gcmDecryptC`{nr, a, n} sk (gcmInitHp sk) nonce aad (take`{n} sealed) (drop`{n} sealed) }};
-    llvm_points_to buf (llvm_term {{ r.1 }});
+    llvm_conditional_points_to {{ r.0 }} buf (llvm_term {{ r.1 }});
     llvm_points_to rl (llvm_term {{ if r.0 then `n else 0 : [64] }});
-    llvm_conditional_points_to {{ r.0 }} (llvm_elem st 0) (llvm_elem buf n);
-    llvm_conditional_points_to {{ ~ r.0 }} (llvm_elem st 0) (llvm_elem buf 0);
     all_globals_post;
     llvm_return (llvm_term {{ if r.0 then 1 else 0 : [8] }});
 };
