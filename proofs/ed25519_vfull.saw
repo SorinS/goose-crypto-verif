@@ -1,0 +1,91 @@
+// Ed25519's cofactored verification in C, the full-size check:
+// goose-crypto's ed_check_full_vartime (bignum/ed25519.goose), [8]([S] B
+// - [k] A - R) = O with full-size k and S, which ed_verify_key_dom falls
+// back to when ed_halves_vartime's reduction does not finish, returns
+// specs/Ed25519VerifyFull.cry's fullL: ed_double_mul_tab_vartime's result
+// less R (ed_cached, ed_sub_p1p1), doubled three times, tested for the
+// neutral element in completed coordinates. For any table of eight
+// EdCached points, any point R, k and s below 2^255.
+//
+// This is a piece of ed25519_verify's proof, not the whole: the check
+// ed_verify_key_dom makes first, ed_check_halves_vartime (the halves of
+// k from ed_halves_vartime's lattice reduction), is not proved.
+//
+// On harness/ed25519d.goose's bitcode, with proofs/ed25519_verify.saw's
+// functions (included), ed_sub_p1p1 and ed_to_p2 proved here, and
+// ed_double_mul_tab_vartime ASSUMED as proofs/ed25519_straus_skip.saw
+// proves it (cited). ASSUMES memcmp (through ed25519_codec); admits only
+// mulInt (through the included field proofs).
+//
+// Build: GOOSE_FLAGS="--no-inline-fns -O0" scripts/bitcode.sh ed25519d
+// (with harness/ed25519d.cuts)
+
+include "ed25519_verify.saw";
+import "../specs/Ed25519Naf.cry" (nafL);
+import "../specs/Ed25519Straus.cry" (skipFrom);
+import "../specs/Ed25519VerifyFull.cry";
+
+let s1 t = llvm_alloc_aligned 1 t;
+let p2t = "struct.bignum_EdP2_g6";
+let csub_spec = do {
+    (x, xp) <- ext_in_t pt "p";
+    (y, yp) <- ext_in_t cch "q";
+    out <- s1 (ext_t p1p1);
+    llvm_execute_func [out, xp, yp];
+    llvm_points_to out (ext_val {{ edSubP1P1 x y }});
+};
+let to_p2_spec = do {
+    (x, xp) <- ext_in_t p1p1 "p";
+    out <- s1 (ext_t p2t);
+    llvm_execute_func [out, xp];
+    llvm_points_to out (three_val {{ edToP2 x }});
+};
+vsubp <- cstep "ed_sub_p1p1" (llvm_verify md "bignum_ed_sub_p1p1_g6_144" fe_ovs true csub_spec (w4_unint_z3 e_ops));
+vtop2 <- cstep "ed_to_p2" (llvm_verify md "bignum_ed_to_p2_g6" fe_ovs true to_p2_spec (w4_unint_z3 e_ops));
+
+// ed_double_mul_tab_vartime, proofs/ed25519_straus_common.saw's dm_spec.
+let tab_in = do {
+    es <- for (eval_list {{ [0 .. 7] : [8][8] }}) (\_ -> do {
+        a <- llvm_fresh_var "t0" (llvm_array 5 i64);
+        b <- llvm_fresh_var "t1" (llvm_array 5 i64);
+        c <- llvm_fresh_var "t2" (llvm_array 5 i64);
+        d <- llvm_fresh_var "t3" (llvm_array 5 i64);
+        return ({{ (a, b, c, d) }}, llvm_struct_value [fe_val a, fe_val b, fe_val c, fe_val d]);
+    });
+    let t = term_apply {{ \(e0 : Ext) e1 e2 e3 e4 e5 e6 e7 -> [e0, e1, e2, e3, e4, e5, e6, e7] }} (map (\(tm, sv) -> tm) es);
+    p <- llvm_alloc_readonly_aligned 1 (llvm_alias "struct.a8_bignum_EdCached_g6");
+    llvm_points_to p (llvm_struct_value [llvm_array_value (map (\(tm, sv) -> sv) es)]);
+    return (t, p);
+};
+let dm_spec = do {
+    (soft, tab, bn, bn128) <- frame_pre;
+    (k, kp) <- bytes_in "k" 32;
+    (s, sp) <- bytes_in "s" 32;
+    llvm_precond {{ k @ 31 < 128 /\ s @ 31 < 128 }};
+    (t, tp) <- tab_in;
+    gsp <- llvm_fresh_var "gs_sp" i64;
+    out <- s1 (ext_t pt);
+    llvm_execute_func [out, kp, llvm_term {{ 32 : [64] }}, tp, sp, llvm_term {{ 32 : [64] }}, llvm_term gsp];
+    frame_post soft tab bn bn128;
+    llvm_points_to out (ext_val {{ skipFrom t bn (nafL k 5) (nafL s 8) 255 }});
+};
+print "-- ASSUMED, as proved in proofs/ed25519_straus_skip.saw: ed_double_mul_tab_vartime";
+sdm <- llvm_unsafe_assume_spec md "bignum_ed_double_mul_tab_vartime_g6" dm_spec;
+
+let full_spec = do {
+    (soft, tab, bn, bn128) <- frame_pre;
+    (k, kp) <- bytes_in "k" 32;
+    (s, sp) <- bytes_in "s" 32;
+    llvm_precond {{ k @ 31 < 128 /\ s @ 31 < 128 }};
+    (t, tp) <- tab_in;
+    (r, rp) <- ext_in_t pt "r";
+    gsp <- llvm_fresh_var "gs_sp" i64;
+    llvm_execute_func [kp, llvm_term {{ 32 : [64] }}, tp, rp, sp, llvm_term {{ 32 : [64] }}, llvm_term gsp];
+    frame_post soft tab bn bn128;
+    llvm_return (llvm_term {{ if fullL bn t r k s then 1 else 0 : [8] }});
+};
+let f_un = ["skipFrom", "nafL", "edCached", "edSubP1P1", "edToP2", "edDblP1P1", "feToBytes", "feEq"];
+vfull <- cstep "ed_check_full_vartime" (llvm_verify md "bignum_ed_check_full_vartime_g6" [sdm, vcached, vsubp, vtop2, vdblp, dfto, dfeq, dmemcmp] true full_spec
+    (do { unfolding ["fullL"]; w4_unint_z3 f_un; }));
+
+print "Proved: the C of ed_check_full_vartime returns fullL (Ed25519VerifyFull.cry) for any table, any R, k and s below 2^255 (given mulInt, memcmp and ed_double_mul_tab_vartime as proofs/ed25519_straus_skip.saw proves it)";

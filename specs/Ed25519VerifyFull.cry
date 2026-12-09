@@ -1,0 +1,23 @@
+/*
+ * goose-crypto's ed_check_full_vartime (bignum/ed25519.goose), the
+ * cofactored verification's full-size check [8]([S] B - [k] A - R) = O,
+ * as the C computes it (proofs/ed25519_vfull.saw): the double
+ * multiplication, R subtracted (as a cached point), three doublings, and
+ * the test X = 0, Y = T on the last one's completed coordinates.
+ */
+module Ed25519VerifyFull where
+
+import X25519Limbs
+import Ed25519Point (Ext, edCached, edSubP1P1, edToP2, edDblP1P1)
+import Ed25519Codec (feEq)
+import Ed25519Naf (nafL)
+import Ed25519Straus (skipFrom)
+
+fullL : [960][64] -> [8]Ext -> Ext -> [32][8] -> [32][8] -> Bit
+fullL bn tab r kb sb = feToBytes e8.0 == zero /\ feEq e8.1 e8.3
+  where
+    q = skipFrom tab bn (nafL kb 5) (nafL sb 8) 255
+    e = edToP2 (edSubP1P1 q (edCached r))
+    e2 = edToP2 (edDblP1P1 e)
+    e4 = edToP2 (edDblP1P1 e2)
+    e8 = edDblP1P1 e4

@@ -1,0 +1,248 @@
+/*
+ * The statements proofs/ed25519_vstrict_rfc.saw proves to take the strict
+ * verification's form (Ed25519Verify.cry's strictL, which
+ * proofs/ed25519_vstrict.saw proves the C computes) to RFC 8032: with
+ * ED_BNAF's entries the odd multiples of B, strictL is §6's verify
+ * (verifyRfc6, the check §5.1.7 says suffices) refusing besides A and R
+ * of small order ([8] P = O).
+ */
+module Ed25519VerifyProof where
+
+import X25519Limbs
+import X25519Proof (P, fz, reduced, zmul)
+import Ed25519Point
+import Ed25519Group
+import Ed25519Mul (feNeg, feOneL, feZeroL, edIdentityL)
+import Ed25519MulProof (accOK, cachedOK)
+import Ed25519Rfc
+import Ed25519Verify
+import Ed25519StrausProof (accAt, tabAt, lin, horn)
+import Ed25519Codec (edEncodeL, edDecodeL)
+import Ed25519Table (edBnaf)
+import Ed25519Naf (nafL, nafSum, leIntN, digitW)
+import Ed25519Straus (skipFrom)
+import Ed25519Scalar (leI, leLimbs, ctLt, edL, edReduceL)
+import SHA512Hash (hash512I)
+
+/* -- the strict check as RFC 8032 has it ----------------------------------------------------- */
+
+smallOrderRfc : Aff -> Bit
+smallOrderRfc p = mulAff 8 p == affO
+
+verifyStrictRfc : {n} (fin n, 61 >= width (64 + n)) => [32][8] -> [n][8] -> [64][8] -> Bit
+verifyStrictRfc pk msg sig = verifyRfc6 pk msg sig /\ ~ smallOrderRfc (decodePoint pk).1 /\ ~ smallOrderRfc (decodePoint (take`{32} sig)).1
+
+/* -- encoding ------------------------------------------------------------------------------- */
+
+// Decoding then encoding gives the octets back.
+encDec : [32][8] -> Bit
+encDec s = (decodePoint s).0 ==> encodePoint (decodePoint s).1 == s
+
+// x's parity after recover_x's choice of sign.
+parityOK : Z P -> Bit -> Bit
+parityOK x1 x0 = ~ (x1 == 0 /\ x0) ==> oddZ (if oddZ x1 != x0 then - x1 else x1) == x0
+
+// The encoding of y below p.
+yEnc : [32][8] -> Bit
+yEnc s = yOf s < `P ==> encodeInt (fromZ (fromInteger (yOf s) : Z P)) == update s 31 (s @ 31 && 127)
+
+// Encoding is one to one on the curve.
+encInj : Aff -> Aff -> Bit
+encInj p q = (onCurve p /\ onCurve q /\ encodePoint p == encodePoint q) ==> p == q
+
+// Equal encodings: the same y, x of the same parity.
+encSame : Aff -> Aff -> Bit
+encSame p q = encodePoint p == encodePoint q ==> (p.1 == q.1 /\ oddZ p.0 == oddZ q.0)
+
+// On the curve, x^2 (1 + d y^2) = y^2 - 1: as an identity in the defect.
+sqPoly : Aff -> Bit
+sqPoly (x, y) = curveDefect (x, y) == zmul (zmul x x) (- (1 + zmul dRfc (zmul y y))) + (zmul y y - 1)
+
+// 1 + d y^2 is not 0 on the curve (d is not -1).
+dyPoly : Aff -> Bit
+dyPoly (x, y) = curveDefect (x, y) - (zmul y y - 1) == zmul (zmul x x) (- (1 + zmul dRfc (zmul y y))) /\
+                (1 + zmul dRfc (zmul y y)) - (1 + dRfc) == zmul dRfc (zmul y y - 1)
+
+// x^2 = x'^2: x = x' or x = -x'.
+sqDiff : Z P -> Z P -> Bit
+sqDiff x z = zmul x x - zmul z z == zmul (x - z) (x + z)
+
+// -x has the other parity, for x != 0.
+negParity : Z P -> Bit
+negParity x = x != 0 ==> oddZ (- x) != oddZ x
+
+/* -- the key's table, small order ---------------------------------------------------------- */
+
+// ed_neg of a point standing for a stands for [-1] a.
+negAt : Ext -> Aff -> Bit
+negAt x a = (onCurve a /\ accAt x a) ==> accOK (edNegL x) (-1) a
+
+// The key's table: entry j stands for [-(2 j + 1)] a.
+tabNeg : Ext -> Aff -> Bit
+tabNeg x a = (onCurve a /\ accAt x a) ==> tabAt (oddMultiplesL (edNegL x)) a (-1)
+
+// ed_dbl of a point standing for [n] a.
+dblAcc : Ext -> Aff -> Integer -> Bit
+dblAcc p a n = (onCurve a /\ accOK p n a /\ inRange n /\ inRange (2 * n)) ==> accOK (edDbl p) (2 * n) a
+
+// ed_small_order is [8] a = O.
+smallEq : Ext -> Aff -> Bit
+smallEq x a = (onCurve a /\ accAt x a) ==> smallOrderL x == smallOrderRfc a
+
+// A point standing for b is O exactly when X = 0 and Y = Z.
+isO : ExtZ -> Aff -> Bit
+isO p b = rep p b ==> ((p.0 == 0 /\ p.1 == p.2) == (b == affO))
+
+/* -- point_mul ------------------------------------------------------------------------------ */
+
+// point_mul's states: (Q, P) after the i lowest bits.
+pmSts : [256] -> ExtZ -> [257](ExtZ, ExtZ)
+pmSts s p = sts
+  where sts = [(pointO, p)] # [ (if b then pointAdd q r else q, pointAdd r r) | (q, r) <- sts | b <- [ s ! i | i <- [0 .. 255 : [9]] ] ]
+
+// The i lowest bits' value.
+lowVal : [256] -> Integer -> Integer
+lowVal s i = sum [ if j < i /\ s ! j then 2 ^^ j else 0 | j <- [0 .. 255 : Integer] ]
+
+pmInv : [256] -> Aff -> Integer -> (ExtZ, ExtZ) -> Bit
+pmInv s a i st = rep st.0 (mulAff (lowVal s i) a) /\ rep st.1 (mulAff (2 ^^ i) a)
+
+// point_mul of a point on the curve stands for [n] a.
+pmRep : [256] -> Aff -> Bit
+pmRep s a = onCurve a ==> rep (pointMul s (ext a)) (mulAff (toInteger s) a)
+
+// point_equal of two points standing for affine points is their equality.
+peRep : ExtZ -> ExtZ -> Aff -> Aff -> Bit
+peRep p q a b = (rep p a /\ rep q b) ==> pointEqual p q == (a == b)
+
+/* -- the equation ---------------------------------------------------------------------------- */
+
+// [-k] A + [s] B = R exactly when [s] B = R + [k] A.
+eqAlg : Aff -> Aff -> Aff -> Integer -> Integer -> Bit
+eqAlg a b r k s = (onCurve a /\ onCurve b /\ onCurve r /\ inRange k /\ inRange s /\ 0 <= k) ==>
+    ((lin a b (- k) s == r) == (mulAff s b == affAdd r (mulAff k a)))
+
+// Two points on the curve with the same y and x of the same parity have
+// the same x. (Over integers made Z p values: the solvers' Z p variables
+// are any integers, which opaque functions tell apart mod p.)
+curveSame : Integer -> Integer -> Integer -> Bit
+curveSame a1 a2 b = (onCurve (x1, y) /\ onCurve (x2, y) /\ oddZ x1 == oddZ x2) ==> x1 == x2
+  where
+    x1 = fromInteger a1 : Z P
+    x2 = fromInteger a2 : Z P
+    y = fromInteger b : Z P
+
+zmulDist : Z P -> Z P -> Z P -> Bit
+zmulDist a b c = zmul (a - b) c == zmul a c - zmul b c
+
+zmulZero : Z P -> Bit
+zmulZero a = zmul a 0 == 0
+
+dNotM1 : Bit
+dNotM1 = 1 + dRfc != 0
+
+// ed_encode's octets are R's exactly when the point is R (R decoded from
+// them; the point on the curve).
+encCmp : Ext -> [32][8] -> Bit
+encCmp q rs = (redExt q /\ onCurve (affOf (fzExt q)) /\ (decodePoint rs).0) ==>
+    ((edEncodeL q == rs) == (affOf (fzExt q) == (decodePoint rs).1))
+
+// isO for a point given by its normal form.
+isON : ExtZ -> Integer -> Integer -> Bit
+isON p i j = isO p (fromInteger i, fromInteger j)
+
+// point_mul from its states.
+pmEq : [256] -> ExtZ -> Bit
+pmEq s p = pointMul s p == (pmSts s p @ (256 : Integer)).0
+
+// A step of point_mul: Q and P standing for [n] a and [t] a.
+pmStepQ : Aff -> ExtZ -> ExtZ -> Bit -> Integer -> Integer -> Bit
+pmStepQ a q r b n t = (onCurve a /\ rep q (mulAff n a) /\ rep r (mulAff t a) /\ 0 <= n /\ n < t /\ 0 < t /\ t <= 2 ^^ 255) ==>
+    rep (if b then pointAdd q r else q) (mulAff (if b then n + t else n) a)
+
+pmStepR : Aff -> ExtZ -> Integer -> Bit
+pmStepR a r t = (onCurve a /\ rep r (mulAff t a) /\ 0 < t /\ t <= 2 ^^ 254) ==> rep (pointAdd r r) (mulAff (2 * t) a)
+
+// The i lowest bits' value grows by bit i.
+lowStep : [256] -> Integer -> Bit
+lowStep s i = lowVal s (i + 1) == lowVal s i + (if s ! i then 2 ^^ i else 0) /\ 0 <= lowVal s i /\ lowVal s i < 2 ^^ i
+
+// point_mul stands for its own affine point.
+pmSelf : [256] -> Aff -> Bit
+pmSelf s a = onCurve a ==> rep (pointMul s (ext a)) (affOf (pointMul s (ext a)))
+
+// Normal forms: the solvers' Z p values, made canonical.
+nrm : Aff -> Aff
+nrm (x, y) = (fromInteger (fromZ x), fromInteger (fromZ y))
+
+// O + b = b, any b on the curve (as [0] a + b).
+zeroAdd : Aff -> Aff -> Bit
+zeroAdd a b = onCurve b ==> affAdd (mulAff 0 a) b == b
+
+// point_equal of two scaled points (Z != 0), the points given by normal
+// forms.
+peRepN : Z P -> Z P -> Integer -> Integer -> Integer -> Integer -> Bit
+peRepN z1 z2 i1 j1 i2 j2 = (z1 != 0 /\ z2 != 0) ==> (pointEqual (scale a z1) (scale b z2) == (a == b))
+  where
+    a = (fromInteger i1, fromInteger j1) : Aff
+    b = (fromInteger i2, fromInteger j2) : Aff
+
+nrmE : ExtZ -> ExtZ
+nrmE (x, y, z, t) = (fromInteger (fromZ x), fromInteger (fromZ y), fromInteger (fromZ z), fromInteger (fromZ t))
+
+// The equation, for points given by normal forms.
+eqAlgN : Integer -> Integer -> Integer -> Integer -> Integer -> Integer -> Integer -> Integer -> Bit
+eqAlgN ai aj bi bj ri rj k s = eqAlg (fromInteger ai, fromInteger aj) (fromInteger bi, fromInteger bj) (fromInteger ri, fromInteger rj) k s
+
+nrm3 : ExtZ -> ExtZ
+nrm3 (x, y, z, t) = (fromInteger (fromZ x), fromInteger (fromZ y), fromInteger (fromZ z), t)
+
+// §6's check, for A and R on the curve and the scalars as words: point_equal
+// is [S] B = R + [k] A, each multiple point_mul made affine.
+rfcEqW : Aff -> Aff -> [256] -> [256] -> Bit
+rfcEqW a r kw sw = (onCurve a /\ onCurve r) ==>
+    (pointEqual (pointMul sw (ext bAff)) (pointAdd (ext r) (pointMul kw (ext a))) ==
+     (affOf (pointMul sw (ext bAff)) == affAdd r (affOf (pointMul kw (ext a)))))
+
+// point_mul's point is on the curve.
+pmOn : [256] -> Aff -> Bit
+pmOn s a = onCurve a ==> onCurve (affOf (pointMul s (ext a)))
+
+/* -- the whole --------------------------------------------------------------------------------- */
+
+// The strict check from the reduced digest kb on, as the C makes it.
+strictCore : [960][64] -> [32][8] -> [32][8] -> [32][8] -> [32][8] -> Bit
+strictCore bn pk rs sb kb = key.2 /\ ~ key.3 /\ dR.0 /\ ~ smallOrderL dR.1 /\ ctLt (leLimbs sb) edL != 0 /\ edEncodeL q == rs
+  where
+    key = publicKeyL pk
+    dR = edDecodeL rs
+    q = skipFrom key.1 bn (nafL kb 5) (nafL sb 8) 255
+
+// RFC 8032's, from the digest's integer k on.
+rfcCore : [32][8] -> [32][8] -> [32][8] -> Integer -> Bit
+rfcCore pk rs sb k = okA /\ okR /\ sI < `L /\ pointEqual (pmI sI bAff) (pointAdd (ext r) (pmI k a)) /\
+                     ~ smallOrderRfc a /\ ~ smallOrderRfc r
+  where
+    (okA, a) = decodePoint pk
+    (okR, r) = decodePoint rs
+    sI = decodeInt sb
+
+coreOK : [32][8] -> [32][8] -> [32][8] -> [32][8] -> Bit
+coreOK pk rs sb kb = leI kb < `L ==> strictCore edBnaf pk rs sb kb == rfcCore pk rs sb (leI kb)
+
+// Horner's sum is the digits' value.
+hornVal : Integer -> [256][8] -> Bit
+hornVal c ds = horn c ds @ (256 : Integer) == c * nafSum ds
+
+// The whole, at a message length.
+strictRfcOK : {n} (fin n, 61 >= width (64 + n)) => [32][8] -> [n][8] -> [64][8] -> Bit
+strictRfcOK pk msg sig = strictL edBnaf pk msg sig == verifyStrictRfc pk msg sig
+
+// RFC 8032's point_mul of an integer scalar, named, so that the solvers
+// see no integer-to-bits conversion.
+pmI : Integer -> Aff -> ExtZ
+pmI k a = pointMul (fromInteger k) (ext a)
+
+// A digest's integer (decodeint of 64 octets), named.
+dig : [64][8] -> Integer
+dig x = toInteger (join (reverse x))

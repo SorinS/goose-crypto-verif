@@ -1,0 +1,32 @@
+// goose-crypto's public-exponent exponentiation (bignum/mont.goose's
+// mont_modexp_public64) at RSA-3072's and RSA-4096's widths, 48 and 64
+// 64-bit limbs, with e = 65537, at the Cryptol level: MontExp.cry's
+// modExpPub64 is x^e mod m (MontExpProof.cry's modExpPubI against powMod)
+// for odd m > 1, x < m and r2 = R^2 mod m, as proofs/mont_exp_pub.saw shows
+// at 32 limbs. mont_mul64's theorems at 48 and 64 limbs are cited from
+// proofs/mont_rsa4k.saw. The C at these widths is proved on build/rsa.bc
+// (proofs/rsa_public4k.saw), where RSA calls it.
+//
+// Build: GOOSE_FLAGS="--no-inline-fns -O0" scripts/bitcode.sh mont
+
+include "mont_exp_common.saw";
+
+let e65537 = {{ [65537] : [1][32] }};
+let width n = do {
+    sq <- cite "proofs/mont_rsa4k.saw: montSqrMod" {{ \(a : [n][64]) mm m0i -> montSqrMod a mm m0i }};
+    mu <- cite "proofs/mont_rsa4k.saw: montMulMod" {{ \(a : [n][64]) b mm m0i -> montMulMod a b mm m0i }};
+    vr <- val_range n;
+    vo <- val_one n;
+    vp <- val_pos n;
+    tb <- table_i n mu vp vo;
+    ld <- load64_i n;
+    st <- store64_i n;
+    su <- setup_i n mu ld tb vo;
+    fi <- finish_i n mu vr vo;
+    pb <- pub_bit_i n mu;
+    mod_exp_pub_i n 1 e65537 su fi ld st pb;
+};
+mp48 <- width 48;
+mp64 <- width 64;
+
+print "Proved: MontExp.cry's modExpPub64 at 48 and 64 limbs with e = 65537 is x^e mod m (MontExpProof.cry's modExpPubI against powMod), given mont_rsa4k.saw's cited theorems (so mulInt)";

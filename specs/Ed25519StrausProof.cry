@@ -1,0 +1,190 @@
+/*
+ * The statements proofs/ed25519_straus_group.saw proves to take
+ * Ed25519Straus.cry's double multiplication to the group (Ed25519Group.cry):
+ * skipFrom over two digit strings, with a table of odd multiples of a
+ * point a (each times c, 1 or -1) and one of B's (ED_BNAF's entries, any
+ * point b's), stands for [c n] a + [m] b, n and m the digit strings'
+ * values (Horner's sums, from the top digit).
+ *
+ * The loop is taken a pass at a time, as the C's proof takes it: the
+ * accumulator before the pass at position p stands for lin a b (the
+ * digits above p's values); the doubling, the digit of k's addition or
+ * subtraction, then s's, carry it to the digits from p. A pass's lemmas
+ * from the point formulas' theorems in Z p (Ed25519Point.cry's, as
+ * proofs/ed25519_group.saw takes them to the affine law), and the group
+ * law (groupHom for the multiples of one point, groupLaw for two).
+ */
+module Ed25519StrausProof where
+
+import X25519Limbs
+import X25519Proof (P, fz, reduced, zmul)
+import Ed25519Point
+import Ed25519Group
+import Ed25519Mul (feOneL, feZeroL, edIdentityL)
+import Ed25519Straus
+
+/* -- what a value stands for ------------------------------------------------------------- */
+
+accAt : Ext -> Aff -> Bit
+accAt acc pt = redExt acc /\ rep (fzExt acc) pt
+
+acc2At : P2 -> Aff -> Bit
+acc2At r pt = reduced r.0 /\ reduced r.1 /\ reduced r.2 /\ rep2 (fz r.0, fz r.1, fz r.2) pt
+
+cachedAt : Ext -> Aff -> Bit
+cachedAt cq pt = cachedBnd cq /\ fzExt cq == cachedZ (2 * dRfc) (scale pt (fzExt cq).2) /\ (fzExt cq).2 != 0
+
+nielsAt : Niels -> Aff -> Bit
+nielsAt e pt = redNiels e /\ fzNiels e == niels pt
+
+// The tables: entry j stands for [c (2 j + 1)] a, and [2 j + 1] b.
+tabAt : [8]Ext -> Aff -> Integer -> Bit
+tabAt tab a c = and [ cachedAt (tab @ j) (mulAff (c * (2 * toInteger j + 1)) a) | j <- [0 .. 7 : [64]] ]
+
+bnAt : [960][64] -> Aff -> Bit
+bnAt bn b = and [ nielsAt (bnafEntry bn j) (mulAff (2 * toInteger j + 1) b) | j <- [0 .. 63 : [64]] ]
+
+// The digits: 0, or odd and in -15 .. 15 (k's), -127 .. 127 (s's).
+kDigit : [8] -> Bit
+kDigit d = d == 0 \/ ((d && 1) == 1 /\ d <=$ 15 /\ d >=$ -15)
+
+sDigit : [8] -> Bit
+sDigit d = d == 0 \/ ((d && 1) == 1 /\ d >=$ -127)
+
+/* -- a pass's halves ---------------------------------------------------------------------- */
+
+kStep : [8]Ext -> [8] -> Ext -> Ext
+kStep tab d t0 = if kd >$ 0 then edAddP1P1 (edToP3 t0) (tab @ (kd / 2))
+                 else if kd <$ 0 then edSubP1P1 (edToP3 t0) (tab @ ((0 - kd) / 2))
+                 else t0
+  where kd = sext d : [64]
+
+sStep : [960][64] -> [8] -> Ext -> Ext
+sStep bn d t1 = if sd >$ 0 then edMaddP1P1 (edToP3 t1) (bnafEntry bn (sd / 2))
+                else if sd <$ 0 then edMsubP1P1 (edToP3 t1) (bnafEntry bn ((0 - sd) / 2))
+                else t1
+  where sd = sext d : [64]
+
+passSplit : [8]Ext -> [960][64] -> [256][8] -> [256][8] -> P2 -> [64] -> Bit
+passSplit tab bn kn sn r i = strausPass tab bn kn sn r i == sStep bn (sn @ i) (kStep tab (kn @ i) (edDblP1P1 r))
+
+// pt, or pt + [t] a.
+addMul : Aff -> Integer -> Aff -> Aff
+addMul pt t a = if t == 0 then pt else affAdd pt (mulAff t a)
+
+// The formulas' steps, for any points.
+dblAt : P2 -> Aff -> Bit
+dblAt r pt = (onCurve pt /\ acc2At r pt) ==> accAt (edToP3 (edDblP1P1 r)) (affAdd pt pt)
+
+caddAt : Bit -> Ext -> Ext -> Aff -> Aff -> Bit
+caddAt neg acc cq pt q = (onCurve pt /\ onCurve q /\ accAt acc pt /\ cachedAt cq q) ==>
+    accAt (edToP3 (if neg then edSubP1P1 acc cq else edAddP1P1 acc cq)) (affAdd pt (if neg then affNeg q else q))
+
+maddAt : Bit -> Ext -> Niels -> Aff -> Aff -> Bit
+maddAt neg acc e pt q = (onCurve pt /\ onCurve q /\ accAt acc pt /\ nielsAt e q) ==>
+    accAt (edToP3 (if neg then edMsubP1P1 acc e else edMaddP1P1 acc e)) (affAdd pt (if neg then affNeg q else q))
+
+toP2At : Ext -> Aff -> Bit
+toP2At t pt = accAt (edToP3 t) pt ==> acc2At (edToP2 t) pt
+
+// [-t] a is -[t] a.
+negMul : Integer -> Aff -> Bit
+negMul t a = t != 0 ==> affNeg (mulAff t a) == mulAff (- t) a
+
+// A half-step at digit d: k's (with c) and s's.
+kStepAt : [8]Ext -> Aff -> Integer -> Ext -> Aff -> [8] -> Bit
+kStepAt tab a c t pt d = (onCurve a /\ (c == 1 \/ c == -1) /\ tabAt tab a c /\ onCurve pt /\ accAt (edToP3 t) pt) ==>
+    accAt (edToP3 (kStep tab d t)) (addMul pt (c * toSignedInteger d) a)
+
+sStepAt : [960][64] -> Aff -> Ext -> Aff -> [8] -> Bit
+sStepAt bn b t pt d = (onCurve b /\ bnAt bn b /\ onCurve pt /\ accAt (edToP3 t) pt) ==>
+    accAt (edToP3 (sStep bn d t)) (addMul pt (toSignedInteger d) b)
+
+/* -- the group's algebra ------------------------------------------------------------------- */
+
+linDbl : Aff -> Aff -> Integer -> Integer -> Bit
+linDbl a b n m = (onCurve a /\ onCurve b /\ inRange n /\ inRange m /\ inRange (2 * n) /\ inRange (2 * m)) ==>
+    (onCurve (lin a b n m) /\ affAdd (lin a b n m) (lin a b n m) == lin a b (2 * n) (2 * m))
+
+linAddA : Aff -> Aff -> Integer -> Integer -> Integer -> Bit
+linAddA a b n m t = (onCurve a /\ onCurve b /\ inRange n /\ inRange m /\ inRange t /\ inRange (n + t)) ==>
+    (onCurve (lin a b n m) /\ addMul (lin a b n m) t a == lin a b (n + t) m)
+
+linAddB : Aff -> Aff -> Integer -> Integer -> Integer -> Bit
+linAddB a b n m t = (onCurve a /\ onCurve b /\ inRange n /\ inRange m /\ inRange t /\ inRange (m + t)) ==>
+    (onCurve (lin a b n m) /\ addMul (lin a b n m) t b == lin a b n (m + t))
+
+/* -- the passes ------------------------------------------------------------------------------ */
+
+// Horner's sums of the digits, c times k's, from the top: hs @ t is the
+// value of the t top digits.
+horn : Integer -> [256][8] -> [257]Integer
+horn c ds = hs
+  where hs = [0] # [ 2 * h + c * toSignedInteger d | h <- hs | d <- reverse ds ]
+
+// A pass at any position: from lin a b n m to lin a b (2 n + c kd) (2 m + sd).
+passAt : [8]Ext -> [960][64] -> [256][8] -> [256][8] -> P2 -> [64] -> Aff -> Aff -> Integer -> Integer -> Integer -> Bit
+passAt tab bn kn sn r i a b c n m =
+    (onCurve a /\ onCurve b /\ (c == 1 \/ c == -1) /\ tabAt tab a c /\ bnAt bn b /\ i < 256 /\ kDigit (kn @ i) /\ sDigit (sn @ i) /\
+     inRange n /\ inRange m /\ inRange (2 * n) /\ inRange (2 * m) /\ inRange n' /\ inRange m' /\
+     acc2At r (lin a b n m)) ==>
+    accAt (edToP3 (strausPass tab bn kn sn r i)) (lin a b n' m')
+  where
+    n' = 2 * n + c * toSignedInteger (kn @ i)
+    m' = 2 * m + toSignedInteger (sn @ i)
+
+// The bounds Horner's sums keep: below 2^255 in magnitude, when the
+// whole is in 0 .. 2^255 and every digit in -127 .. 127.
+hornBound : Integer -> [256][8] -> Integer -> Bit
+hornBound c ds t = ((c == 1 \/ c == -1) /\ all (\d -> d >=$ -127) ds /\ 0 <= c * (horn c ds @ 256) /\ c * (horn c ds @ 256) < 2 ^^ 255) ==>
+    (- 2 ^^ 255 < horn c ds @ t /\ horn c ds @ t < 2 ^^ 255)
+
+// The main loop from position p, with r standing for the digits above p.
+strausAt : [8]Ext -> [960][64] -> [256][8] -> [256][8] -> [64] -> P2 -> Aff -> Aff -> Integer -> Bit
+strausAt tab bn kn sn p r a b c =
+    (onCurve a /\ onCurve b /\ (c == 1 \/ c == -1) /\ tabAt tab a c /\ bnAt bn b /\ p < 256 /\
+     all kDigit kn /\ all sDigit sn /\ hornOK /\
+     acc2At r (lin a b (hk @ (255 - p)) (hs @ (255 - p)))) ==>
+    accAt (strausFrom tab bn kn sn p r) (lin a b (hk @ 256) (hs @ 256))
+  where
+    hk = horn c kn
+    hs = horn 1 sn
+    hornOK = and [ - 2 ^^ 255 < h /\ h < 2 ^^ 255 | h <- hk ] /\ and [ - 2 ^^ 255 < h /\ h < 2 ^^ 255 | h <- hs ]
+
+// The skip from p: the digits above p are zero.
+skipAt : [8]Ext -> [960][64] -> [256][8] -> [256][8] -> [64] -> Aff -> Aff -> Integer -> Bit
+skipAt tab bn kn sn p a b c =
+    (onCurve a /\ onCurve b /\ (c == 1 \/ c == -1) /\ tabAt tab a c /\ bnAt bn b /\ (p <$ 256 /\ p >=$ -1) /\
+     all kDigit kn /\ all sDigit sn /\ hornOK /\
+     and [ j <=$ p \/ (kn @ j == 0 /\ sn @ j == 0) | j <- [0 .. 255 : [64]] ]) ==>
+    accAt (skipFrom tab bn kn sn p) (lin a b (hk @ 256) (hs @ 256))
+  where
+    hk = horn c kn
+    hs = horn 1 sn
+    hornOK = and [ - 2 ^^ 255 < h /\ h < 2 ^^ 255 | h <- hk ] /\ and [ - 2 ^^ 255 < h /\ h < 2 ^^ 255 | h <- hs ]
+
+// Horner's step, and its bound: below 2^255 in magnitude after the step,
+// so before it, for a digit in -127 .. 127.
+hornStep : Integer -> [256][8] -> Integer -> Bit
+hornStep c ds t = horn c ds @ (t + 1) == 2 * horn c ds @ t + c * toSignedInteger (ds @ (255 - t))
+
+hornBack : Integer -> Integer -> Integer -> [8] -> Bit
+hornBack h1 h0 c d = (h1 == 2 * h0 + c * toSignedInteger d /\ (c == 1 \/ c == -1) /\ d >=$ -127 /\ - 2 ^^ 255 < h1 /\ h1 < 2 ^^ 255) ==>
+    (- 2 ^^ 255 < h0 /\ h0 < 2 ^^ 255)
+
+// No digit above p (signed): the sum of the digits above is 0.
+zAbove : [64] -> [256][8] -> Bit
+zAbove p ds = and [ j <=$ p \/ ds @ j == 0 | j <- [0 .. 255 : [64]] ]
+
+hornZero : Integer -> [256][8] -> [64] -> Bit
+hornZero c ds p = zAbove p ds ==> horn c ds @ (255 - p) == 0
+
+// The whole: skipFrom from 255 stands for [c n] a + [m] b.
+strausOK : [8]Ext -> [960][64] -> [256][8] -> [256][8] -> Aff -> Aff -> Integer -> Bit
+strausOK tab bn kn sn a b c =
+    (onCurve a /\ onCurve b /\ (c == 1 \/ c == -1) /\ tabAt tab a c /\ bnAt bn b /\ all kDigit kn /\ all sDigit sn /\
+     0 <= c * hk @ 256 /\ c * hk @ 256 < 2 ^^ 255 /\ 0 <= hs @ 256 /\ hs @ 256 < 2 ^^ 255) ==>
+    accAt (skipFrom tab bn kn sn 255) (lin a b (hk @ 256) (hs @ 256))
+  where
+    hk = horn c kn
+    hs = horn 1 sn

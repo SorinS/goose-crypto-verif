@@ -30,7 +30,10 @@
  * Ed25519GroupCheck.cry checks by evaluation: -1 is sqrt(-1)^2, d^((p -
  * 1) / 2) = -1). The group law is ADMITTED in the form the scalar
  * multiplications use it, for the multiples of one point (groupHom):
- * [m] a + [n] a = [m + n] a, and [m] a is on the curve.
+ * [m] a + [n] a = [m + n] a, and [m] a is on the curve; and, for the
+ * double multiplication of verification, which adds the multiples of two
+ * points, for any points on the curve (groupLaw): the sum is on the curve
+ * and the addition associates (commutativity is proved).
  */
 module Ed25519Group where
 
@@ -288,3 +291,33 @@ affOAdd a = affAdd affO a == (zmul a.0 (inv 1), zmul a.1 (inv 1))
 
 pointORep : Bit
 pointORep = rep pointO affO /\ onCurve affO /\ onCurve bAff
+
+/* -- the group law for any points -------------------------------------------------------- */
+
+// ADMITTED: the affine addition law is a group law on the curve's
+// points: closed and associative. Bernstein, Birkner, Joye, Lange and
+// Peters, "Twisted Edwards curves", AFRICACRYPT 2008: the twisted Edwards
+// curve a x^2 + y^2 = 1 + d x^2 y^2 with a a square is isomorphic to the
+// Edwards curve x^2 + y^2 = 1 + (d/a) x^2 y^2 by (x, y) |-> (sqrt(a) x,
+// y), which carries one addition law to the other; and the Edwards
+// addition law with d/a not a square is complete and makes the curve's
+// points a group (Bernstein and Lange 2007, as for complete above;
+// Ed25519GroupCheck.cry checks -1 a square and d not one by evaluation,
+// so -d is not either). The double multiplication of verification needs
+// it for two different points, -A and B, which groupHom (the multiples
+// of one point) does not cover.
+groupLaw : Aff -> Aff -> Aff -> Bit
+groupLaw a b c = (onCurve a /\ onCurve b /\ onCurve c) ==>
+                 (onCurve (affAdd a b) /\ affAdd (affAdd a b) c == affAdd a (affAdd b c))
+
+// Proved: the addition commutes (its formulas are symmetric).
+affComm : Aff -> Aff -> Bit
+affComm a b = affAdd a b == affAdd b a
+
+// Proved: (0, 1) is neutral on the right too.
+affOAddR : Aff -> Bit
+affOAddR a = affAdd a affO == (zmul a.0 (inv 1), zmul a.1 (inv 1))
+
+// [m] a + [n] b, the double multiplication's accumulator.
+lin : Aff -> Aff -> Integer -> Integer -> Aff
+lin a b n m = affAdd (mulAff n a) (mulAff m b)

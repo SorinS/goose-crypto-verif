@@ -1,0 +1,37 @@
+// goose-crypto's ed_double_mul_tab_vartime (bignum/ed25519.goose), k p +
+// s B by Straus's method (verification's [k](-A) + [S]B), in C, against
+// specs/Ed25519Straus.cry, its two loops a pass at a time: each is cut at
+// its head (SAW cutpoints from harness/ed25519d.cuts, as
+// proofs/ed25519_naf.saw), and the cut is proved at each value of i, from
+// the last down, each proof using the ones at the next values as
+// overrides:
+//
+//   - the main loop at each position p = 0 .. 255, from any accumulator
+//     r: the C ends with strausFrom's result (passes p down to 0, each a
+//     doubling and the digits' additions); the pass from p to p - 1
+//     matched by a rewrite (strausFrom at p is strausFrom at p - 1 after
+//     the pass, proved at each p with the pass opaque);
+//   - the skip of the leading zero digits at each i = 255 .. -1: the C
+//     ends with skipFrom's result (the neutral element, or the main loop
+//     from the highest nonzero digit with r = (0 : 1 : 1));
+//   - the whole function from i = 255, over ed_naf_vartime's two NAFs
+//     (proofs/ed25519_naf.saw, cited), whose digits index the tables in
+//     range (proofs/ed25519_naf_value.saw, cited).
+//
+// No assumption: the cuts are proved at each concrete value of the loop's
+// counter. The point formulas (as proofs/ed25519_point.saw specifies
+// them) and ed_bnaf are proved here on this bitcode; every specification
+// with goose's struct of globals states proofs/ed25519_frame.saw's frame.
+// Admits only mulInt (through the included field proofs).
+//
+// This file proves the main loop at each position; the skip and the whole
+// function, from these (cited), are proofs/ed25519_straus_skip.saw's (the
+// two run side by side).
+//
+// Build: GOOSE_FLAGS="--no-inline-fns -O0" scripts/bitcode.sh ed25519d
+// (with harness/ed25519d.cuts)
+
+include "ed25519_straus_common.saw";
+
+loop_cuts <- loop_chain (eval_list {{ [0 .. 255] : [256][16] }}) [] [];
+print "Proved: ed_double_mul_tab_vartime's main loop, cut at its head, from each position p = 0 .. 255 computes strausFrom (Ed25519Straus.cry) from p; given mulInt";

@@ -1,0 +1,11 @@
+# SAW cutpoints in build/ed25519d.ll (scripts/bitcode.sh, scripts/cutpoint.py):
+# the function, the number of the block that heads the loop (in the IR
+# clang -O0 makes of goose's C; it changes when the harness does), the
+# cut's name.
+#
+# ed_naf_vartime's scan (while pos < 256, its exit test first).
+bignum_ed_naf_vartime_g6_141 119 naf
+# ed_double_mul_tab_vartime's skip of the leading zero digits (while i >= 0 && ...).
+bignum_ed_double_mul_tab_vartime_g6 94 dmskip
+# ed_double_mul_tab_vartime's loop over the positions (while true).
+bignum_ed_double_mul_tab_vartime_g6 137 dmloop

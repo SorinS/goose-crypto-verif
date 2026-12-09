@@ -1,0 +1,135 @@
+// goose-crypto's ed_naf_vartime (bignum/ed25519.goose), the width-w NAF
+// verification takes of its scalars (w = 5 for k and the halves, 8 for S
+// and its halves), a position at a time: its loop (a digit, then w
+// positions on; or one on) is cut at its head (a SAW cutpoint, put there
+// in the IR by scripts/cutpoint.py from harness/ed25519d.cuts), and the
+// cut is proved at each position p the loop can be at (0 to 255 + w),
+// from the last down, each proof using the ones at p + 1 and p + w as
+// overrides: from the scan's state at p (specs/Ed25519Naf.cry's nafSt)
+// the C ends with the scan's digits. From p = 0: the whole function
+// (nafL). No assumption: the cuts are proved, and the position is
+// concrete in each, so no proof is by induction over an unbounded loop
+// (as proofs/p256_mul2.saw does for P-256's NAF). The digits' properties
+// (zero or odd, below 2^(w-1) in magnitude, their sum the scalar) are in
+// proofs/ed25519_naf_value.saw.
+//
+// Build: GOOSE_FLAGS="--no-inline-fns -O0" scripts/bitcode.sh ed25519d
+// (with harness/ed25519d.cuts)
+
+enable_experimental;
+import "../specs/Ed25519Naf.cry";
+
+md <- llvm_load_module "../build/ed25519d.bc";
+let i64 = llvm_int 64;
+let byte = llvm_int 8;
+let ptr_t = llvm_pointer byte;
+let cstep name thing = do { print (str_concat "-- " name); time thing; };
+let a256_t = llvm_alias "struct.a256_i8";
+let a5_t = llvm_alias "struct.a5_u64";
+let s1 t = llvm_alloc_aligned 1 t;
+let s8 t = llvm_alloc t;
+
+/* -- the cut, a position at a time ------------------------------------------------------ */
+
+// The cut at the scan's head at position p: the result (sret), then the
+// function's allocas (build/ed25519d.cut-naf.txt): w (%7), the limbs x
+// (%10), width = 2^w (%15), the digits (%17), the carry (%18), pos
+// (%19); the others are scratch the pass writes before it reads.
+let naf_cut_spec w p = do {
+    out <- s1 a256_t;                                                      // %0
+    a5 <- s8 ptr_t; a6 <- s8 i64;
+    wp <- s1 i64;                                                          // %7 w
+    llvm_points_to wp (llvm_term {{ `w : [64] }});
+    a8 <- s1 (llvm_alias "struct.sl_u8"); a9 <- s1 a5_t;
+    x <- llvm_fresh_var "x" (llvm_array 5 i64);                            // %10 x
+    xp <- s1 a5_t;
+    llvm_points_to xp (llvm_struct_value [llvm_term x]);
+    a11 <- s1 i64; a12 <- s1 i64; a13 <- s1 i64; a14 <- s1 i64;
+    widthp <- s1 i64;                                                      // %15 width
+    llvm_points_to widthp (llvm_term {{ (1 : [64]) << (`w : [64]) }});
+    a16 <- s1 a256_t;
+    naf <- llvm_fresh_var "naf" (llvm_array 256 byte);                     // %17 naf
+    nafp <- s1 a256_t;
+    llvm_points_to nafp (llvm_struct_value [llvm_term naf]);
+    c <- llvm_fresh_var "carry" i64;                                       // %18 carry
+    cp <- s1 i64;
+    llvm_points_to cp (llvm_term c);
+    pp <- s1 i64;                                                          // %19 pos
+    llvm_points_to pp (llvm_term {{ `p : [64] }});
+    rest <- for [i64, i64, i64, i64, i64, i64, i64] s1;                    // %20 .. %26
+    a27 <- s1 a256_t; a28 <- s1 a256_t; a29 <- s8 ptr_t; a30 <- s8 i64; a31 <- s8 ptr_t;
+    llvm_precond {{ nafAt x `w `p c naf }};
+    llvm_execute_func (concat [out, a5, a6, wp, a8, a9, xp, a11, a12, a13, a14, widthp, a16, nafp, cp, pp] (concat rest [a27, a28, a29, a30, a31]));
+    llvm_points_to out (llvm_struct_value [llvm_term {{ (nafSt x `w 256).2 }}]);
+};
+let naf_cut = "__cutpoint__naf#bignum_ed_naf_vartime_g6_141";
+
+// nafSt at j + 1 is the step from nafSt at j: a rewrite rule for each j
+// below 256, the index a literal as the goals have it.
+let naf_rule w j = do {
+    let j1 = eval_int {{ `j + 1 : [64] }};
+    prove_print (do { unfolding ["nafSt", "nafSts"]; w4_unint_z3 ["nafStep"]; })
+        (rewrite (cryptol_ss ()) {{ \x -> nafSt x `w (`j1 : [64]) == nafStep x `w (nafSt x `w `j) `j }});
+};
+
+// Past 256 the state is the one at 256.
+let clamp_rule w p = prove_print (do { unfolding ["nafSt"]; w4_unint_z3 ["nafSts"]; })
+    (rewrite (cryptol_ss ()) {{ \x -> nafSt x `w (`p : [64]) == nafSt x `w 256 }});
+
+// Position p's pass goes on to p + 1 or p + w: its goals take nafSt there
+// back to p by the rules for p .. p + w - 1 (those below 256); from 256
+// on the scan has ended (nafSt is the state at 256).
+let naf_tac rules = do {
+    unfolding ["nafAt"];
+    beta_reduce_goal;
+    simplify (cryptol_ss ());
+    simplify (addsimps rules empty_ss);
+    unfolding ["nafStep"];
+    w4_unint_z3 ["nafSt"];
+};
+// The cuts for width w, from the last position (255 + w) down to 0: the
+// list comes back with the cut at 0 first.
+let naf_cuts w = do {
+    rules <- for (eval_list {{ [0 .. 255] : [256][16] }}) (\j -> naf_rule w (eval_int j));
+    let rules_from a b = for (eval_list {{ [a .. b] : [b - a + 1][16] }}) (\j -> return (nth rules (eval_int j)));
+    let last = eval_int {{ 255 + `w : [16] }};
+    rec chain ps done = if null ps then return done else do {
+        let p = eval_int (head ps);
+        let inner = eval_bool {{ (`p : [16]) <= 255 }};
+        let pw = eval_int {{ `p + `w : [16] }};
+        rs <- if inner then (do {
+                  r1 <- rules_from p (eval_int {{ min (`p + `w - 1) 255 : [16] }});
+                  r2 <- if eval_bool {{ (`pw : [16]) > 256 }} then (do { r <- clamp_rule w pw; return [r]; }) else return [];
+                  return (concat r1 r2);
+              })
+              else (if eval_bool {{ (`p : [16]) == 256 }} then return [] else (do { r <- clamp_rule w p; return [r]; }));
+        let ovs = if inner then [nth done 0, nth done (eval_int {{ `w - 1 : [16] }})] else [];
+        th <- cstep (str_concat (str_concat "ed_naf_vartime, w = " (show w)) (str_concat ", position " (show p)))
+            (llvm_verify md naf_cut ovs true (naf_cut_spec w p) (naf_tac rs));
+        chain (tail ps) (concat [th] done);
+    };
+    chain (eval_list {{ reverse [0 .. last] : [last + 1][16] }}) [];
+};
+
+/* -- the whole function ------------------------------------------------------------------- */
+
+// ed_naf_vartime(k, w): k of 32 bytes below 2^255 (its assert), the scan
+// from position 0, carry 0, the digits zero: nafL's digits.
+let naf_spec w = do {
+    k <- llvm_fresh_var "k" (llvm_array 32 byte);
+    kp <- llvm_alloc_readonly_aligned 1 (llvm_array 32 byte);
+    llvm_points_to kp (llvm_term k);
+    llvm_precond {{ k @ 31 < 128 }};
+    out <- s1 a256_t;
+    llvm_execute_func [out, kp, llvm_term {{ 32 : [64] }}, llvm_term {{ `w : [64] }}];
+    llvm_points_to out (llvm_struct_value [llvm_term {{ nafL k `w }}]);
+};
+let naf_whole w cuts = cstep (str_concat "ed_naf_vartime, w = " (show w))
+    (llvm_verify md "bignum_ed_naf_vartime_g6_141" [head cuts] true (naf_spec w)
+        (do { unfolding ["nafAt", "nafL", "nafSt", "nafSts", "nafLimbs"]; w4_unint_z3 ["nafStep"]; }));
+cuts5 <- naf_cuts 5;
+naf5 <- naf_whole 5 cuts5;
+cuts8 <- naf_cuts 8;
+naf8 <- naf_whole 8 cuts8;
+
+print "Proved: the C of ed_naf_vartime computes nafL (the scan by its states) for w = 5 and w = 8, a position at a time";

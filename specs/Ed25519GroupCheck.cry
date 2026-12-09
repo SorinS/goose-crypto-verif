@@ -21,6 +21,9 @@
  *     point_equal does, by cross-multiplication).
  *   - goose-crypto's ED_BTAB (Ed25519Table.cry): entry 8 i + j is
  *     (j + 1) 256^i B as EdNiels, reduced (Ed25519MulProof.cry's tableOK).
+ *   - ED_BNAF and ED_BNAF128: entry j is (2 j + 1) B and (2 j + 1) 2^128 B
+ *     as EdNiels, reduced (Ed25519StrausProof.cry's bnAt, of B and of
+ *     [2^128] B).
  */
 module Ed25519GroupCheck where
 
@@ -29,6 +32,7 @@ import X25519Proof (P, fz, reduced)
 import Ed25519Point (dRfc, dOK, edD2)
 import Ed25519Group
 import Ed25519MulProof (tableOK)
+import Ed25519StrausProof (bnAt)
 import Ed25519Table
 import Ed25519Certs
 
@@ -98,5 +102,15 @@ orderOK = r.0 * o.2 == o.0 * r.2 /\ r.1 * o.2 == o.1 * r.2
 tableCheck : Bit
 tableCheck = tableOK edBtab
 
+// [2^128] B.
+b128 : Aff
+b128 = mulAff (2 ^^ 128) bAff
+
+bnafCheck : Bit
+bnafCheck = bnAt edBnaf bAff
+
+bnaf128Check : Bit
+bnaf128Check = bnAt edBnaf128 b128
+
 allOK : Bit
-allOK = dOK /\ pPrime /\ lPrime /\ aSquare /\ dNonSquare /\ baseOK /\ orderOK /\ tableCheck
+allOK = dOK /\ pPrime /\ lPrime /\ aSquare /\ dNonSquare /\ baseOK /\ orderOK /\ tableCheck /\ bnafCheck /\ bnaf128Check
