@@ -10,16 +10,22 @@
  *   - G is on the curve y^2 = x^3 - 3x + b (FIPS 186-5's P-521, as
  *     ec_build_p521 writes it) and n G = inf, for the group law of
  *     P521Ec.cry (by mulA, evaluated);
- *   - Hasse's window holds only one multiple of n: 2n > p + 1 + 2 sqrt p.
- *
- * Not yet: that n is prime (SafeCurves publishes no chain for P-521's n,
- * and n - 1 is not factored here; an ECPP certificate is to be added).
+ *   - Hasse's window holds only one multiple of n: 2n > p + 1 + 2 sqrt p;
+ *   - n is prime, by an elliptic-curve primality certificate (Ecpp.cry's
+ *     chainOK: Goldwasser-Kilian's test, a chain of 24 steps from PARI/GP's
+ *     primecert, written out by scripts/ecpp_cert.py as P521NCert.cry, then
+ *     a Pocklington certificate for the last number, below 2^64), every
+ *     condition checked here by evaluation. (SafeCurves publishes no
+ *     Pocklington chain for P-521's n, and n - 1 has a large factor not
+ *     factored here, so the test on n - 1 is not at hand.)
  */
 module P521Prime where
 
 import P521Proof (P)
 import P521Ec
 import Pocklington
+import Ecpp
+import P521NCert
 
 /* -- a Pocklington certificate -------------------------------------------------------- */
 
@@ -50,3 +56,8 @@ nG = mulA `N gA == inf
 hasse : Bit
 hasse = t > 0 /\ t * t > 4 * `P
   where t = 2 * `N - `P - 1 : Integer
+
+/* -- n prime: an elliptic-curve primality certificate ------------------------------ */
+
+nPrime : Bit
+nPrime = chainOK nSteps nSmall /\ (nSteps @ 0).0 == `N

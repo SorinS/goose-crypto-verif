@@ -1,0 +1,127 @@
+/*
+ * P-521 ECDSA verification: goose-crypto's ecdsa_verify_digest
+ * (bignum/ec.goose) on P-521 as its C computes it (verifyC, over the
+ * proved field operations, the arithmetic mod n of P521Ninv.cry and the
+ * double multiplication of P521Mul2.cry), and what it is meant to be:
+ * FIPS 186-5 §6.4.2's signature verification on a 64-byte digest
+ * (SHA-512's). P384Ecdsa.cry's forms at P-521's sizes: a 64-byte digest
+ * is 512 bits, below n's 521, so that ec_bits2int only loads it (64 bytes
+ * into 18 limbs), and r and s are 66 bytes each.
+ *
+ * The curve structure the C reads is P-521's as ec_build_p521 makes it
+ * (proofs/p521_curve.saw): P521Ecdh.cry's fields and P521Curve.cry's R^2
+ * mod n, n - 2 and comb points.
+ */
+module P521Ecdsa where
+
+import P521Limbs
+import EcLimbs (load64, store64, fxAdd, fxSub)
+import P521Point
+import P521Mul
+import P521Mul2
+import P521Ninv (nPow, nMulC, nL, n0i)
+import MontExpProof (powMod)
+import P521Ec
+import P521Ecdh
+import P521Curve
+
+// ct_cond_sub(r, 0, m) on eighteen limbs: r - m when r >= m, else r.
+condSubN : L8 -> L8 -> L8
+condSubN r m = if rv >= mv then reverse (split (rv - mv)) else r
+  where
+    rv = join (reverse r)
+    mv = join (reverse m)
+
+/* -- the C's computation ------------------------------------------------------------ */
+
+// limbs_from_be with a 64-byte string into 18 limbs (the top two 0).
+fromBe64 : [64][8] -> L8
+fromBe64 s = reverse (split (zext (join s) : [576]))
+
+// ec_bits2int on a 64-byte digest: its big-endian limbs (no shift: the
+// digest's 512 bits are fewer than n's 521). nreduce: less n once when at
+// least n (never, for 512 bits).
+bits2intC : [64][8] -> L8
+bits2intC h = fromBe64 h
+
+nreduceC : L8 -> L8
+nreduceC x = condSubN x nC
+
+// ninv (fx_inv_at at u64[9], the flag clear, from n - 2's top nonzero
+// window): x^(n - 2) by fx_pow over
+// mont_mul64 and mont_sqr64; nmul (nmul_at): a b / R, times R^2 mod n / R.
+ninvC : L8 -> L8
+ninvC x = store64 (nPow (load64 x) nm2C (load64 r2nC) (load64 nC) n0i)
+
+nmulC : L8 -> L8 -> L8
+nmulC a b = store64 (nMulC (load64 a) (load64 b) (load64 r2nC) (load64 nC) n0i)
+
+// The comb's table in the engine (fx_comb_table): entry 0 at infinity
+// (0 : one : 0), entry t the affine point (tx[t - 1], ty[t - 1], one).
+combTabC : Fe -> [16]Pt
+combTabC one = [(zero, one, zero)] # [ (load64 x, load64 y, one) | x <- txC | y <- tyC ]
+
+// ec_mul2_vartime on P-521 (ec_mul2_at_vartime at u64[9]): the curve's
+// one is 1 (plain form; ec_infinity's y), q into the engine's limbs, out again.
+mul2C : L8 -> PtC -> L8 -> PtC
+mul2C u1 (x, y, z) u2 = (store64 r.0, store64 r.1, store64 r.2)
+  where
+    one = load64 oneM
+    r = mul2P one (combTabC one) u1 (mul2Odd one (toJacL (load64 x, load64 y, load64 z))) (wnafSt u2 522).2
+
+// ct_add on eighteen limbs: the sum and the carry out.
+addC : L8 -> L8 -> (L8, [32])
+addC a b = (reverse (split (drop`{1} s)), zext (take`{1} s))
+  where s = zext (val32 a) + zext (val32 b) : [577]
+
+// ec_x_is: x(p) mod n = r for a projective p, false at infinity: X = r Z,
+// or X = (r + n) Z when r + n < p.
+xIsC : PtC -> L8 -> Bit
+xIsC (px, py, pz) r =
+    if isZeroC pz == 1 then False
+    else if eqC (fmulC (toMontC r) pz) px == 1 then True
+    else if rn.1 != 0 \/ ltC rn.0 pC == 0 then False
+    else eqC (fmulC (toMontC rn.0) pz) px == 1
+  where rn = addC r nC
+
+// ecdsa_verify_digest with a 133-byte public key, a 64-byte digest and a
+// 132-byte r || s.
+verifyC : [133][8] -> [64][8] -> [132][8] -> Bit
+verifyC pk dg sig = if ~ okq \/ ~ okr \/ ~ oks then False else xIsC pt r
+  where
+    (q, okq) = decodeC pk
+    (r, okr) = scalarC (take`{66} sig)
+    (s, oks) = scalarC (drop`{66} sig)
+    e = nreduceC (bits2intC dg)
+    w = ninvC s
+    u1 = nmulC e w
+    u2 = nmulC r w
+    pt = mul2C u1 q u2
+
+/* -- the standard ---------------------------------------------------------------------- */
+
+// FIPS 186-5 §6.4.2's ECDSA signature verification on P-521 for a 64-byte
+// digest H (SHA-512's): the public key Q decoded as SEC 1 §2.3.4's
+// uncompressed point (on the curve, coordinates below p; P521Ecdh.cry's
+// decodePoint), r and s as 66-byte big-endian integers; reject unless 1
+// <= r, s <= n - 1; e the digest's integer (bits2int: its 512 bits are
+// fewer than n's 521); w = s^-1 mod n, computed as s^(n - 2) mod n
+// (MontExpProof.cry's powMod; for n prime, which p521_prime checks, it is
+// the inverse: Fermat); u1 = e
+// w, u2 = r w mod n; R = [u1]G + [u2]Q (P521Ec.cry's law); reject at
+// infinity; accept exactly when x_R mod n = r.
+verifySpec : [133][8] -> [64][8] -> [132][8] -> Bit
+verifySpec pk dg sig = okq /\ inRange r /\ inRange s /\ ~ rr.0 /\ fromZ rr.1 % `N == r
+  where
+    (okq, q) = decodePoint pk
+    r = os2i (take`{66} sig)
+    s = os2i (drop`{66} sig)
+    inRange v = 1 <= v /\ v < `N
+    e = os2i dg
+    w = powModN s
+    u1 = (e * w) % `N
+    u2 = (r * w) % `N
+    rr = addA (mulA u1 gA) (mulA u2 q)
+
+powModN : Integer -> Integer
+powModN s = powMod s nm2C `N

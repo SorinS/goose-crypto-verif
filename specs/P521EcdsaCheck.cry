@@ -1,0 +1,66 @@
+/*
+ * P521Ecdsa.cry's verifyC (the C's form) and verifySpec (FIPS 186-5's)
+ * evaluated on RFC 6979 A.2.7's P-521 / SHA-512 signatures ("sample",
+ * "test"; the digests by shasum -a 512) and on signatures to refuse, and
+ * the test's public key against its private key (keyOK). Tests, not
+ * proofs. Run:
+ *
+ *   cd specs && CRYPTOLPATH=.:cryptol-specs cryptol -b P521EcdsaCheck.icry
+ */
+module P521EcdsaCheck where
+
+import P521Ecdsa
+import P521Ecdh (decodePoint)
+import P521Ec
+
+pk : [133][8]
+pk = [4] # split 0x01894550d0785932e00eaa23b694f213f8c3121f86dc97a04e5a7167db4e5bcd371123d46e45db6b5d5370a7f20fb633155d38ffa16d2bd761dcac474b9a2f5023a4
+         # split 0x00493101c962cd4d2fddf782285e64584139c2f91b47f87ff82354d6630f746a28a0db25741b5b34a828008b22acc23f924faafbd4d33f81ea66956dfeaa2bfdfcf5
+
+hSample : [64][8]
+hSample = split 0x39a5e04aaff7455d9850c605364f514c11324ce64016960d23d5dc57d3ffd8f49a739468ab8049bf18eef820cdb1ad6c9015f838556bc7fad4138b23fdf986c7
+
+hTest : [64][8]
+hTest = split 0xee26b0dd4af7e749aa1a8ee3c10ae9923f618980772e473f8819a5d4940e0db27ac185f8a0e1d5f84f88bc887fd67b143732c304cc5fa9ad8e6f57f50028a8ff
+
+sigSample : [132][8]
+sigSample = split 0x00c328fafcbd79dd77850370c46325d987cb525569fb63c5d3bc53950e6d4c5f174e25a1ee9017b5d450606add152b534931d7d4e8455cc91f9b15bf05ec36e377fa
+          # split 0x00617cce7cf5064806c467f678d3b4080d6f1cc50af26ca209417308281b68af282623eaa63e5b5c0723d8b8c37ff0777b1a20f8ccb1dccc43997f1ee0e44da4a67a
+
+sigTest : [132][8]
+sigTest = split 0x013e99020abf5cee7525d16b69b229652ab6bdf2affcaef38773b4b7d08725f10cdb93482fdcc54edcee91eca4166b2a7c6265ef0ce2bd7051b7cef945babd47ee6d
+        # split 0x01fbd0013c674aa79cb39849527916ce301c66ea7ce8b80682786ad60f98f7e78a19ca69eff5c57400e3b3a0ad66ce0978214d13baf4e9ac60752f7b155e2de4dce3
+
+nBytes : [66][8]
+nBytes = split 0x01fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffa51868783bf2f966b7fcc0148f709a5d03bb5c9b8899c47aebb6fb71e91386409
+
+good : [2]([64][8], [132][8])
+good = [(hSample, sigSample), (hTest, sigTest)]
+
+bad : [4]([64][8], [132][8])
+bad = [ (hSample, update sigSample 131 (sigSample @ 131 ^ 1)),
+        (hSample, zero # drop`{66} sigSample),
+        (hSample, take`{66} sigSample # nBytes),
+        (hTest, sigSample) ]
+
+specVectors : Bit
+specVectors = and [ verifySpec pk h s | (h, s) <- good ] /\ and [ ~ verifySpec pk h s | (h, s) <- bad ]
+
+cVectors : Bit
+cVectors = and [ verifyC pk h s | (h, s) <- good ] /\ and [ ~ verifyC pk h s | (h, s) <- bad ]
+
+/* -- the key: RFC 6979 A.2.7 --------------------------------------------------------------- */
+
+d : Integer
+d = toInteger 0x00fad06daa62ba3b25d2fb40133da757205de67f5bb0018fee8c86e1b68c7e75caa896eb32f1f47c70855836a6d16fcc1466f6d8fbec67db89ec0c08b0e996b83538
+
+// The private key's public key is the test's.
+keyOK : Bit
+keyOK = (decodePoint pk).0 /\ (decodePoint pk).1 == mulA d gA
+
+// RFC 6979's nonces for the two signatures (for the signing proofs).
+kSample : Integer
+kSample = toInteger 0x01dae2ea071f8110dc26882d4d5eae0621a3256fc8847fb9022e2b7d28e6f10198b1574fdd03a9053c08a1854a168aa5a57470ec97dd5ce090124ef52a2f7ecbffd3
+
+kTest : Integer
+kTest = toInteger 0x016200813020ec986863bedfc1b121f605c1215645018aea1a7b215a564de9eb1b38a67aa1128b80ce391c4fb71187654aaa3431027bfc7f395766ca988c964dc56d

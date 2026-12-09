@@ -24,8 +24,7 @@
 // SBV's, stalls on fromInteger into Z p of the limbs' values.
 //
 // ADMITTED as in p521_smul.saw: fermat (P521Ec.cry). The scalar
-// multiplication's theorem rests on its three admits (orderN on n's
-// primality, FIPS 186-5's statement, not checked in this repository).
+// multiplication's theorem rests on its three admits.
 
 enable_experimental;
 import "../specs/Poly1305Proof.cry" (ti);
@@ -343,4 +342,4 @@ ecdh_ok <- step "ecdh_shared_into's form is SEC 1's / SP 800-56A's ECDH with the
     w4_unint_z3 ["decodeC", "scalarC", "affineC", "mulJacL", "mulA", "load64", "store64", "toBe66", "i2os", "fz", "canon", "mv", "repLP", "onCurveA", "os2i", "scalarBits", "sSmall"];
   }) {{ \sk peer out0 -> ecdhOK sk peer out0 }};
 
-print "Proved: P521Ecdh.cry's ecdhC (goose-crypto's ecdh_shared_into, proofs/p521_ecdh.saw) is SEC 1's ECDH primitive and SP 800-56A's ECC CDH with the peer key's partial validation and the private key's range check, for every 66-byte private key and 133-byte peer key; given fermat, multiples and orderN (P521Ec.cry; n's primality is FIPS 186-5's statement, not checked here) and mulInt";
+print "Proved: P521Ecdh.cry's ecdhC (goose-crypto's ecdh_shared_into, proofs/p521_ecdh.saw) is SEC 1's ECDH primitive and SP 800-56A's ECC CDH with the peer key's partial validation and the private key's range check, for every 66-byte private key and 133-byte peer key; given fermat, multiples and orderN (P521Ec.cry) and mulInt";

@@ -1,0 +1,183 @@
+/*
+ * P-521 ECDSA verification against FIPS 186-5: the lemmas
+ * proofs/p521_ecdsa_fips.saw composes into verifyC = verifySpec
+ * (P521Ecdsa.cry), the C's computation (as proofs/p521_ecdsa.saw proves
+ * ecdsa_verify_digest computes it) equal to FIPS 186-5 §6.4.2's
+ * verification for every public key, digest and signature.
+ *
+ * The pieces: ec_x_is's test (xIsOK: X = r Z, or X = (r + n) Z when
+ * r + n < p, is x_R mod n = r for x_R < p < 2 n); ec_bits2int and
+ * nreduce (eRed: the digest's integer mod n); the mod-n values (valNLoad,
+ * valNStore, with P521Ninv.cry's nPowI and nMulI); and the double
+ * multiplication (P521Mul2Group.cry's mul2Group, which takes u1 and u2
+ * below 2^521: they are below n, smallN).
+ *
+ * fromZ appears only on a sum addA a1 a2's coordinate: SAW's What4 backend
+ * does not translate fromZ on a variable of type Z P (P a type-level sum),
+ * but does on such a term, which is the form verifySpec has.
+ */
+module P521EcdsaFips where
+
+import P521Limbs
+import P521Proof (P, mv, canon, fz)
+import MontProof (valN)
+import EcLimbs (load64, store64, fxAdd, fxSub)
+import P521Curve
+import P521Point (Pt, zmul, ptZ, ptCanon)
+import P521Mul
+import P521Mul2
+import P521Ec
+import P521Smul (sSmall)
+import P521Group (proj)
+import P521Ecdh
+import P521Ecdsa
+import P521Ninv (nPow, nMulC, nL, n0i, nm2, r2n)
+import MontProof (valN, modI)
+import Poly1305Proof (ti)
+import MontExpProof (powMod)
+
+/* -- ec_x_is ------------------------------------------------------------------------- */
+
+// The test on a projective point standing for a1 + a2, with 1 <= r < n:
+// false at infinity, else x mod n = r.
+xIsOK : Pt -> Aff -> Aff -> L8 -> Bit
+xIsOK p a1 a2 r = (repLP p a /\ 1 <= ti (val32 r) /\ ti (val32 r) < `N)
+    ==> xIsC (store64 p.0, store64 p.1, store64 p.2) r == (~ a.0 /\ fromZ a.1 % `N == ti (val32 r))
+  where a = addA a1 a2
+
+// Its branches: the first comparison, the guard, the second comparison.
+xBr1 : Pt -> Aff -> Aff -> L8 -> Bit
+xBr1 p a1 a2 r = (repLP p a /\ ~ a.0 /\ 1 <= ti (val32 r) /\ ti (val32 r) < `N)
+    ==> ((eqC (fmulC (toMontC r) (store64 p.2)) (store64 p.0) == 1) == (fromZ a.1 == ti (val32 r)))
+  where a = addA a1 a2
+
+xBr2 : L8 -> Bit
+xBr2 r = (1 <= ti (val32 r) /\ ti (val32 r) < `N) ==> ((rn.1 != 0 \/ ltC rn.0 pC == 0) == ~ (ti (val32 r) + `N < `P))
+  where rn = addC r nC
+
+xBr3 : Pt -> Aff -> Aff -> L8 -> Bit
+xBr3 p a1 a2 r = (repLP p a /\ ~ a.0 /\ 1 <= ti (val32 r) /\ ti (val32 r) + `N < `P)
+    ==> ((eqC (fmulC (toMontC rn.0) (store64 p.2)) (store64 p.0) == 1) == (fromZ a.1 == ti (val32 r) + `N))
+  where
+    a = addA a1 a2
+    rn = addC r nC
+
+// Its pieces. Z's limbs are zero exactly at infinity.
+xInf : Pt -> Aff -> Bit
+xInf p a = repLP p a ==> ((isZeroC (store64 p.2) == 1) == a.0)
+
+// X = v Z (v below p, into Montgomery form) exactly when x = v.
+xCmp : Pt -> Aff -> L8 -> Bit
+xCmp p a v = (repLP p a /\ ~ a.0 /\ val32 v < `P)
+    ==> ((eqC (fmulC (toMontC v) (store64 p.2)) (store64 p.0) == 1) == (a.1 == fz (load64 v)))
+
+// A product's difference, the products opaque.
+zDist : Z P -> Z P -> Z P -> Bit
+zDist x1 x2 w = zmul (x2 - x1) w == zmul x2 w - zmul x1 w
+
+// Eighteen limbs below p: their element.
+fzLimbs : L8 -> Bit
+fzLimbs v = val32 v < `P ==> fz (load64 v) == fromInteger (ti (val32 v))
+
+// The sum's x: an integer below p, equal to an element exactly when its
+// value is.
+xRange : Aff -> Aff -> Bit
+xRange a1 a2 = 0 <= fromZ (addA a1 a2).1 /\ fromZ (addA a1 a2).1 < `P
+
+xEq : Aff -> Aff -> Integer -> Bit
+xEq a1 a2 t = (0 <= t /\ t < `P) ==> (((addA a1 a2).1 == fromInteger t) == (fromZ (addA a1 a2).1 == t))
+
+// ct_add's sum and carry; below p as words and integers.
+addCVal : L8 -> L8 -> Bit
+addCVal a b = ti (val32 c.0) + 2 ^^ 576 * ti c.1 == ti (val32 a) + ti (val32 b) /\ ti c.1 <= 1 /\ (c.1 == 0) == (ti c.1 == 0)
+  where c = addC a b
+
+ltPTi : L8 -> Bit
+ltPTi a = (ltC a pC == 1) == (ti (val32 a) < `P) /\ (val32 a < `P) == (ti (val32 a) < `P)
+
+/* -- the digest, mod n ------------------------------------------------------------------ */
+
+// The 64-byte digest in 18 limbs, and its integer as the 576-bit word's.
+inBytes64 : [64][8] -> Bit
+inBytes64 s = val32 (fromBe64 s) == zext (join s)
+
+os2iTi64 : [64][8] -> Bit
+os2iTi64 b = os2i b == ti (zext (join b) : [576])
+
+// ec_bits2int then nreduce: the digest's integer mod n.
+eRed : [64][8] -> Bit
+eRed dg = ti (val32 (nreduceC (bits2intC dg))) == os2i dg % `N
+
+// nreduce's limbs: x less n when at least n.
+nredVal : L8 -> Bit
+nredVal x = val32 (nreduceC x) == (if val32 x >= val32 nC then val32 x - val32 nC else val32 x)
+
+// condSubN by n on x: x - n's value when x >= n.
+subNVal : [576] -> Bit
+subNVal x = x >= val32 nC ==> ti (x - val32 nC) == ti x - `N
+
+geNTi : [576] -> Bit
+geNTi x = (x >= val32 nC) == (ti x >= `N) /\ 0 <= ti x /\ ti x < 2 ^^ 576
+
+/* -- the values mod n ----------------------------------------------------------------- */
+
+// The constants ec_curve holds for n are P521Ninv.cry's.
+nConstsEq : Bit
+nConstsEq = nm2C == nm2 /\ load64 r2nC == r2n /\ load64 nC == nL
+
+// scalarBits is val32.
+sbVal : L8 -> Bit
+sbVal x = toInteger (scalarBits x) == ti (val32 x) /\ scalarBits x == val32 x
+
+// Nine 64-bit limbs' value is the eighteen 32-bit limbs' integer.
+valNLoad : L8 -> Bit
+valNLoad x = valN (load64 x) == ti (val32 x)
+
+valNStore : Fe -> Bit
+valNStore f = ti (val32 (store64 f)) == valN f
+
+// x^(n - 2) mod n is below n; a factor mod n first, the same product.
+powRange : Integer -> Bit
+powRange x = 0 <= powMod x nm2C `N /\ powMod x nm2C `N < `N
+
+modMulN : Integer -> Integer -> Bit
+modMulN a b = modI (modI a `N * b) `N == modI (a * b) `N
+
+// u1 and u2 as the C computes them: e w mod n and r w mod n, w = s^(n - 2)
+// mod n.
+u1Val : [64][8] -> [66][8] -> Bit
+u1Val dg sb = (1 <= os2i sb /\ os2i sb < `N)
+    ==> toInteger (scalarBits (nmulC (nreduceC (bits2intC dg)) (ninvC (scalarC sb).0))) == (os2i dg * powMod (os2i sb) nm2C `N) % `N
+
+u2Val : [66][8] -> [66][8] -> Bit
+u2Val rb sb = (1 <= os2i rb /\ os2i rb < `N /\ 1 <= os2i sb /\ os2i sb < `N)
+    ==> toInteger (scalarBits (nmulC (scalarC rb).0 (ninvC (scalarC sb).0))) == (os2i rb * powMod (os2i sb) nm2C `N) % `N
+
+// ninv and nmul by their values.
+wVal : [66][8] -> Bit
+wVal sb = (1 <= os2i sb /\ os2i sb < `N) ==> ti (val32 (ninvC (scalarC sb).0)) == powMod (os2i sb) nm2C `N
+
+nmulVal : L8 -> L8 -> Bit
+nmulVal a b = (0 <= ti (val32 a) /\ ti (val32 a) < `N /\ 0 <= ti (val32 b) /\ ti (val32 b) < `N)
+    ==> ti (val32 (nmulC a b)) == (ti (val32 a) * ti (val32 b)) % `N
+
+// Products mod n of equal factors (so that the solvers compare products
+// as terms).
+modCong : Integer -> Integer -> Integer -> Integer -> Bit
+modCong a b x y = (a == x /\ b == y) ==> (a * b) % `N == (x * y) % `N
+
+// A scalar below n is below 2^521, as the double multiplication's theorem
+// takes it.
+smallN : L8 -> Bit
+smallN s = toInteger (scalarBits s) < `N ==> sSmall s
+
+/* -- the decoded key ------------------------------------------------------------------- */
+
+decodeOn : [133][8] -> Bit
+decodeOn s = d.0 ==> (onCurveA d.1 /\ ~ d.1.0)
+  where d = decodePoint s
+
+/* -- the theorem ------------------------------------------------------------------------- */
+
+verifyFips : [133][8] -> [64][8] -> [132][8] -> Bit
+verifyFips pk dg sig = verifyC pk dg sig == verifySpec pk dg sig

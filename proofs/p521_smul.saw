@@ -31,9 +31,10 @@
 // x^(p - 2) = 1 for x != 0, Fermat's little theorem; p's primality is
 // checked by specs/P521Prime.cry), multiples ([a]P + [b]P = [a + b]P,
 // the group law's associativity) and orderN ([k]P = inf exactly when n
-// divides k, for P != inf: the group's order is n, which FIPS 186-5 says
-// is prime; specs/P521Prime.cry checks n G = inf and Hasse's window, not
-// yet n's primality). The theorems of p521_point.saw are cited, not rerun.
+// divides k, for P != inf: the group's order is the prime n; n's
+// primality is checked by specs/P521Prime.cry too, by an elliptic-curve
+// primality certificate). The theorems of p521_point.saw are cited, not
+// rerun.
 
 enable_experimental;
 import "../specs/Poly1305Proof.cry" (ti, catB, addZ);
@@ -54,7 +55,7 @@ let cite file goal = prove_print (admit file) goal;
 
 fer <- prove_print (admit "P521Ec.cry's fermat, x x^(p - 2) = 1 for x != 0 (Fermat's little theorem; p prime, P521Prime.cry): ADMITTED") {{ \x -> fermat x }};
 mults <- prove_print (admit "P521Ec.cry's multiples, [a]P + [b]P = [a + b]P (the group law's associativity): ADMITTED") {{ \p a b -> multiples p a b }};
-order <- prove_print (admit "P521Ec.cry's orderN, [k]P = inf iff n | k for P != inf (the group's order is n, prime by FIPS 186-5): ADMITTED") {{ \p k -> orderN p k }};
+order <- prove_print (admit "P521Ec.cry's orderN, [k]P = inf iff n | k for P != inf (the group's order is the prime n; P521Prime.cry): ADMITTED") {{ \p k -> orderN p k }};
 
 /* -- cited: proved in proofs/p521_point.saw ------------------------------------------- */
 
@@ -777,4 +778,4 @@ mul_base_ok <- step "fx_mul_base_jac's limb form computes [s]G, s < n" (do {
     w4_unint_z3 ["repL", "repLP", "mulA", "combAccs", "fromJacL", "combAccI", "scalarBits", "combTab", "mv", "canon"];
   }) {{ \tab one s -> mulBaseJacOK tab one s }};
 
-print "Proved: on a point P of the curve other than infinity, in EcPoint's projective coordinates, fx_mul_jac's limb form (P521Mul.cry's mulJacL, which proofs/p521_mul.saw proves the C computes) returns [s]P for every s below 2^521, and fx_mul_base_jac's (mulBaseJacL) [s]G for every s < n, for a table whose entry c is [E(c)]G (combTab; the curve's, checked by P521CombCheck.cry), in projective coordinates; given fermat, multiples and orderN (admitted, specs/P521Ec.cry; n's primality, which orderN rests on, is FIPS 186-5's statement, not checked here)";
+print "Proved: on a point P of the curve other than infinity, in EcPoint's projective coordinates, fx_mul_jac's limb form (P521Mul.cry's mulJacL, which proofs/p521_mul.saw proves the C computes) returns [s]P for every s below 2^521, and fx_mul_base_jac's (mulBaseJacL) [s]G for every s < n, for a table whose entry c is [E(c)]G (combTab; the curve's, checked by P521CombCheck.cry), in projective coordinates; given fermat, multiples and orderN (admitted, specs/P521Ec.cry)";

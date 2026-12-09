@@ -1,0 +1,217 @@
+// Arithmetic mod P-521's group order n, as ECDSA runs it (goose-crypto's
+// bignum/ec.goose): what the limb forms of specs/P521Ninv.cry compute.
+// proofs/p384_ninv.saw's proof at nine limbs (R = 2^576) and 131 windows:
+// n - 2's top 13 windows are zero and the C skips them, so powMod's steps
+// over the 52 zero bits above are shown to leave 1 (powTopOne).
+//
+//   - ninv: fx_pow at u64[9] with the special flag clear (over mont_mul64,
+//     squarings mont_sqr64) at e = n - 2, on x < n
+//     with r2 = R^2 mod n, is x^(n - 2) mod n (MontExpProof.cry's powMod,
+//     by e's bits from the top);
+//   - nmul: a b / R, then times R^2 mod n / R, is a b mod n.
+//
+// The route is mont_exp's (proofs/mont_exp_common.saw, included, whose
+// integer lemmas mod m are reused): a Montgomery product of
+// representatives represents the product (stepA); the table's entries
+// represent x^0 .. x^15; a window keeps the invariant with the
+// specification's four steps; the 131 windows a window at a time (the
+// exponent is a constant, so each window's value is known); the product by
+// 1 at the end. mont_mul64's and mont_sqr64's theorems at 9 limbs
+// (montMulMod, montSqrMod) are cited from proofs/mont.saw, so this rests on
+// mulInt.
+//
+// Build: GOOSE_FLAGS="--no-inline-fns -O0" scripts/bitcode.sh mont
+
+include "mont_exp_common.saw";
+import "../specs/P521Ninv.cry";
+
+mu4 <- cite "proofs/mont.saw: montMulMod" {{ \(a : [9][64]) b mm m0i -> montMulMod a b mm m0i }};
+su6 <- cite "proofs/mont.saw: montSqrMod" {{ \(a : [9][64]) mm m0i -> montSqrMod a mm m0i }};
+
+/* -- n's constants, by evaluation ------------------------------------------------------ */
+
+n_consts <- step "n's limbs, -1/n, R ri = 1 mod n, R^2 mod n" (do { unfolding ["nConsts", "valN", "modI", "ti"]; w4_unint_z3 []; }) {{ nConsts }};
+
+/* -- the table -------------------------------------------------------------------------- */
+
+let M = {{ `N : Integer }};
+let RR = {{ `R : Integer }};
+let va x = {{ valN x }};
+n_tab <- step "the table: x^i in Montgomery form" (do {
+    x <- goal_intro "x";
+    let t k = {{ nTab x r2n nL n0i @ (`k : [4]) }};
+    let xm = {{ montMul64 x r2n nL n0i }};
+    goal_insert n_consts;
+    goal_insert_and_specialize mod_idem [{{ `R * `R : Integer }}, M];
+    // 1 R: one times r2, which represents R
+    goal_insert_and_specialize mu4 [{{ oneL }}, {{ r2n }}, {{ nL }}, {{ n0i }}];
+    goal_insert_and_specialize step_a [va (t 0), {{ valN oneL }}, {{ valN r2n }}, {{ ri }}, RR, M, RR, {{ ri }}];
+    goal_insert_and_specialize mod_cong [{{ `R * ri : Integer }}, {{ 1 : Integer }}, RR, M];
+    // x R: x times r2; x represents x ri
+    goal_insert_and_specialize mu4 [x, {{ r2n }}, {{ nL }}, {{ n0i }}];
+    goal_insert_and_specialize mod_cong [{{ `R * ri : Integer }}, {{ 1 : Integer }}, {{ valN x }}, M];
+    goal_insert_and_specialize step_a [va xm, {{ valN x }}, {{ valN r2n }}, {{ valN x * ri }}, RR, M, RR, {{ ri }}];
+    goal_insert_and_specialize mod_cong [{{ `R * ri : Integer }}, {{ 1 : Integer }}, {{ valN x * `R }}, M];
+    // x^k R: x^(k - 1) R times x R
+    for (eval_list {{ [1 .. 15] : [15][8] }}) (\k -> do {
+        let km = eval_int {{ k - 1 }};
+        let kk = eval_int k;
+        goal_insert_and_specialize mu4 [t km, xm, {{ nL }}, {{ n0i }}];
+        goal_insert_and_specialize step_a [va (t kk), va (t km), va xm, {{ product (repeat`{km} (valN x)) }}, {{ valN x }}, M, RR, {{ ri }}];
+    });
+    unfolding ["nTabI", "nConsts", "tabOK", "xpw", "yb", "nTab", "montMulMod", "montPre", "stepA", "rep", "modCong", "modIdem", "product"];
+    beta_reduce_goal;
+    unint_z3 ["valN", "modI", "montMul64", "ti"];
+  }) {{ \x -> nTabI x }};
+
+/* -- a window ---------------------------------------------------------------------------- */
+
+n_tab_sel <- step "the entry a window selects" (do {
+    unfolding ["nTabSel", "tabOK", "rep"];
+    unint_z3 ["valN", "modI", "xpw"];
+  }) {{ \tab x d -> nTabSel tab x d }};
+
+n_win <- step "a window: four squarings and the entry" (do {
+    tab <- goal_intro "tab"; x <- goal_intro "x"; acc <- goal_intro "acc"; s <- goal_intro "s"; d <- goal_intro "d";
+    let v = {{ zext d : [32] }};
+    let a1 = {{ montSqr64 acc nL n0i }};
+    let a2 = {{ montSqr64 (montSqr64 acc nL n0i) nL n0i }};
+    let a3 = {{ montSqr64 (montSqr64 (montSqr64 acc nL n0i) nL n0i) nL n0i }};
+    goal_insert n_consts;
+    let sq a = goal_insert_and_specialize su6 [a, {{ nL }}, {{ n0i }}];
+    sq acc; sq a1; sq a2; sq a3;
+    let a4' = {{ montSqr64 (montSqr64 (montSqr64 (montSqr64 acc nL n0i) nL n0i) nL n0i) nL n0i }};
+    let a5 = {{ nWin tab nL n0i acc d }};
+    goal_insert_and_specialize mu4 [a4', {{ tab @ d }}, {{ nL }}, {{ n0i }}];
+    goal_insert_and_specialize n_tab_sel [tab, x, d];
+    let s2 = {{ s * s }};
+    let s4 = {{ (s * s) * (s * s) }};
+    let s8 = {{ ((s * s) * (s * s)) * ((s * s) * (s * s)) }};
+    let s16 = {{ (((s * s) * (s * s)) * ((s * s) * (s * s))) * (((s * s) * (s * s)) * ((s * s) * (s * s))) }};
+    goal_insert_and_specialize step_a [va a1, va acc, va acc, s, s, M, RR, {{ ri }}];
+    goal_insert_and_specialize step_a [va a2, va a1, va a1, s2, s2, M, RR, {{ ri }}];
+    goal_insert_and_specialize step_a [va a3, va a2, va a2, s4, s4, M, RR, {{ ri }}];
+    goal_insert_and_specialize step_a [va a4', va a3, va a3, s8, s8, M, RR, {{ ri }}];
+    goal_insert_and_specialize step_a [va a5, va a4', {{ valN (tab @ d) }}, s16, {{ xpw x d }}, M, RR, {{ ri }}];
+    // the specification's four steps (as mont_exp_common.saw's window_i)
+    let b k = {{ d @ (`k : [2]) }};
+    let t1 = {{ bitStep x `N s (d @ 0) }};
+    let t2 = {{ bitStep x `N (bitStep x `N s (d @ 0)) (d @ 1) }};
+    let t3 = {{ bitStep x `N (bitStep x `N (bitStep x `N s (d @ 0)) (d @ 1)) (d @ 2) }};
+    let t4 = {{ spec4 x `N s (zext d) }};
+    let p1 = {{ s * s * yb x (d @ 0) }};
+    let p2 = {{ (s * s * yb x (d @ 0)) * (s * s * yb x (d @ 0)) * yb x (d @ 1) }};
+    let p3 = {{ ((s * s * yb x (d @ 0)) * (s * s * yb x (d @ 0)) * yb x (d @ 1)) * ((s * s * yb x (d @ 0)) * (s * s * yb x (d @ 0)) * yb x (d @ 1)) * yb x (d @ 2) }};
+    spec_step x M s {{ d @ 0 }};
+    spec_step x M t1 {{ d @ 1 }};
+    spec_step x M t2 {{ d @ 2 }};
+    spec_step x M t3 {{ d @ 3 }};
+    let lift t p y = do {
+        goal_insert_and_specialize mod_cong [t, p, {{ (t : Integer) * y }}, M];
+        goal_insert_and_specialize mod_cong [t, p, {{ (p : Integer) * y }}, M];
+    };
+    lift t1 p1 {{ yb x (d @ 1) }};
+    lift t2 p2 {{ yb x (d @ 2) }};
+    lift t3 p3 {{ yb x (d @ 3) }};
+    goal_insert_and_specialize div_mod [{{ modI (bitStep x `N (bitStep x `N (bitStep x `N s (d @ 0)) (d @ 1)) (d @ 2) * bitStep x `N (bitStep x `N (bitStep x `N s (d @ 0)) (d @ 1)) (d @ 2)) `N * yb x (d @ 3) }}, M];
+    goal_insert_and_specialize mod_cong [t4, {{ ((s * s * yb x (d @ 0)) * (s * s * yb x (d @ 0)) * yb x (d @ 1)) * ((s * s * yb x (d @ 0)) * (s * s * yb x (d @ 0)) * yb x (d @ 1)) * yb x (d @ 2) * (((s * s * yb x (d @ 0)) * (s * s * yb x (d @ 0)) * yb x (d @ 1)) * ((s * s * yb x (d @ 0)) * (s * s * yb x (d @ 0)) * yb x (d @ 1)) * yb x (d @ 2)) * yb x (d @ 3) }}, RR, M];
+    unfolding ["nWinI", "nWin", "nConsts", "inv", "spec4", "bitStep", "montMulMod", "montSqrMod", "montPre", "nTabSel", "stepA", "rep", "modCong", "modIdem", "divMod", "xpw"];
+    beta_reduce_goal;
+    w4_unint_z3 ["valN", "modI", "montMul64", "montSqr64", "tabOK", "yb"];
+  }) {{ \tab x acc s d -> nWinI tab x acc s d }};
+
+/* -- the windows, a window at a time ---------------------------------------------------- */
+
+xpw_0 <- step "x^0" (do { unfolding ["xpw", "yb"]; w4_unint_z3 []; }) {{ \x -> xpw x 0 == 1 }};
+acc_0 <- step "before the first window: R, representing 1" (do {
+    x <- goal_intro "x";
+    goal_insert_and_specialize n_tab [x];
+    goal_insert_and_specialize xpw_0 [{{ valN x }}];
+    goal_insert_and_specialize div_mod [{{ 1 : Integer }}, M];
+    goal_insert_and_specialize mod_idem [{{ 1 : Integer }}, M];
+    goal_insert_and_specialize mod_cong [{{ modI 1 `N }}, {{ 1 : Integer }}, RR, M];
+    goal_insert_and_specialize n_tab_sel [{{ nTab x r2n nL n0i }}, {{ valN x }}, {{ 0 : [4] }}];
+    unfolding ["nAccI", "nAccs", "nSpecs", "nTabI", "nTabSel", "inv", "rep", "modCong", "modIdem", "divMod"];
+    beta_reduce_goal;
+    w4_unint_z3 ["valN", "modI", "nTab", "xpw", "tabOK"];
+  }) {{ \x -> nAccI x nm2 0 }};
+let acc_step w prev = step (str_concat "window " (show (eval_int {{ (w : [8]) + 1 }}))) (do {
+    x <- goal_intro "x";
+    let d = {{ nDigit nm2 (w : [8]) }};
+    goal_insert_and_specialize prev [x];
+    goal_insert_and_specialize n_tab [x];
+    goal_insert_and_specialize n_win [{{ nTab x r2n nL n0i }}, {{ valN x }}, {{ nAccs x nm2 r2n nL n0i @ (w : [8]) }}, {{ nSpecs (valN x) nm2 @ (w : [8]) }}, d];
+    unfolding ["nAccI", "nTabI", "nWinI", "nAccs", "nSpecs", "nDigit"];
+    w4_unint_z3 ["valN", "modI", "nTab", "nWin", "spec4", "inv", "tabOK"];
+  }) {{ \x -> nAccI x nm2 (w + 1) }};
+rec acc_chain ws prev = if null ws then return prev else do {
+    th <- acc_step (head ws) prev;
+    acc_chain (tail ws) th;
+};
+acc_131 <- acc_chain (eval_list {{ [0 .. 130] : [131][8] }}) acc_0;
+
+pow_top <- step "powMod's steps over the 52 zero bits at the top leave 1" (do { unfolding ["powTopOne", "powTop", "bitStep", "yb", "modI"]; w4_unint_z3 []; }) {{ \x -> powTopOne x }};
+pow_split <- step "powMod: the top 52 bits, then the 524 below" (do {
+    unfolding ["powSplit", "powMod", "lowPow", "powTop"];
+    goal_eval_unint ["bitStep", "modI"];
+    w4_unint_z3 ["bitStep", "modI"];
+  }) {{ \x -> powSplit x }};
+specs_low <- step "the windows' steps are the 524 bits'" (do {
+    unfolding ["specsLow", "nSpecs", "lowPow", "spec4"];
+    goal_eval_unint ["bitStep", "modI"];
+    w4_unint_z3 ["bitStep", "modI"];
+  }) {{ \x -> specsLow x }};
+n_specs_pow <- step "the windows' steps are x^(n - 2) mod n by its bits" (do {
+    x <- goal_intro "x";
+    goal_insert_and_specialize pow_top [x];
+    goal_insert_and_specialize pow_split [x];
+    goal_insert_and_specialize specs_low [x];
+    unfolding ["nSpecsPow", "powTopOne", "powSplit", "specsLow"];
+    w4_unint_z3 ["nSpecs", "powMod", "lowPow", "powTop", "modI"];
+  }) {{ \x -> nSpecsPow x }};
+
+val_range9 <- val_range 9;
+
+n_pow <- step "fx_pow at n - 2 is x^(n - 2) mod n" (do {
+    x <- goal_intro "x";
+    let acc = {{ nAccs x nm2 r2n nL n0i @ 131 }};
+    let out = {{ montMul64 (nAccs x nm2 r2n nL n0i @ 131) oneL nL n0i }};
+    let S = {{ nSpecs (valN x) nm2 @ 131 }};
+    goal_insert n_consts;
+    goal_insert_and_specialize acc_131 [x];
+    goal_insert_and_specialize n_specs_pow [{{ valN x }}];
+    goal_insert_and_specialize mu4 [acc, {{ oneL }}, {{ nL }}, {{ n0i }}];
+    goal_insert_and_specialize step_a [va out, va acc, {{ valN oneL }}, S, {{ ri }}, M, RR, {{ ri }}];
+    goal_insert_and_specialize mod_cong [{{ `R * ri : Integer }}, {{ 1 : Integer }}, S, M];
+    goal_insert_and_specialize mod_reduced [va out, M];
+    goal_insert_and_specialize mod_reduced [S, M];
+    goal_insert_and_specialize val_range9 [out];
+    unfolding ["nPowI", "nPow", "nAccI", "nConsts", "nSpecsPow", "montMulMod", "montPre", "inv", "stepA", "rep", "modCong", "modReduced", "valRange"];
+    w4_unint_z3 ["valN", "modI", "montMul64", "nAccs", "nSpecs", "powMod"];
+  }) {{ \x -> nPowI x }};
+
+/* -- nmul -------------------------------------------------------------------------------- */
+
+n_mul <- step "nmul is a b mod n" (do {
+    a <- goal_intro "a"; b <- goal_intro "b";
+    let t = {{ montMul64 a b nL n0i }};
+    let u = {{ montMul64 (montMul64 a b nL n0i) r2n nL n0i }};
+    goal_insert n_consts;
+    goal_insert_and_specialize mod_idem [{{ `R * `R : Integer }}, M];
+    goal_insert_and_specialize mu4 [a, b, {{ nL }}, {{ n0i }}];
+    goal_insert_and_specialize mu4 [t, {{ r2n }}, {{ nL }}, {{ n0i }}];
+    // a represents a ri, b b ri (R ri = 1); t represents a ri b ri; r2
+    // represents R; u represents a ri b ri R, which is a b R ri ri R
+    goal_insert_and_specialize mod_cong [{{ `R * ri : Integer }}, {{ 1 : Integer }}, {{ valN a }}, M];
+    goal_insert_and_specialize mod_cong [{{ `R * ri : Integer }}, {{ 1 : Integer }}, {{ valN b }}, M];
+    goal_insert_and_specialize step_a [va t, {{ valN a }}, {{ valN b }}, {{ valN a * ri }}, {{ valN b * ri }}, M, RR, {{ ri }}];
+    goal_insert_and_specialize step_a [va u, va t, {{ valN r2n }}, {{ valN a * ri * (valN b * ri) }}, RR, M, RR, {{ ri }}];
+    goal_insert_and_specialize mod_cong [{{ `R * ri : Integer }}, {{ 1 : Integer }}, {{ valN a * valN b * ri * `R }}, M];
+    goal_insert_and_specialize mod_cong [{{ `R * ri : Integer }}, {{ 1 : Integer }}, {{ valN a * valN b }}, M];
+    goal_insert_and_specialize mod_reduced [va u, M];
+    goal_insert_and_specialize val_range9 [u];
+    unfolding ["nMulI", "nMulC", "nConsts", "montMulMod", "montPre", "stepA", "rep", "modCong", "modIdem", "modReduced", "valRange"];
+    w4_unint_z3 ["valN", "modI", "montMul64"];
+  }) {{ \a b -> nMulI a b }};
+
+print "Proved: mod P-521's n, fx_pow's limb form at u64[9] at e = n - 2 (131 windows) (special flag clear) is x^(n - 2) mod n on x < n, and nmul's a b mod n; given mulInt (through proofs/mont.saw's montMulMod and montSqrMod, cited)";
