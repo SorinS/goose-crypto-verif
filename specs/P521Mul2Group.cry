@@ -237,7 +237,7 @@ joinLimbs : [18][32] -> Bit
 joinLimbs s = toInteger (scalarBits s) == sum [ ti (s @ k) * 2 ^^ (32 * toInteger k) | k <- [0 .. 17 : [5]] ]
 
 // The comb's column at i < 131 by the scalar's bits i, i + 131, i + 262,
-// i + 393; past 95 nothing.
+// i + 393; past 130 nothing.
 cvBits : [18][32] -> [64] -> Bit
 cvBits u1 i = cvI u1 i == sum [ bI u1 (i + 131 * b) * 2 ^^ (131 * toInteger b) | b <- [0 .. 3 : [64]] ]
 

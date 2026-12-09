@@ -717,7 +717,7 @@ verify_fips <- step "ecdsa_verify_digest's form is FIPS 186-5's ECDSA verificati
     goal_insert_and_specialize u1_small [dg, sb];
     goal_insert_and_specialize u2_small [rb, sb];
     goal_insert_and_specialize mul2_group [one, {{ combTabC (load64 oneM) }}, u1, qq, u2, qa];
-    goal_insert_and_specialize x_is [{{ mul2P (load64 oneM) (combTabC (load64 oneM)) (nmulC (nreduceC (bits2intC dg)) (ninvC (scalarC (drop`{66} sig : [66][8])).0)) (mul2Odd (load64 oneM) (toJacL (load64 (decodeC pk).0.0, load64 (decodeC pk).0.1, load64 (decodeC pk).0.2))) (wnafSt (nmulC (scalarC (take`{66} sig : [66][8])).0 (ninvC (scalarC (drop`{66} sig : [66][8])).0)) 385).2 }},
+    goal_insert_and_specialize x_is [{{ mul2P (load64 oneM) (combTabC (load64 oneM)) (nmulC (nreduceC (bits2intC dg)) (ninvC (scalarC (drop`{66} sig : [66][8])).0)) (mul2Odd (load64 oneM) (toJacL (load64 (decodeC pk).0.0, load64 (decodeC pk).0.1, load64 (decodeC pk).0.2))) (wnafSt (nmulC (scalarC (take`{66} sig : [66][8])).0 (ninvC (scalarC (drop`{66} sig : [66][8])).0)) 522).2 }},
                                      {{ mulA (toInteger (scalarBits (nmulC (nreduceC (bits2intC dg)) (ninvC (scalarC (drop`{66} sig : [66][8])).0)))) gA }},
                                      {{ mulA (toInteger (scalarBits (nmulC (scalarC (take`{66} sig : [66][8])).0 (ninvC (scalarC (drop`{66} sig : [66][8])).0)))) (decodePoint pk).1 }}, r];
     unfolding ["verifyFips", "verifyC", "verifySpec", "powModN", "mul2C", "decodeOK", "decodeOn", "scalarOK", "sbVal", "consts8", "mul2Group", "xIsOK", "u1Val", "u2Val", "u1Small", "u2Small"];

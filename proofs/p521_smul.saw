@@ -47,6 +47,7 @@ import "../specs/P521Group.cry";
 import "../specs/P521Mul.cry";
 import "../specs/P521Ec.cry";
 import "../specs/P521Smul.cry";
+import "../specs/P521Mul2Group.cry" (hrEq, hrV, zeroProd1, zeroProd2, nzZ, preExactZ);
 
 let step name tac goal = do { print (str_concat "-- " name); time (prove_print tac goal); };
 let cite file goal = prove_print (admit file) goal;
@@ -399,31 +400,61 @@ pre_zp <- step "fx_jadd's H and r1 in Z p" (do {
   }) {{ \p q -> preZp p q }};
 pre_exact <- step "H and r1 on Jacobian coordinates" (do { unfolding ["preExact", "jaddPreZ", "jac", "zmul", "zsq", "zsub"]; w4_unint_cvc5 []; })
     {{ \x1 y1 z1 x2 y2 z2 -> preExact x1 y1 z1 x2 y2 z2 }};
+// (P-384's single goal for this, with the field's hypotheses, did not end
+// at P-521's p within an hour; here the field's part is hrV, H = 0 exactly
+// when x1 = x2 and then r1 = 0 exactly when y1 = y2, proved through the
+// products kept opaque as proofs/p384_ecdsa_fips.saw proves it, and the
+// rest is the selection's cases.)
+zero_prod1 <- step "a product with a nonzero factor: 0 only for the other 0" (do { unfolding ["zeroProd1"]; w4_unint_z3 ["zmul"]; }) {{ \x1 x2 w -> zeroProd1 x1 x2 w }};
+zero_prod2 <- step "a product with a factor 0" (do {
+    x1 <- goal_intro "x1"; x2 <- goal_intro "x2"; w <- goal_intro "w";
+    goal_insert_and_specialize z0 [w];
+    unfolding ["zeroProd2", "zmul0"];
+    w4_unint_z3 ["zmul"];
+  }) {{ \x1 x2 w -> zeroProd2 x1 x2 w }};
+nz_z <- step "no zero divisors, the product opaque" (do { a <- goal_intro "a"; b <- goal_intro "b";
+    goal_insert_and_specialize nz_ok [a, b]; goal_insert_and_specialize mul_def [a, b];
+    unfolding ["nzZ", "nz", "mulDef"]; w4_unint_z3 ["zmul"]; }) {{ \a b -> nzZ a b }};
+pre_exact_z <- step "H and r1 on Jacobian coordinates, the products opaque" (do { unfolding ["preExactZ", "jaddPreZ", "jac", "zmul", "zsq", "zsub"]; w4_unint_cvc5 []; })
+    {{ \x1 y1 z1 x2 y2 z2 -> preExactZ x1 y1 z1 x2 y2 z2 }};
+let zero_prod_at x1 x2 w = do {
+    goal_insert_and_specialize nz_z [{{ x2 - x1 }}, w];
+    goal_insert_and_specialize zero_prod1 [x1, x2, w];
+    goal_insert_and_specialize zero_prod2 [x1, x2, w];
+};
+hr_eq <- step "fx_jadd's H and r1 as products" (do {
+    p <- goal_intro "p"; q <- goal_intro "q"; a <- goal_intro "a"; b <- goal_intro "b";
+    goal_insert_and_specialize pre_zp [p, q];
+    goal_insert_and_specialize pre_exact_z [{{ a.1 }}, {{ a.2 }}, {{ mv p.2 }}, {{ b.1 }}, {{ b.2 }}, {{ mv q.2 }}];
+    unfolding ["hrEq", "preZp", "preExactZ", "repL", "repJ", "ptZ"];
+    w4_unint_z3 ["jaddPre", "jaddPreZ", "jac", "mv", "canon", "ptCanon", "zmul"];
+  }) {{ \p q a b -> hrEq p q a b }};
+hr_v <- step "fx_jadd's H and r1: x1 = x2, y1 = y2" (do {
+    p <- goal_intro "p"; q <- goal_intro "q"; a <- goal_intro "a"; b <- goal_intro "b";
+    let w = {{ zmul (mv p.2) (mv q.2) }};
+    let w2 = {{ zmul (zmul (mv p.2) (mv q.2)) (zmul (mv p.2) (mv q.2)) }};
+    let w3 = {{ zmul (zmul (zmul (mv p.2) (mv q.2)) (zmul (mv p.2) (mv q.2))) (zmul (mv p.2) (mv q.2)) }};
+    goal_insert_and_specialize hr_eq [p, q, a, b];
+    goal_insert_and_specialize pre_zp [p, q];
+    for [{{ (jaddPre p q).4 }}, {{ (jaddPre p q).5 }}, {{ p.2 }}, {{ q.2 }}] (\t -> goal_insert_and_specialize canon_zero [t]);
+    goal_insert_and_specialize nz_z [{{ mv p.2 }}, {{ mv q.2 }}];
+    goal_insert_and_specialize nz_z [w, w];
+    goal_insert_and_specialize nz_z [w2, w];
+    zero_prod_at {{ a.1 }} {{ b.1 }} w2;
+    zero_prod_at {{ a.2 }} {{ b.2 }} w3;
+    unfolding ["hrV", "hrEq", "preZp", "canonZero", "nzZ", "zeroProd1", "zeroProd2", "repL", "repJ", "ptCanon", "ptZ"];
+    w4_unint_z3 ["jaddPre", "jaddPreZ", "jac", "mv", "canon", "zmul"];
+  }) {{ \p q a b -> hrV p q a b }};
 lcomp_ok <- step "fx_jadd_complete adds" (do {
     p <- goal_intro "p"; q <- goal_intro "q"; a <- goal_intro "a"; b <- goal_intro "b";
-    let x1 = {{ a.1 }}; let y1 = {{ a.2 }}; let z1 = {{ mv p.2 }};
-    let x2 = {{ b.1 }}; let y2 = {{ b.2 }}; let z2 = {{ mv q.2 }};
-    let w = {{ mv p.2 * mv q.2 }};
     goal_insert_and_specialize jcomp_sel [p, q];
-    goal_insert_and_specialize pre_zp [p, q];
-    goal_insert_and_specialize pre_exact [x1, y1, z1, x2, y2, z2];
-    goal_insert_and_specialize canon_zero [{{ (jaddPre p q).4 }}];
-    goal_insert_and_specialize canon_zero [{{ (jaddPre p q).5 }}];
     goal_insert_and_specialize canon_zero [{{ p.2 }}];
     goal_insert_and_specialize canon_zero [{{ q.2 }}];
-    goal_insert_and_specialize nz_ok [z1, z2];
-    goal_insert_and_specialize nz_ok [w, w];
-    goal_insert_and_specialize nz_ok [{{ (mv p.2 * mv q.2) * (mv p.2 * mv q.2) }}, w];
-    goal_insert_and_specialize nz_ok [{{ b.1 - a.1 }}, {{ (mv p.2 * mv q.2) * (mv p.2 * mv q.2) }}];
-    goal_insert_and_specialize nz_ok [{{ b.2 - a.2 }}, {{ (mv p.2 * mv q.2) * (mv p.2 * mv q.2) * (mv p.2 * mv q.2) }}];
-    goal_insert_and_specialize mul_def [{{ b.1 - a.1 }}, {{ (mv p.2 * mv q.2) * (mv p.2 * mv q.2) }}];
-    goal_insert_and_specialize mul_def [{{ b.2 - a.2 }}, {{ (mv p.2 * mv q.2) * (mv p.2 * mv q.2) * (mv p.2 * mv q.2) }}];
-    goal_insert_and_specialize z0 [{{ (mv p.2 * mv q.2) * (mv p.2 * mv q.2) }}];
-    goal_insert_and_specialize z0 [{{ (mv p.2 * mv q.2) * (mv p.2 * mv q.2) * (mv p.2 * mv q.2) }}];
+    goal_insert_and_specialize hr_v [p, q, a, b];
     goal_insert_and_specialize ldbl_ok [p, a];
     goal_insert_and_specialize ladd_ok [p, q, a, b];
-    unfolding ["lcomp", "jaddCompleteSel", "preZp", "preExact", "canonZero", "nz", "mulDef", "zmul0", "ldbl", "ladd", "repL", "repJ", "ptZ", "ptCanon"];
-    w4_unint_z3 ["jaddCompleteL", "jaddL", "jdblL", "jaddPre", "jaddPreZ", "jac", "addA", "mv", "canon", "zmul"];
+    unfolding ["lcomp", "jaddCompleteSel", "canonZero", "hrV", "ldbl", "ladd", "repL", "repJ", "ptZ", "ptCanon"];
+    w4_unint_z3 ["jaddCompleteL", "jaddL", "jdblL", "jaddPre", "jac", "addA", "mv", "canon"];
   }) {{ \p q a b -> lcomp p q a b }};
 
 // The table: 0 .. 16 P.
