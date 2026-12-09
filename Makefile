@@ -152,7 +152,7 @@ list:
 	row ed25519_straus_skip $(call group,ed25519_straus_skip) "1 h 55 min"  "Ed25519's ed_double_mul_tab_vartime (C): its skip of the leading zero digits and the whole function, from ed25519_straus's main loop (cited), given mulInt"; \
 	row ed25519_straus_group $(call group,ed25519_straus_group) "1 h 35 min" "Ed25519's double multiplication (Cryptol) stands for [c n] a + [m] b, given fieldInv, complete, groupHom and groupLaw"; \
 	row ed25519_naf      $(call group,ed25519_naf)      "31 min"   "Ed25519's ed_naf_vartime (C), widths 5 and 8, against its scan's states, its loop a position at a time"; \
-	row ed25519_naf_value $(call group,ed25519_naf_value) "2 h"      "Ed25519's NAF digits (Cryptol): in range, and their value is the scalar"; \
+	row ed25519_naf_value $(call group,ed25519_naf_value) "3 h 20 min"      "Ed25519's NAF digits (Cryptol): in range, and their value is the scalar"; \
 	row ed25519_straus   $(call group,ed25519_straus)   "5 h 40 min"     "Ed25519's ed_double_mul_tab_vartime (C): its main loop against its Straus form, a pass at a time, given mulInt"; \
 	row ed25519_vfull    $(call group,ed25519_vfull)    "6 min"    "Ed25519's ed_check_full_vartime (C), the cofactored verification's full-size check, against its Cryptol form, given mulInt, memcmp and the double multiplication as proved"; \
 	row ed25519_vstrict_rfc $(call group,ed25519_vstrict_rfc) "7 min" "Ed25519's strict verification (Cryptol): strictL with ED_BNAF is RFC 8032's strict check at 22 message lengths, given fieldInv, complete, groupHom, groupLaw"; \
