@@ -104,6 +104,10 @@ inBytes64 s = val32 (fromBe64 s) == zext (join s)
 os2iTi64 : [64][8] -> Bit
 os2iTi64 b = os2i b == ti (zext (join b) : [576])
 
+// A 64-byte digest's word is below n (512 bits against 521).
+dgLt : [64][8] -> Bit
+dgLt b = (zext (join b) : [576]) < val32 nC
+
 // ec_bits2int then nreduce: the digest's integer mod n.
 eRed : [64][8] -> Bit
 eRed dg = ti (val32 (nreduceC (bits2intC dg))) == os2i dg % `N
@@ -170,6 +174,17 @@ modCong a b x y = (a == x /\ b == y) ==> (a * b) % `N == (x * y) % `N
 // takes it.
 smallN : L8 -> Bit
 smallN s = toInteger (scalarBits s) < `N ==> sSmall s
+
+modLt : Integer -> Bit
+modLt a = 0 <= a % `N /\ a % `N < `N
+
+// u1 and u2 are below 2^521.
+u1Small : [64][8] -> [66][8] -> Bit
+u1Small dg sb = (1 <= os2i sb /\ os2i sb < `N) ==> sSmall (nmulC (nreduceC (bits2intC dg)) (ninvC (scalarC sb).0))
+
+u2Small : [66][8] -> [66][8] -> Bit
+u2Small rb sb = (1 <= os2i rb /\ os2i rb < `N /\ 1 <= os2i sb /\ os2i sb < `N)
+    ==> sSmall (nmulC (scalarC rb).0 (ninvC (scalarC sb).0))
 
 /* -- the decoded key ------------------------------------------------------------------- */
 

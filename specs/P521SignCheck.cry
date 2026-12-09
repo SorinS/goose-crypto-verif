@@ -1,0 +1,18 @@
+/*
+ * P521EcdsaSign.cry's signSpec (FIPS 186-5 §6.4.1 with RFC 6979's k over
+ * HMAC-SHA-512, two blocks a candidate) evaluated on RFC 6979 A.2.7's
+ * private key: it makes A.2.7's P-521 / SHA-512 signatures ("sample",
+ * "test") with RFC 6979's k (signOK, nonceOK). Tests, not proofs. Run:
+ *
+ *   cd specs && CRYPTOLPATH=.:cryptol-specs cryptol -b P521SignCheck.icry
+ */
+module P521SignCheck where
+
+import P521EcdsaSign (signSpec, nonceSpec)
+import P521EcdsaCheck (d, hSample, hTest, sigSample, sigTest, kSample, kTest)
+
+nonceOK : Bit
+nonceOK = nonceSpec d hSample == kSample /\ nonceSpec d hTest == kTest
+
+signOK : Bit
+signOK = signSpec d hSample == sigSample /\ signSpec d hTest == sigTest

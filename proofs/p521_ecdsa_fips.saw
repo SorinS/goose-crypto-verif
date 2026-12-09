@@ -589,14 +589,16 @@ ge_n <- step "at least n, as words and as integers" (do { unfolding ["geNTi", "v
 nred_val <- step "nreduce's limbs" (do { unfolding ["nredVal", "nreduceC", "condSubN", "val32"]; w4_unint_bitwuzla []; }) {{ \x -> nredVal x }};
 in_bytes64 <- step "limbs_from_be: the 64 bytes' value" (do { unfolding ["inBytes64", "fromBe64", "val32"]; w4_unint_bitwuzla []; }) {{ \s -> inBytes64 s }};
 os2i_ti64 <- step "os2i is toInteger, 64 bytes" (do { unfolding ["os2iTi64", "os2i", "ti"]; w4_unint_z3 []; }) {{ \b -> os2iTi64 b }};
+dg_lt <- step "a 64-byte digest's word is below n" (do { unfolding ["dgLt", "val32", "nC"]; w4_unint_bitwuzla []; }) {{ \b -> dgLt b }};
 e_red <- step "ec_bits2int and nreduce: the digest mod n" (do {
     dg <- goal_intro "dg";
+    goal_insert_and_specialize dg_lt [dg];
     goal_insert_and_specialize nred_val [{{ fromBe64 dg }}];
     goal_insert_and_specialize in_bytes64 [dg];
     goal_insert_and_specialize os2i_ti64 [dg];
     goal_insert_and_specialize sub_n [{{ zext (join dg) : [576] }}];
     goal_insert_and_specialize ge_n [{{ zext (join dg) : [576] }}];
-    unfolding ["eRed", "bits2intC", "inBytes64", "os2iTi64", "subNVal", "geNTi", "nredVal"];
+    unfolding ["eRed", "bits2intC", "inBytes64", "os2iTi64", "subNVal", "geNTi", "nredVal", "dgLt"];
     w4_unint_z3 ["ti", "os2i", "val32", "fromBe64", "nreduceC"];
   }) {{ \dg -> eRed dg }};
 
@@ -675,6 +677,24 @@ u2_val <- step "u2 = r w mod n" (do {
   }) {{ \rb sb -> u2Val rb sb }};
 
 small_n <- step "a scalar below n is below 2^521" (do { unfolding ["smallN", "sSmall"]; w4_unint_z3 ["scalarBits"]; }) {{ \s -> smallN s }};
+mod_lt <- step "a residue mod n is below n" (do { unfolding ["modLt"]; w4_unint_z3 []; }) {{ \a -> modLt a }};
+let small_unint = ["sSmall", "scalarC", "nreduceC", "bits2intC", "ninvC", "nmulC", "os2i", "powMod", "scalarBits"];
+u1_small <- step "u1 is below 2^521" (do {
+    dg <- goal_intro "dg"; sb <- goal_intro "sb";
+    goal_insert_and_specialize u1_val [dg, sb];
+    goal_insert_and_specialize small_n [{{ nmulC (nreduceC (bits2intC dg)) (ninvC (scalarC sb).0) }}];
+    goal_insert_and_specialize mod_lt [{{ os2i dg * powMod (os2i sb) nm2C `N }}];
+    unfolding ["u1Small", "u1Val", "smallN", "modLt"];
+    w4_unint_z3 small_unint;
+  }) {{ \dg sb -> u1Small dg sb }};
+u2_small <- step "u2 is below 2^521" (do {
+    rb <- goal_intro "rb"; sb <- goal_intro "sb";
+    goal_insert_and_specialize u2_val [rb, sb];
+    goal_insert_and_specialize small_n [{{ nmulC (scalarC rb).0 (ninvC (scalarC sb).0) }}];
+    goal_insert_and_specialize mod_lt [{{ os2i rb * powMod (os2i sb) nm2C `N }}];
+    unfolding ["u2Small", "u2Val", "smallN", "modLt"];
+    w4_unint_z3 small_unint;
+  }) {{ \rb sb -> u2Small rb sb }};
 verify_fips <- step "ecdsa_verify_digest's form is FIPS 186-5's ECDSA verification" (do {
     pk <- goal_intro "pk"; dg <- goal_intro "dg"; sig <- goal_intro "sig";
     let rb = {{ take`{66} sig : [66][8] }};
@@ -694,13 +714,13 @@ verify_fips <- step "ecdsa_verify_digest's form is FIPS 186-5's ECDSA verificati
     for tab_c (\t -> goal_insert t);
     goal_insert_and_specialize u1_val [dg, sb];
     goal_insert_and_specialize u2_val [rb, sb];
-    goal_insert_and_specialize small_n [u1];
-    goal_insert_and_specialize small_n [u2];
+    goal_insert_and_specialize u1_small [dg, sb];
+    goal_insert_and_specialize u2_small [rb, sb];
     goal_insert_and_specialize mul2_group [one, {{ combTabC (load64 oneM) }}, u1, qq, u2, qa];
     goal_insert_and_specialize x_is [{{ mul2P (load64 oneM) (combTabC (load64 oneM)) (nmulC (nreduceC (bits2intC dg)) (ninvC (scalarC (drop`{66} sig : [66][8])).0)) (mul2Odd (load64 oneM) (toJacL (load64 (decodeC pk).0.0, load64 (decodeC pk).0.1, load64 (decodeC pk).0.2))) (wnafSt (nmulC (scalarC (take`{66} sig : [66][8])).0 (ninvC (scalarC (drop`{66} sig : [66][8])).0)) 385).2 }},
                                      {{ mulA (toInteger (scalarBits (nmulC (nreduceC (bits2intC dg)) (ninvC (scalarC (drop`{66} sig : [66][8])).0)))) gA }},
                                      {{ mulA (toInteger (scalarBits (nmulC (scalarC (take`{66} sig : [66][8])).0 (ninvC (scalarC (drop`{66} sig : [66][8])).0)))) (decodePoint pk).1 }}, r];
-    unfolding ["verifyFips", "verifyC", "verifySpec", "powModN", "mul2C", "decodeOK", "decodeOn", "scalarOK", "sbVal", "consts8", "mul2Group", "xIsOK", "u1Val", "u2Val", "smallN"];
+    unfolding ["verifyFips", "verifyC", "verifySpec", "powModN", "mul2C", "decodeOK", "decodeOn", "scalarOK", "sbVal", "consts8", "mul2Group", "xIsOK", "u1Val", "u2Val", "u1Small", "u2Small"];
     simplify (cryptol_ss ());
     w4_unint_z3 ["decodeC", "decodePoint", "scalarC", "nreduceC", "bits2intC", "ninvC", "nmulC", "os2i", "load64", "store64", "val32", "ti",
                  "powMod", "mul2P", "mul2Odd", "toJacL", "combTabC", "wnafSt", "repLP", "addA", "mulA", "xIsC", "onCurveA", "tabEnt", "mv", "canon",
