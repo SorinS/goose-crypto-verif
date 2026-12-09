@@ -499,7 +499,9 @@ range5 <- cite "proofs/ed25519_naf_value.saw: the digits' range, w = 5" (rewrite
 range8 <- cite "proofs/ed25519_naf_value.saw: the digits' range, w = 8" (rewrite (cryptol_ss ()) {{ \x -> rangeInv 8 (nafSt x 8 256) }});
 value5 <- cite "proofs/ed25519_naf_value.saw: the NAF's value, w = 5 (nafValue)" (rewrite (cryptol_ss ()) {{ \k -> nafValue k 5 }});
 value8 <- cite "proofs/ed25519_naf_value.saw: the NAF's value, w = 8 (nafValue)" (rewrite (cryptol_ss ()) {{ \k -> nafValue k 8 }});
-bn_ok <- cite "specs/Ed25519GroupCheck.cry: ED_BNAF's entries are (2 j + 1) B (bnafCheck, by evaluation)" {{ bnAt edBnaf bAff }};
+// ED_BNAF's entries are (2 j + 1) B: the solver evaluates RFC 8032's
+// point_mul at each (Ed25519GroupCheck.cry checks the same by evaluation).
+bn_ok <- step "ED_BNAF's entries are (2 j + 1) B" (w4_unint_z3 []) {{ bnAt edBnaf bAff }};
 k_digits <- step "width-5 digits are k's" (w4_unint_bitwuzla []) {{ \(ds : [256][8]) -> all (digitW 5) ds ==> all kDigit ds }};
 s_digits <- step "width-8 digits are s's" (w4_unint_bitwuzla []) {{ \(ds : [256][8]) -> all (digitW 8) ds ==> all sDigit ds }};
 horn_val1 <- step "Horner's sum is the digits' value" (do { unfolding ["hornVal", "horn", "nafSum"]; w4_unint_z3 []; }) {{ \ds -> hornVal 1 ds }};
@@ -697,4 +699,4 @@ let strict_at i n = do {
 };
 for [(0, 0), (1, 1), (2, 2), (3, 31), (4, 32), (5, 33), (6, 63), (7, 64), (8, 65), (9, 100), (10, 111), (11, 112), (12, 127), (13, 128), (14, 129), (15, 200), (16, 255), (17, 256), (18, 300), (19, 383), (20, 384), (21, 447)] (\(i, n) -> strict_at i n);
 
-print "Proved: Ed25519Verify.cry's strictL with ED_BNAF (the C of ed25519_verify_strict, proofs/ed25519_vstrict.saw) is RFC 8032's strict check, §6's verify ([S] B = R + [k] A') refusing A and R with [8] P = O, at each of these message lengths; given fieldInv, complete, groupHom, groupLaw, mulInt (through the cited proofs) and ED_BNAF's entries checked by evaluation";
+print "Proved: Ed25519Verify.cry's strictL with ED_BNAF (the C of ed25519_verify_strict, proofs/ed25519_vstrict.saw) is RFC 8032's strict check, §6's verify ([S] B = R + [k] A') refusing A and R with [8] P = O, at each of these message lengths; given fieldInv, complete, groupHom, groupLaw and mulInt (through the cited proofs)";
