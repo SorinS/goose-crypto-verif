@@ -1,0 +1,206 @@
+/*
+ * P-384's variable-time double multiplication u1 G + u2 q
+ * (goose-crypto's fx_mul2_jac_vartime, ECDSA verification's), as
+ * P256Mul2.cry's for P-256 at 385 positions: proofs/p384_mul2.saw cuts
+ * the C's loop at its head
+ * (a SAW cutpoint, scripts/cutpoint.py) and proves one pass of it, from
+ * any position, against the step below.
+ *
+ * The loop's state at its head is the accumulator and the count t of
+ * positions done (the C's t21; the position next is 384 - t). Its
+ * invariant: the accumulator is mul2AccsG's entry t, the loop of
+ * P384Mul.cry's mul2Step over the odd multiples `odd` and the NAF `naf`
+ * as the C holds them. mul2Accs (P384Mul.cry) is mul2AccsG with the odd
+ * multiples of q and the NAF of u2.
+ */
+module P384Mul2 where
+
+import P384Limbs
+import EcLimbs (fxAdd, fxSub)
+import P384Point
+import P384Mul
+
+/* -- the loop by its state ------------------------------------------------------------ */
+
+// The accumulator before each position (from the top) and after the last,
+// over given odd multiples and NAF digits.
+mul2AccsG : Fe -> [16]Pt -> [12][32] -> [8]Pt -> [577][8] -> [386]Pt
+mul2AccsG one tab u1 odd naf = accs
+  where
+    accs = [jinfL one] # [ mul2Step one tab u1 odd naf a i | a <- accs | i <- reverse [0 .. 384] ] : [386]Pt
+
+// The accumulator after t positions, for any count t (past 385 the
+// last; at 2^64 - 1, whose successor wraps to 0, too).
+accsAt : Fe -> [16]Pt -> [12][32] -> [8]Pt -> [577][8] -> [64] -> Pt
+accsAt one tab u1 odd naf t = mul2AccsG one tab u1 odd naf @ (if t <= 385 then t else 385)
+
+// The result: out of Jacobian coordinates.
+mul2G : Fe -> [16]Pt -> [12][32] -> [8]Pt -> [577][8] -> Pt
+mul2G one tab u1 odd naf = fromJacL (accsAt one tab u1 odd naf 385)
+
+// The loop's step from count t to t + 1 (at position 384 - t), stated for
+// every t so that it is a rewrite rule: past the end the count stays at
+// the last accumulator, and 2^64 - 1 wraps to the first.
+stepOr : Fe -> [16]Pt -> [12][32] -> [8]Pt -> [577][8] -> Pt -> [64] -> Pt
+stepOr one tab u1 odd naf a t =
+    if t < 385 then mul2Step one tab u1 odd naf a (384 - t)
+    else if t == ~0 then jinfL one
+    else a
+
+mul2Rec : Fe -> [16]Pt -> [12][32] -> [8]Pt -> [577][8] -> [64] -> Bit
+mul2Rec one tab u1 odd naf t =
+    accsAt one tab u1 odd naf (t + 1) == stepOr one tab u1 odd naf (accsAt one tab u1 odd naf t) t
+
+/* -- the loop by the position: the C's state at its head ------------------------------ */
+
+// At the loop's head the C's i (i_g_2) is the position last done plus
+// one, p = 385 - t: 385 before the first, 0 after the last. The
+// accumulator there, for any p (past 385 the first).
+accsP : Fe -> [16]Pt -> [12][32] -> [8]Pt -> [577][8] -> [64] -> Pt
+accsP one tab u1 odd naf p = mul2AccsG one tab u1 odd naf @ (if p <= 385 then 385 - p else 0)
+
+mul2P : Fe -> [16]Pt -> [12][32] -> [8]Pt -> [577][8] -> Pt
+mul2P one tab u1 odd naf = fromJacL (accsP one tab u1 odd naf 0)
+
+// The step from p to p - 1 for every p (a rewrite rule's form): the
+// position p - 1 done, or past the ends the first accumulator.
+stepP : Fe -> [16]Pt -> [12][32] -> [8]Pt -> [577][8] -> Pt -> [64] -> Pt
+stepP one tab u1 odd naf a p = if p >= 1 /\ p <= 385 then mul2Step one tab u1 odd naf a (p - 1) else jinfL one
+
+mul2RecP : Fe -> [16]Pt -> [12][32] -> [8]Pt -> [577][8] -> [64] -> Bit
+mul2RecP one tab u1 odd naf p = accsP one tab u1 odd naf (p - 1) == stepP one tab u1 odd naf (accsP one tab u1 odd naf p) p
+
+// The digits the C indexes the odd multiples by: |w| <= 16, so (|w| - 1) / 2 < 8.
+nafRange : [577][8] -> Bit
+nafRange naf = and [ d <=$ 16 /\ d >=$ -16 | d <- take`{385} naf ]
+
+/* -- the C's memory -------------------------------------------------------------------- */
+
+// Points laid out as the C's arrays of FPoint hold them: x, y, z, six
+// limbs each (P384Mul.cry's ptsOf for the comb's 16).
+ptsOfN : {n} (fin n) => [n * 18][64] -> [n]Pt
+ptsOfN w = [ (take`{6} p, take`{6} (drop`{6} p), drop`{12} p) | p <- split`{n} w ]
+
+// mul2Accs is mul2AccsG at the odd multiples of q and the NAF of u2.
+mul2AccsEq : Fe -> [16]Pt -> [12][32] -> Pt -> [12][32] -> Bit
+mul2AccsEq one tab u1 q u2 = mul2Accs one tab u1 q u2 == mul2AccsG one tab u1 (mul2Odd one (toJacL q)) (wnafL u2)
+
+/* -- the NAF (ec_wnaf_vartime), by the scan's state at its head --------------------- */
+
+// Sums at 392 bits: past every partial sum (|digit| < 2^4, positions
+// below 389).
+type W = 392
+
+// A digit the C writes: 0, or odd in [-15, 15].
+digitOK : [8] -> Bit
+digitOK d = d == 0 \/ (d ! 0 /\ d >=$ -15 /\ d <=$ 15)
+
+// The digits below position i, weighted.
+sumBelow : [577][8] -> [64] -> [W]
+sumBelow naf i = sum [ if j < i then (sext (naf @ j) : [W]) << j else 0 | j <- [0 .. 388 : [64]] ]
+
+// s's bits below position i (all of them from 384).
+lowBits : [12][32] -> [64] -> [W]
+lowBits s i = if i >= 384 then zext (scalarBits s) else zext (scalarBits s) && ((1 << i) - 1)
+
+// The scan's invariant at its head, at position i with carry c: the
+// digits below i (and below 385: the scan writes no other) are the C's
+// kind, the others 0, and the digits
+// with the carry make s's bits below i: sum_(j < i) naf_j 2^j + c 2^i =
+// s mod 2^i. The carry is 0 or 1, and 1 only before position 385.
+wnafInv : [12][32] -> [64] -> [32] -> [577][8] -> Bit
+wnafInv s i c naf = c <= 1 /\ (c == 1 ==> i <= 384)
+    /\ and [ if j < i /\ j < 385 then digitOK (naf @ j) else naf @ j == 0 | j <- [0 .. 576 : [64]] ]
+    /\ sumBelow naf i + ((zext c : [W]) << i) == lowBits s i
+
+// What the scan makes: digits of the C's kind, 0 from position 385 on,
+// whose weighted sum is s.
+wnafOK : [12][32] -> [577][8] -> Bit
+wnafOK s naf = and [ if j < 385 then digitOK (naf @ j) else naf @ j == 0 | j <- [0 .. 576 : [64]] ]
+    /\ sumBelow naf 389 == zext (scalarBits s)
+
+// The scan as wnafL makes it, by its states: the state (next, carry,
+// digits) after positions 0 .. i - 1, for any i (past 385 the last).
+type St = ([64], [32], [577][8])
+
+wnafStep : [12][32] -> St -> [64] -> St
+wnafStep s (next, cy, naf) i =
+    if i < next then (next, cy, naf)
+    else if b == cy then (i + 1, cy, naf)
+    else (i + 5, cy', update naf i (drop`{24} (word - (cy' << 5))))
+  where
+    b = if i < 384 then ecBit s i else 0
+    word = foldl (\acc t -> if i + t < 384 then acc + (ecBit s (i + t) << t) else acc) cy [0 .. 4 : [64]]
+    cy' = (word >> 4) && 1
+
+wnafSts : [12][32] -> [386]St
+wnafSts s = sts
+  where sts = [(0, 0, zero)] # [ wnafStep s st i | st <- sts | i <- [0 .. 384 : [64]] ] : [386]St
+
+wnafSt : [12][32] -> [64] -> St
+wnafSt s i = wnafSts s @ (if i <= 385 then i else 385)
+
+// wnafL is the last state's digits.
+wnafLEq : [12][32] -> Bit
+wnafLEq s = wnafL s == (wnafSt s 385).2
+
+// The C's state at the scan's head at position i is wnafL's there.
+wnafAt : [12][32] -> [64] -> [32] -> [577][8] -> Bit
+wnafAt s i c naf = st.0 == i /\ st.1 == c /\ st.2 == naf
+  where st = wnafSt s i
+
+// The digits' range along the scan: the carry is 0 or 1 and every entry
+// is 0 or a digit of the C's kind.
+digitsInv : St -> Bit
+digitsInv st = st.1 <= 1 /\ all digitOK st.2
+
+// The scan's digits index fx_mul2_jac_vartime's odd multiples in range.
+wnafRange : [12][32] -> Bit
+wnafRange s = nafRange (wnafSt s 385).2
+
+/* -- the NAF's value, along the scan ------------------------------------------------- */
+
+// The scan's state keeps: the carry 0 or 1 (1 only before 385), the
+// digits 0 from the next position on (and from 385), and the digits with
+// the carry make s's bits below the next position.
+sumInv : [12][32] -> St -> Bit
+sumInv s (nx, c, naf) = nx <= 389 /\ c <= 1 /\ (c == 1 ==> nx <= 384)
+    /\ and [ (j >= nx \/ j >= 385) ==> naf @ j == 0 | j <- [0 .. 576 : [64]] ]
+    /\ sumBelow naf nx + ((zext c : [W]) << nx) == lowBits s nx
+
+// The state after j positions: its next position is j to j + 4 (up to
+// 385) and it keeps sumInv.
+sumAt : [12][32] -> [64] -> Bit
+sumAt s j = j <= st.0 /\ st.0 <= j + 4 /\ sumInv s st
+  where st = wnafSt s j
+
+// The identities the steps use: a digit more in the sum (at position
+// i, of a changed array), by sumBelow's definition.
+sumNext1 : [577][8] -> [64] -> Bit
+sumNext1 naf i = sumBelow naf (i + 1) == sumBelow naf i + ((sext (naf @ i) : [W]) << i)
+
+sumNext5 : [577][8] -> [64] -> [8] -> Bit
+sumNext5 naf i d = sumBelow (update naf i d) (i + 5) == sumBelow naf i + ((sext d : [W]) << i)
+    + ((sext (naf @ (i + 1)) : [W]) << (i + 1)) + ((sext (naf @ (i + 2)) : [W]) << (i + 2))
+    + ((sext (naf @ (i + 3)) : [W]) << (i + 3)) + ((sext (naf @ (i + 4)) : [W]) << (i + 4))
+
+// The sum to 389 is the sum to k when the digits from k on are 0.
+sumTo : [577][8] -> [64] -> Bit
+sumTo naf k = and [ j >= k ==> naf @ j == 0 | j <- [0 .. 388 : [64]] ] ==> sumBelow naf 389 == sumBelow naf k
+
+// The theorem: wnafL's digits are of the C's kind and sum to s.
+wnafSum : [12][32] -> Bit
+wnafSum s = wnafOK s (wnafSt s 385).2
+
+// The digit wnafStep writes at position i with carry cy (its expression).
+wnafDigit : [12][32] -> [64] -> [32] -> [8]
+wnafDigit s i cy = drop`{24} (word - (cy' << 5))
+  where
+    word = foldl (\acc t -> if i + t < 384 then acc + (ecBit s (i + t) << t) else acc) cy [0 .. 4 : [64]]
+    cy' = (word >> 4) && 1
+
+// mul2RecP with the next position named, p1 = p - 1, so that an instance
+// names both in the goals' form.
+mul2RecP2 : Fe -> [16]Pt -> [12][32] -> [8]Pt -> [577][8] -> [64] -> [64] -> Bit
+mul2RecP2 one tab u1 odd naf p p1 = p1 == p - 1 ==>
+    accsP one tab u1 odd naf p1 == stepP one tab u1 odd naf (accsP one tab u1 odd naf p) p
