@@ -1,0 +1,96 @@
+/*
+ * What fx_pow computes on P-384 (EcLimbs.cry's powWin with P-384's p and
+ * -1/p, which proofs/p384_field.saw proves its C computes): x^e in Z p,
+ * for the two exponents the engine uses, e = p - 2 (finv's inversion) and
+ * (p + 1) / 4 (ec_decode_compressed's square root), and the lemmas
+ * proofs/p384_pow.saw proves it through. P256Pow.cry's statements at six
+ * limbs and 96 windows (P256Pow.cry explains the route); the products
+ * are montMul64 and montSqr64 with p (P384Limbs.cry's p384Mul, p384Sqr).
+ */
+module P384Pow where
+
+import MontLimbs (montMul64, montSqr64)
+import MontProof (valN)
+import EcLimbs (powTab, powAccs, powWin, expWindow)
+import P384Limbs
+import P384Proof (P, mv, canon, fz, r2L, oneL)
+import P384Point (zmul, zsq)
+
+/* -- the power, by e's bits ----------------------------------------------------------- */
+
+// One bit of square-and-multiply.
+binStep : Z P -> Z P -> Bit -> Z P
+binStep x a b = if b then zmul (zsq a) x else zsq a
+
+// x^e, e's bits most significant first.
+powBits : {n} (fin n) => Z P -> [n] -> Z P
+powBits x e = foldl (binStep x) 1 e
+
+// fx_pow's exponent limbs (twelve 32-bit, little-endian) as a number.
+expBits : [12][32] -> [384]
+expBits e = join (reverse e)
+
+// The two exponents.
+invE : [12][32]
+invE = reverse (split (`P - 2 : [384]))
+
+sqrtE : [12][32]
+sqrtE = reverse (split ((`P + 1) / 4 : [384]))
+
+/* -- the windows in Z p --------------------------------------------------------------- */
+
+// The table: entry i is x^i, as the C builds it.
+tabZ : Z P -> [16](Z P)
+tabZ x = t
+  where t = [1] # [ zmul u x | u <- take`{15} t ] : [16](Z P)
+
+// A window: four squarings, then the entry.
+winZ : Z P -> Z P -> Z P
+winZ a t = zmul (zsq (zsq (zsq (zsq a)))) t
+
+// The same window's four bits by square-and-multiply.
+bin4 : Z P -> Z P -> [4] -> Z P
+bin4 x a w = foldl (binStep x) a w
+
+// The bit chain a window at a time: entry w after w windows (from the
+// top), as fx_pow's accumulator is.
+binsZ : Z P -> [12][32] -> [97](Z P)
+binsZ x e = b
+  where b = [1] # [ bin4 x a (expWindow e w) | a <- b | w <- reverse (take`{96} [0 ...]) ] : [97](Z P)
+
+/* -- the lemmas ------------------------------------------------------------------------ */
+
+// The field theorems with the operations named.
+mulZ : Fe -> Fe -> Bit
+mulZ a b = (canon a /\ canon b) ==> (mv (montMul64 a b pLimbs p0i) == zmul (mv a) (mv b) /\ canon (montMul64 a b pLimbs p0i))
+
+sqrZ : Fe -> Bit
+sqrZ a = canon a ==> (mv (montSqr64 a pLimbs p0i) == zsq (mv a) /\ canon (montSqr64 a pLimbs p0i))
+
+// A window on limbs standing for a and t is winZ a t.
+winLimb : Fe -> Fe -> Z P -> Z P -> Bit
+winLimb a t za zt = (canon a /\ canon t /\ mv a == za /\ mv t == zt) ==> (canon r /\ mv r == winZ za zt)
+  where
+    sq u = montSqr64 u pLimbs p0i
+    r = montMul64 (sq (sq (sq (sq a)))) t pLimbs p0i
+
+// A window is four steps of square-and-multiply.
+winLaw : [4] -> Z P -> Z P -> Bit
+winLaw d x a = winZ a (tabZ x @ d) == bin4 x a d
+
+// The table's entry i stands for x^i (x canonical, its value fz x).
+tabAt : Fe -> [4] -> Bit
+tabAt x i = canon x ==> (canon (powTab pLimbs p0i x r2L @ i) /\ mv (powTab pLimbs p0i x r2L @ i) == tabZ (fz x) @ i)
+
+// The accumulator before window w stands for the bit chain's.
+accAt : [12][32] -> Fe -> [7] -> Bit
+accAt e x w = canon x ==> (canon (powAccs pLimbs p0i x e r2L @ w) /\ mv (powAccs pLimbs p0i x e r2L @ w) == binsZ (fz x) e @ w)
+
+// The bit chain a window at a time is powBits.
+binsAll : [12][32] -> Z P -> Bit
+binsAll e x = binsZ x e @ 96 == powBits x (expBits e)
+
+// The theorem: fx_pow on a canonical x, with r2 = R^2 mod p, is x^e in
+// normal form, canonical.
+powValue : [12][32] -> Fe -> Bit
+powValue e x = canon x ==> (canon (powWin pLimbs p0i x e r2L) /\ fz (powWin pLimbs p0i x e r2L) == powBits (fz x) (expBits e))

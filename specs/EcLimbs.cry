@@ -1,0 +1,98 @@
+/*
+ * goose-crypto's fixed-width curve engine (bignum/ec.goose) at any width
+ * T = u64[n], for the curves without field code of their own (P-384, and
+ * P-521's arithmetic mod n): fx_add_mod and fx_sub_mod, the conversions
+ * between bytes, 32-bit limbs and 64-bit limbs, and fx_pow with
+ * Montgomery products (fx_mont and fx_sqr with the special flag clear:
+ * mont.goose's mont_mul64 and, at the widths that name a double width,
+ * mont_sqr64). Each function here is the C's steps over cpu::add_carry,
+ * cpu::sub_borrow and MontLimbs.cry's forms, so that the proofs only match
+ * them; P384Proof.cry and the proofs state what they compute.
+ *
+ * P256Limbs.cry has the same functions at four limbs with P-256's own
+ * multiplication; these are the same steps for any n.
+ */
+module EcLimbs where
+
+import MontLimbs (addCarry3, subBorrow3, condSub64, subRow, montMul64, montSqr64)
+
+/* -- addition and subtraction mod p ------------------------------------------------- */
+
+// a + b a limb at a time: the sum's limbs and the carry out of the top;
+// the carries into each limb, the first 0.
+addRow : {n} (fin n) => [n][64] -> [n][64] -> ([n][64], [64])
+addRow a b = ([ (addCarry3 x y c).0 | x <- a | y <- b | c <- cs ], cs ! 0)
+  where cs = addCarries a b
+
+addCarries : {n} (fin n) => [n][64] -> [n][64] -> [n + 1][64]
+addCarries a b = cs
+  where cs = [0] # [ (addCarry3 x y c).1 | x <- a | y <- b | c <- cs ]
+
+// fx_add_mod(r, a, b, p): a + b, then p off when that is p or more
+// (cond_sub64 with the carry as hi).
+fxAdd : {n} (fin n) => [n][64] -> [n][64] -> [n][64] -> [n][64]
+fxAdd a b p = condSub64 s c p
+  where (s, c) = addRow a b
+
+// p's limbs masked by 0 - borrow: p when the subtraction borrowed, else 0.
+maskP : {n} (fin n) => [n][64] -> [64] -> [n][64]
+maskP p borrow = [ y && (0 - borrow) | y <- p ]
+
+// fx_sub_mod(r, a, b, p): a - b, then p added back (the carry dropped)
+// when it went below zero.
+fxSub : {n} (fin n) => [n][64] -> [n][64] -> [n][64] -> [n][64]
+fxSub a b p = (addRow d (maskP p borrow)).0
+  where (d, borrow) = subRow a b
+
+/* -- bytes and limbs ---------------------------------------------------------------- */
+
+// limbs_from_be(dst, s): 4k big-endian bytes into k 32-bit limbs,
+// little-endian; be_from_limbs(out, src): back.
+fromBe : {k} (fin k) => [4 * k][8] -> [k][32]
+fromBe s = reverse (split (join s))
+
+toBe : {k} (fin k) => [k][32] -> [4 * k][8]
+toBe x = split (join (reverse x))
+
+// load64(dst, src): pairs of 32-bit limbs into 64-bit ones; store64(dst,
+// src): back.
+load64 : {n} (fin n) => [2 * n][32] -> [n][64]
+load64 x = [ hi # lo | [lo, hi] <- split x : [n][2][32] ]
+
+store64 : {n} (fin n) => [n][64] -> [2 * n][32]
+store64 f = join [ [drop`{32} w, take`{32} w] | w <- f ]
+
+/* -- the exponentiation ------------------------------------------------------------- */
+
+// exp_window(e, w): e's 4-bit window w (e as 32-bit limbs).
+expWindow : {k} (fin k, k >= 1) => [k][32] -> [32] -> [4]
+expWindow e w = drop`{28} ((e @ (w >> 3)) >> (4 * (w && 7)))
+
+// fx_pow(x, e, m, m0i, r2, false) at T = u64[n] where fx_sqr is mont_sqr64
+// (P-384's six limbs, P-521's nine): x^e in normal form, by 4-bit windows
+// from the top: x and 1 into Montgomery form (by r2 = R^2 mod m), the
+// table of (x R)^i R for i < 16, then for each window four squarings and
+// a product by the window's entry, and out of Montgomery form. The C skips
+// the leading zero windows; this form is for exponents whose top window
+// is nonzero, where there are none.
+powOne : {n} (fin n, n >= 1) => [n][64]
+powOne = [1] # zero
+
+powTab : {n} (fin n, n >= 1, 64 >= width n) => [n][64] -> [64] -> [n][64] -> [n][64] -> [16][n][64]
+powTab m m0i x r2 = tab
+  where
+    xm = montMul64 x r2 m m0i
+    rm = montMul64 powOne r2 m m0i
+    tab = [rm] # [ montMul64 t xm m m0i | t <- take`{15} tab ] : [16][n][64]
+
+// The accumulator before each window and after the last (8k windows).
+powAccs : {n, k} (fin n, n >= 1, 64 >= width n, fin k, k >= 1) => [n][64] -> [64] -> [n][64] -> [k][32] -> [n][64] -> [8 * k + 1][n][64]
+powAccs m m0i x e r2 = accs
+  where
+    tab = powTab m m0i x r2
+    sq a = montSqr64 a m m0i
+    accs = [tab @ 0] # [ montMul64 (sq (sq (sq (sq a)))) (tab @ expWindow e w) m m0i
+                       | a <- accs | w <- reverse (take`{8 * k} [0 ...]) ] : [8 * k + 1][n][64]
+
+powWin : {n, k} (fin n, n >= 1, 64 >= width n, fin k, k >= 1) => [n][64] -> [64] -> [n][64] -> [k][32] -> [n][64] -> [n][64]
+powWin m m0i x e r2 = montMul64 (powAccs m m0i x e r2 ! 0) powOne m m0i

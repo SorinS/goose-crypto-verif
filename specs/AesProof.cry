@@ -1,0 +1,353 @@
+/*
+ * What goose-crypto's bitsliced AES (AesImpl.cry) computes, in FIPS 197's
+ * terms (cryptol-specs' AES), and the lemmas proofs/aes_fips.saw proves on
+ * the way: the planes stand for four AES states (`phi`), each C round is a
+ * FIPS 197 round on them, kept ShiftRows^-u behind (fixslicing), and the
+ * key schedule's planes are the FIPS 197 round keys so shifted, with 0x63
+ * in every byte past round 0 (the S-box's NOTs, moved out of the circuit).
+ */
+module AesProof where
+
+import AesImpl
+import Primitive::Symmetric::Cipher::Block::AES::Instantiations::AES128 as A
+import Primitive::Symmetric::Cipher::Block::AES::Instantiations::AES192 as A192
+import Primitive::Symmetric::Cipher::Block::AES::Instantiations::AES256 as A256
+
+// FIPS 197's state: four rows of four bytes, s @ r @ c (cryptol-specs'
+// State, msgToState's layout: byte r + 4 c of the block).
+type St = [4][4][8]
+
+/* -- the planes as four states --------------------------------------------- */
+
+// Bit p of row r, column c of lane b at bit 16 r + 4 c + b of plane p.
+phi : [4]St -> Planes
+phi X = [ reverse [ (X @ (i % 4) @ (i / 16) @ ((i / 4) % 4)) ! p | (i : [6]) <- [0 .. 63] ] | (p : [3]) <- [0 .. 7] ]
+
+// A state in all four lanes (the round keys').
+rep4 : St -> [4]St
+rep4 s = [s, s, s, s]
+
+// 0x63 in every byte.
+c63 : St
+c63 = repeat (repeat 0x63)
+
+// ShiftRows n times (n mod 4): row r turns left by n r.
+SRn : [2] -> St -> St
+SRn n s = [ row <<< (i * n) | row <- s | i : [2] <- [0 .. 3] ]
+
+// A block's state and back.
+toSt : [16][8] -> St
+toSt b = A::msgToState (join b)
+
+fromSt : St -> [16][8]
+fromSt s = split (A::stateToMsg s)
+
+/* -- FIPS 197's rounds (cryptol-specs' AES-128 instance of them) ------------ */
+
+firstRound : St -> St -> St
+firstRound w s = A::AddRoundKey w s
+
+specRound : St -> St -> St
+specRound w s = A::AddRoundKey w (A::MixColumns (A::ShiftRows (A::SubBytes s)))
+
+lastRound : St -> St -> St
+lastRound w s = A::AddRoundKey w (A::ShiftRows (A::SubBytes s))
+
+// The cipher written out (cryptol-specs' `cipher` between msgToState and
+// stateToMsg), for 10, 12 and 14 rounds.
+specNested10 : [11]St -> St -> St
+specNested10 W s = lastRound (W @ 10) (specRound (W @ 9) (specRound (W @ 8) (specRound (W @ 7)
+  (specRound (W @ 6) (specRound (W @ 5) (specRound (W @ 4) (specRound (W @ 3) (specRound (W @ 2)
+  (specRound (W @ 1) (firstRound (W @ 0) s))))))))))
+
+specNested12 : [13]St -> St -> St
+specNested12 W s = lastRound (W @ 12) (specRound (W @ 11) (specRound (W @ 10) (specRound (W @ 9)
+  (specRound (W @ 8) (specRound (W @ 7) (specRound (W @ 6) (specRound (W @ 5) (specRound (W @ 4)
+  (specRound (W @ 3) (specRound (W @ 2) (specRound (W @ 1) (firstRound (W @ 0) s))))))))))))
+
+specNested14 : [15]St -> St -> St
+specNested14 W s = lastRound (W @ 14) (specRound (W @ 13) (specRound (W @ 12) (specRound (W @ 11)
+  (specRound (W @ 10) (specRound (W @ 9) (specRound (W @ 8) (specRound (W @ 7) (specRound (W @ 6)
+  (specRound (W @ 5) (specRound (W @ 4) (specRound (W @ 3) (specRound (W @ 2) (specRound (W @ 1)
+  (firstRound (W @ 0) s))))))))))))))
+
+/* -- the round keys as aes_init stores them -------------------------------- */
+
+// Round key 0 as it is; round u (0 < u < nr) shifted by ShiftRows^j, j =
+// -u mod 4, with 0x63 in every byte; the last with 0x63 only.
+kFirst : St -> Planes
+kFirst w = phi (rep4 w)
+
+kMid : [2] -> St -> Planes
+kMid j w = phi (rep4 (SRn j w ^ c63))
+
+kLast : St -> Planes
+kLast w = phi (rep4 (w ^ c63))
+
+fixKeys : {nr} (fin nr, nr >= 2, nr <= 14) => [nr + 1]St -> [nr + 1]Planes
+fixKeys W = [ if u == 0 then kFirst w else if u == `nr then kLast w else kMid (drop (0 - u)) w
+            | w <- W | (u : [8]) <- [0 ...] ]
+
+// FIPS 197's round keys (keyExpansion's) as the key schedule's words: round
+// key u's columns, each read little-endian.
+roundWords : St -> [4][32]
+roundWords w = [ le32 col | col <- transpose w ]
+
+/* -- aes_encrypt4 on those keys, the rounds written out ---------------------- */
+
+encFix10 : [11]St -> Planes -> Planes
+encFix10 W q = ark (shiftRows2 (sboxN q9 0)) (kLast (W @ 10))
+  where
+    q0 = ark q (kFirst (W @ 0))
+    q1 = round64 q0 (kMid 3 (W @ 1)) 1
+    q2 = round64 q1 (kMid 2 (W @ 2)) 2
+    q3 = round64 q2 (kMid 1 (W @ 3)) 3
+    q4 = round64 q3 (kMid 0 (W @ 4)) 0
+    q5 = round64 q4 (kMid 3 (W @ 5)) 1
+    q6 = round64 q5 (kMid 2 (W @ 6)) 2
+    q7 = round64 q6 (kMid 1 (W @ 7)) 3
+    q8 = round64 q7 (kMid 0 (W @ 8)) 0
+    q9 = round64 q8 (kMid 3 (W @ 9)) 1
+
+encFix12 : [13]St -> Planes -> Planes
+encFix12 W q = ark (sboxN q11 0) (kLast (W @ 12))
+  where
+    q0 = ark q (kFirst (W @ 0))
+    q1 = round64 q0 (kMid 3 (W @ 1)) 1
+    q2 = round64 q1 (kMid 2 (W @ 2)) 2
+    q3 = round64 q2 (kMid 1 (W @ 3)) 3
+    q4 = round64 q3 (kMid 0 (W @ 4)) 0
+    q5 = round64 q4 (kMid 3 (W @ 5)) 1
+    q6 = round64 q5 (kMid 2 (W @ 6)) 2
+    q7 = round64 q6 (kMid 1 (W @ 7)) 3
+    q8 = round64 q7 (kMid 0 (W @ 8)) 0
+    q9 = round64 q8 (kMid 3 (W @ 9)) 1
+    q10 = round64 q9 (kMid 2 (W @ 10)) 2
+    q11 = round64 q10 (kMid 1 (W @ 11)) 3
+
+encFix14 : [15]St -> Planes -> Planes
+encFix14 W q = ark (shiftRows2 (sboxN q13 0)) (kLast (W @ 14))
+  where
+    q0 = ark q (kFirst (W @ 0))
+    q1 = round64 q0 (kMid 3 (W @ 1)) 1
+    q2 = round64 q1 (kMid 2 (W @ 2)) 2
+    q3 = round64 q2 (kMid 1 (W @ 3)) 3
+    q4 = round64 q3 (kMid 0 (W @ 4)) 0
+    q5 = round64 q4 (kMid 3 (W @ 5)) 1
+    q6 = round64 q5 (kMid 2 (W @ 6)) 2
+    q7 = round64 q6 (kMid 1 (W @ 7)) 3
+    q8 = round64 q7 (kMid 0 (W @ 8)) 0
+    q9 = round64 q8 (kMid 3 (W @ 9)) 1
+    q10 = round64 q9 (kMid 2 (W @ 10)) 2
+    q11 = round64 q10 (kMid 1 (W @ 11)) 3
+    q12 = round64 q11 (kMid 0 (W @ 12)) 0
+    q13 = round64 q12 (kMid 3 (W @ 13)) 1
+
+/* -- the lemmas ------------------------------------------------------------- */
+
+// The pieces of a round on the planes: the S-box circuit is SubBytes XOR
+// 0x63 on every byte, aes_mix64 at k is MixColumns between ShiftRows^k and
+// its inverse, aes_inv_sbox64 InvSubBytes of the state XOR 0x63, and
+// aes_inv_mix64 InvMixColumns so shifted; XOR is XOR.
+SB63 : St -> St
+SB63 x = A::SubBytes x ^ c63
+
+mixFix : [2] -> St -> St
+mixFix k y = SRn (0 - k) (A::MixColumns (SRn k y))
+
+invSB63 : St -> St
+invSB63 x = A::InvSubBytes (x ^ c63)
+
+invMixFix : [2] -> St -> St
+invMixFix k y = SRn (0 - k) (A::InvMixColumns (SRn k y))
+
+sboxL : [4]St -> Bit
+sboxL X = sboxN (phi X) 0 == phi (map SB63 X)
+
+invSboxL : [4]St -> Bit
+invSboxL X = invSbox64 (phi X) == phi (map invSB63 X)
+
+mixL : [64] -> [4]St -> Bit
+mixL k X = mix64 (phi X) k == phi (map (mixFix (drop k)) X)
+
+invMixL : [64] -> [4]St -> Bit
+invMixL k X = invMix64 (phi X) k == phi (map (invMixFix (drop k)) X)
+
+sr2L : [4]St -> Bit
+sr2L X = shiftRows2 (phi X) == phi (map (SRn 2) X)
+
+xorL : [4]St -> [4]St -> Bit
+xorL X Y = ark (phi X) (phi Y) == phi (X ^ Y)
+
+// The block layout: aes_bitslice of the loaded words is phi of the four
+// states, and aes_unbitslice takes phi back to the words.
+loadL : [4][16][8] -> Bit
+loadL bs = bitslice (loadPlanes bs) == phi (map toSt bs)
+
+storeL : [4]St -> Bit
+storeL X = unbitslice (phi X) == loadPlanes (map fromSt X)
+
+// The key schedule's S-box on a little-endian word is FIPS 197's SubWord
+// (sw: an instance's SubWord).
+subWordLE : ([4][8] -> [4][8]) -> [32] -> [32]
+subWordLE sw x = join (reverse (sw (reverse (split x))))
+
+subWordL : ([4][8] -> [4][8]) -> [32] -> Bit
+subWordL sw x = subWord x == subWordLE sw x
+
+// The round keys' words in order.
+specWords : {n} (fin n) => [n]St -> [4 * n][32]
+specWords W = join [ roundWords w | w <- W ]
+
+// The block in lane 0, the others zero, bitsliced, and lane 0 read back.
+blockInL : [16][8] -> Bit
+blockInL blk = bitslice (blockPlanes blk) == phi [toSt blk, toSt zero, toSt zero, toSt zero]
+
+blockOutL : [4]St -> Bit
+blockOutL X = planesBlock (unbitslice (phi X)) == fromSt (X @ 0)
+
+// Each round of aes_encrypt4 on keys as fixKeys makes them, with the state
+// u - 1 rounds in kept ShiftRows^-(u - 1) behind: FIPS 197's round u, the
+// state ShiftRows^-u behind. Round 0 and the last round (after round 9 or
+// 13, whose state is ShiftRows^-1 = ShiftRows^3 behind, or round 11's,
+// ShiftRows^-3 = ShiftRows behind).
+firstL : [4]St -> St -> Bit
+firstL X w = ark (phi X) (kFirst w) == phi (map (firstRound w) X)
+
+round1L : [4]St -> St -> Bit
+round1L X w = round64 (phi X) (kMid 3 w) 1 == phi (map (SRn 3) (map (specRound w) X))
+
+round2L : [4]St -> St -> Bit
+round2L X w = round64 (phi (map (SRn 3) X)) (kMid 2 w) 2 == phi (map (SRn 2) (map (specRound w) X))
+
+round3L : [4]St -> St -> Bit
+round3L X w = round64 (phi (map (SRn 2) X)) (kMid 1 w) 3 == phi (map (SRn 1) (map (specRound w) X))
+
+round0L : [4]St -> St -> Bit
+round0L X w = round64 (phi (map (SRn 1) X)) (kMid 0 w) 0 == phi (map (specRound w) X)
+
+lastAL : [4]St -> St -> Bit
+lastAL X w = ark (shiftRows2 (sboxN (phi (map (SRn 3) X)) 0)) (kLast w) == phi (map (lastRound w) X)
+
+lastBL : [4]St -> St -> Bit
+lastBL X w = ark (sboxN (phi (map (SRn 1) X)) 0) (kLast w) == phi (map (lastRound w) X)
+
+/* -- decryption -------------------------------------------------------------- */
+
+// FIPS 197's inverse cipher regrouped: T after the first steps, then a
+// round from T to the next T, then round key 0.
+invFirst : St -> St -> St
+invFirst w s = A::InvSubBytes (A::InvShiftRows (A::AddRoundKey w s))
+
+invRoundS : St -> St -> St
+invRoundS w s = A::InvSubBytes (A::InvShiftRows (A::InvMixColumns (A::AddRoundKey w s)))
+
+invNested10 : [11]St -> St -> St
+invNested10 W s = firstRound (W @ 0) (invRoundS (W @ 1) (invRoundS (W @ 2) (invRoundS (W @ 3)
+  (invRoundS (W @ 4) (invRoundS (W @ 5) (invRoundS (W @ 6) (invRoundS (W @ 7) (invRoundS (W @ 8)
+  (invRoundS (W @ 9) (invFirst (W @ 10) s))))))))))
+
+invNested12 : [13]St -> St -> St
+invNested12 W s = firstRound (W @ 0) (invRoundS (W @ 1) (invRoundS (W @ 2) (invRoundS (W @ 3)
+  (invRoundS (W @ 4) (invRoundS (W @ 5) (invRoundS (W @ 6) (invRoundS (W @ 7) (invRoundS (W @ 8)
+  (invRoundS (W @ 9) (invRoundS (W @ 10) (invRoundS (W @ 11) (invFirst (W @ 12) s))))))))))))
+
+invNested14 : [15]St -> St -> St
+invNested14 W s = firstRound (W @ 0) (invRoundS (W @ 1) (invRoundS (W @ 2) (invRoundS (W @ 3)
+  (invRoundS (W @ 4) (invRoundS (W @ 5) (invRoundS (W @ 6) (invRoundS (W @ 7) (invRoundS (W @ 8)
+  (invRoundS (W @ 9) (invRoundS (W @ 10) (invRoundS (W @ 11) (invRoundS (W @ 12) (invRoundS (W @ 13)
+  (invFirst (W @ 14) s))))))))))))))
+
+// aes_decrypt4 on fixKeys' keys, written out.
+decFix10 : [11]St -> Planes -> Planes
+decFix10 W q = ark q1 (kFirst (W @ 0))
+  where
+    q9 = invSbox64 (shiftRows2 (ark q (kLast (W @ 10))))
+    q8 = invRound64 q9 (kMid 3 (W @ 9)) 1
+    q7 = invRound64 q8 (kMid 0 (W @ 8)) 0
+    q6 = invRound64 q7 (kMid 1 (W @ 7)) 3
+    q5 = invRound64 q6 (kMid 2 (W @ 6)) 2
+    q4 = invRound64 q5 (kMid 3 (W @ 5)) 1
+    q3 = invRound64 q4 (kMid 0 (W @ 4)) 0
+    q2 = invRound64 q3 (kMid 1 (W @ 3)) 3
+    q1' = invRound64 q2 (kMid 2 (W @ 2)) 2
+    q1 = invRound64 q1' (kMid 3 (W @ 1)) 1
+
+decFix12 : [13]St -> Planes -> Planes
+decFix12 W q = ark q1 (kFirst (W @ 0))
+  where
+    q11 = invSbox64 (ark q (kLast (W @ 12)))
+    q10 = invRound64 q11 (kMid 1 (W @ 11)) 3
+    q9 = invRound64 q10 (kMid 2 (W @ 10)) 2
+    q8 = invRound64 q9 (kMid 3 (W @ 9)) 1
+    q7 = invRound64 q8 (kMid 0 (W @ 8)) 0
+    q6 = invRound64 q7 (kMid 1 (W @ 7)) 3
+    q5 = invRound64 q6 (kMid 2 (W @ 6)) 2
+    q4 = invRound64 q5 (kMid 3 (W @ 5)) 1
+    q3 = invRound64 q4 (kMid 0 (W @ 4)) 0
+    q2 = invRound64 q3 (kMid 1 (W @ 3)) 3
+    q1' = invRound64 q2 (kMid 2 (W @ 2)) 2
+    q1 = invRound64 q1' (kMid 3 (W @ 1)) 1
+
+decFix14 : [15]St -> Planes -> Planes
+decFix14 W q = ark q1 (kFirst (W @ 0))
+  where
+    q13 = invSbox64 (shiftRows2 (ark q (kLast (W @ 14))))
+    q12 = invRound64 q13 (kMid 3 (W @ 13)) 1
+    q11 = invRound64 q12 (kMid 0 (W @ 12)) 0
+    q10 = invRound64 q11 (kMid 1 (W @ 11)) 3
+    q9 = invRound64 q10 (kMid 2 (W @ 10)) 2
+    q8 = invRound64 q9 (kMid 3 (W @ 9)) 1
+    q7 = invRound64 q8 (kMid 0 (W @ 8)) 0
+    q6 = invRound64 q7 (kMid 1 (W @ 7)) 3
+    q5 = invRound64 q6 (kMid 2 (W @ 6)) 2
+    q4 = invRound64 q5 (kMid 3 (W @ 5)) 1
+    q3 = invRound64 q4 (kMid 0 (W @ 4)) 0
+    q2 = invRound64 q3 (kMid 1 (W @ 3)) 3
+    q1' = invRound64 q2 (kMid 2 (W @ 2)) 2
+    q1 = invRound64 q1' (kMid 3 (W @ 1)) 1
+
+// The first steps (after the last round key; ShiftRows twice for 10 and 14
+// rounds), leaving T ShiftRows^-(nr - 1) behind; each inverse round u from
+// T ShiftRows^-u behind to the next T ShiftRows^-(u - 1) behind.
+dFirstAL : [4]St -> St -> Bit
+dFirstAL X w = invSbox64 (shiftRows2 (ark (phi X) (kLast w))) == phi (map (SRn 3) (map (invFirst w) X))
+
+dFirstBL : [4]St -> St -> Bit
+dFirstBL X w = invSbox64 (ark (phi X) (kLast w)) == phi (map (SRn 1) (map (invFirst w) X))
+
+inv1L : [4]St -> St -> Bit
+inv1L X w = invRound64 (phi (map (SRn 3) X)) (kMid 3 w) 1 == phi (map (invRoundS w) X)
+
+inv0L : [4]St -> St -> Bit
+inv0L X w = invRound64 (phi X) (kMid 0 w) 0 == phi (map (SRn 1) (map (invRoundS w) X))
+
+inv3L : [4]St -> St -> Bit
+inv3L X w = invRound64 (phi (map (SRn 1) X)) (kMid 1 w) 3 == phi (map (SRn 2) (map (invRoundS w) X))
+
+inv2L : [4]St -> St -> Bit
+inv2L X w = invRound64 (phi (map (SRn 2) X)) (kMid 2 w) 2 == phi (map (SRn 3) (map (invRoundS w) X))
+
+// Blocks in and out of the planes.
+blockLoadL : [16][8] -> Bit
+blockLoadL blk = blockPlanes blk == loadPlanes [blk, zero, zero, zero]
+
+planesBlockL : [4][16][8] -> Bit
+planesBlockL bs = planesBlock (loadPlanes bs) == bs @ 0
+
+planesBlocksL : [4][16][8] -> Bit
+planesBlocksL bs = planesBlocks (loadPlanes bs) == bs
+
+// An inverse round's linear part: before the inverse S-box, the state as
+// the C has it (ShiftRows^-(u-1) behind) is FIPS 197's InvShiftRows
+// (InvMixColumns (AddRoundKey w s)), 0x63 aside. (j: the key's shift, k:
+// the round's, a and b: the state's before and after.)
+invLin : [2] -> [2] -> [2] -> [2] -> [4]St -> St -> Bit
+invLin a j k b X w =
+  map (invMixFix k) (map (SRn a) X ^ rep4 (SRn j w ^ c63)) ^ rep4 c63
+    == map (SRn b) (map (\x -> A::InvShiftRows (A::InvMixColumns (A::AddRoundKey w x))) X)
+
+inv1Lin = invLin 3 3 1 0
+inv0Lin = invLin 0 0 0 1
+inv3Lin = invLin 1 1 3 2
+inv2Lin = invLin 2 2 2 3

@@ -1,0 +1,16 @@
+/*
+ * HKDF.cry over goose-crypto's SHA-512 and HMAC-SHA-512 as the C proofs
+ * conclude them (SHA512Hash.cry's hash512I, HMACAny.cry's
+ * hmac512AnyI): what goose-crypto's hkdf_extract, hkdf_expand,
+ * hkdf_expand_label and derive_secret compute with SHA-512
+ * (proofs/hkdf.saw), which proofs/hkdf_fips.saw proves equal to
+ * HKDF_SHA512.cry's at the lengths proved.
+ */
+module HKDFImpl512 = HKDF where
+
+import SHA512Hash (hash512I)
+import HMACAny (hmac512AnyI)
+
+type HashLen = 64
+Hash m = hash512I m
+HMAC k m = hmac512AnyI k m

@@ -1,0 +1,185 @@
+// HKDF with SHA-256 and TLS 1.3's HKDF-Expand-Label and Derive-Secret as
+// goose-crypto computes them are the standards', at the Cryptol level, at
+// the lengths proofs/hkdf256.saw proves the C at: specs/HKDFImpl256.cry
+// (HKDF.cry over goose-crypto's SHA-256 and HMAC-SHA-256 as the C proofs
+// conclude them) is specs/HKDF_SHA256.cry (HKDF.cry over cryptol-specs'
+// SHA-256 and HMAC-SHA-256), shape by shape.
+//
+// First HMAC: at each key and message length HKDF uses, HMACAny.cry's
+// hmac256AnyI is specHmac256Any, from SHA256Hash.cry's hashI being
+// cryptol-specs' SHA-256 at the inner and outer messages' lengths (as
+// proofs/sha256_hash_fips.saw proves it at its lengths, from its two
+// compression theorems, cited) and cryptol-specs' HMAC being HMAC over its
+// SHA-256 (evaluation). Then each HKDF shape in two steps: with the HMAC
+// equalities it rests on as premises (each HMAC call's key and message,
+// T(i)'s from the spec's T(i - 1)), the two sides evaluated with the HMACs
+// opaque and the solver joining them by congruence; then the premises
+// discharged by the HMAC theorems, instantiated (the premises and the
+// conclusion are written here with concrete types, so that the theorems'
+// instances are the premises' terms exactly: the evaluated goal's HMAC
+// applications carry their constraints' evidence in another form, which
+// the rewriter does not match).
+
+enable_experimental;
+import "../specs/SHA256Compress.cry";
+import "../specs/SHA256Impl.cry";
+import "../specs/SHA256Copy.cry" as C;
+// The copy's top-level names unqualified, for unfolding and evaluation
+// (which do not resolve the import's qualifier).
+import "../specs/SHA256Copy.cry" (blockCopy, hashBlocks, hash, hashBytes, pad, parse);
+import "../specs/SHA256Hash.cry";
+import "../specs/HMACAny.cry";
+import "../specs/HKDFImpl256.cry" as I;
+import "../specs/HKDF_SHA256.cry" as S;
+let step name tac goal = do { print (str_concat "-- " name); time (prove_print tac goal); };
+let cite file goal = prove_print (admit file) goal;
+let eq a b = eval_bool {{ (`a : [32]) == `b }};
+rec lookup n xs = let (k, t) = head xs in if eq n k then t else lookup n (tail xs);
+
+impl_is_fips <- cite "proofs/sha256_hash_fips.saw: impl_is_fips" {{ \H blk -> compressImpl H blk == compress H blk }};
+fips_is_copy <- cite "proofs/sha256_hash_fips.saw: fips_is_copy" {{ \H blk -> compress H blk == C::blockCopy H (join blk) }};
+
+/* -- SHA-256 at the lengths HMAC hashes (as proofs/sha256_hash_fips.saw) ------ */
+
+let hash_at n = do {
+    hb <- step (str_concat "the copy's hash by blocks, bytes: " (show n)) (w4_unint_yices []) {{ \(m : [n][8]) -> C::hash (join m) == C::hashBlocks (join m) }};
+    cs <- step "  the copy is cryptol-specs'" (do { unfolding ["specHash"]; w4_unint_yices []; }) {{ \(m : [n][8]) -> hashBytes m == specHash m }};
+    hc <- step "  hashI is the copy's" (do {
+        m <- goal_intro "m";
+        goal_insert_and_specialize hb [m];
+        unfolding ["hashI", "hashBytes", "hashBlocks", "compressBlocksImpl", "padMsg", "pad", "parse"];
+        goal_eval_unint ["compressImpl", "blockCopy", "hash"];
+        simplify (addsimps [impl_is_fips] empty_ss);
+        simplify (addsimps [fips_is_copy] empty_ss);
+        w4_unint_z3 ["blockCopy", "hash"];
+      }) {{ \(m : [n][8]) -> hashI m == hashBytes m }};
+    t <- step "  hashI is cryptol-specs'" (do {
+        simplify (addsimps [hc, cs] empty_ss);
+        w4_unint_z3 ["specHash"];
+      }) {{ \(m : [n][8]) -> hashI m == specHash m }};
+    return (n, t);
+};
+// The inner hashes' lengths (64 + HMAC's message length), the outer's (96)
+// and A.2's 80-byte salt's.
+hs <- for [96, 80, 144, 112, 128, 130, 86, 75, 107, 145, 177, 65, 97, 77, 78, 83, 85, 87, 93, 114, 117, 118, 119] hash_at;
+let hash_rule n = lookup n hs;
+
+/* -- HMAC-SHA-256 at HKDF's key and message lengths -------------------------------- */
+
+// As proofs/sha256_hash_fips.saw's hmac_at and hmac_long_at, then the
+// key-length dispatch of HMACAny.cry (evaluation).
+let hmac_at k n = do {
+    let long = eval_bool {{ (`k : [16]) > 64 }};
+    bridge <- step (str_concat "cryptol-specs' HMAC over its SHA-256, key and message bytes: " (str_concat (show k) (str_concat ", " (show n))))
+      (do { unfolding ["specHmac", "specHmacLong", "hmacByHash", "hmacByHashLong", "specHash"]; w4_unint_yices []; })
+      (if long then {{ \(key : [k][8]) (msg : [n][8]) -> specHmacLong key msg == hmacByHashLong key msg }}
+               else {{ \(key : [k][8]) (msg : [n][8]) -> specHmac key msg == hmacByHash key msg }});
+    is <- step "  hmacI is cryptol-specs'" (do {
+        key <- goal_intro "key";
+        msg <- goal_intro "msg";
+        let kp = if long then {{ hashI key # (zero : [32][8]) }} else {{ key # (zero : [64 - k][8]) }};
+        let inner = {{ (kp ^ (repeat 0x36 : [64][8])) # msg }};
+        if long then goal_insert_and_specialize (hash_rule k) [key] else return ();
+        goal_insert_and_specialize (hash_rule (eval_int {{ 64 + `n : [16] }})) [inner];
+        goal_insert_and_specialize (hash_rule 96) [{{ (kp ^ (repeat 0x5c : [64][8])) # hashI inner }}];
+        goal_insert_and_specialize bridge [key, msg];
+        unfolding ["hmacIsSpec", "hmacLongIsSpec", "hmacLongI", "hmacI", "hmacByHash", "hmacByHashLong"];
+        simplify (cryptol_ss ());
+        beta_reduce_goal;
+        w4_unint_z3 ["hashI", "specHash", "specHmac", "specHmacLong"];
+      }) (if long then {{ \(key : [k][8]) (msg : [n][8]) -> hmacLongIsSpec key msg }}
+                  else {{ \(key : [k][8]) (msg : [n][8]) -> hmacIsSpec key msg }});
+    t <- step "  hmac256AnyI is specHmac256Any" (do {
+        key <- goal_intro "key";
+        msg <- goal_intro "msg";
+        goal_insert_and_specialize is [key, msg];
+        unfolding ["hmacIsSpec", "hmacLongIsSpec"];
+        goal_eval_unint ["hmacI", "specHmac", "hmacLongI", "specHmacLong"];
+        w4_unint_z3 ["hmacI", "specHmac", "hmacLongI", "specHmacLong"];
+      }) {{ \(key : [k][8]) (msg : [n][8]) -> hmac256AnyI key msg == specHmac256Any key msg }};
+    return (eval_int {{ `k * 1000 + `n : [32] }}, t);
+};
+rs <- for [(32, 32), (32, 48), (32, 64), (32, 66), (32, 22), (13, 22), (80, 80), (32, 11), (32, 43), (32, 81), (32, 113),
+           (32, 1), (32, 33), (32, 13), (32, 14), (32, 19), (32, 21), (32, 23), (32, 29), (32, 50), (32, 53),
+           (32, 54), (32, 55)] (\(k, n) -> hmac_at k n);
+let hmac_rule k n = lookup (eval_int {{ `k * 1000 + `n : [32] }}) rs;
+
+/* -- HKDF, HKDF-Expand-Label and Derive-Secret --------------------------------------- */
+
+let opaque = ["hmac256AnyI", "specHmac256Any", "I::hkdfExtract", "S::hkdfExtract", "I::hkdfExtractNoSalt", "S::hkdfExtractNoSalt",
+              "I::hkdfExpand", "S::hkdfExpand", "I::hkdfExpandLabel", "S::hkdfExpandLabel", "I::deriveSecretTH", "S::deriveSecretTH",
+              "I::hkdfLabel", "S::hkdfLabel"];
+// name: the shape; premised: the goal with its HMAC equalities as
+// premises, over vars; insts: the HMAC theorems and their instances, from
+// the variables.
+let two_step name vars premised goal insts = do {
+    cond <- step (str_concat name ", from its HMACs") (do {
+        goal_eval_unint ["hmac256AnyI", "specHmac256Any"];
+        w4_unint_z3 ["hmac256AnyI", "specHmac256Any"];
+      }) premised;
+    step "  its HMACs cryptol-specs'" (do {
+        vs <- for vars goal_intro;
+        goal_insert_and_specialize cond vs;
+        for (insts vs) (\(th, args) -> goal_insert_and_specialize th args);
+        w4_unint_z3 opaque;
+      }) goal;
+};
+
+let extract_at s i = if eq s 0
+  then two_step (str_concat "HKDF-Extract, no salt, ikm bytes: " (show i)) ["ikm"]
+    {{ \(ikm : [i][8]) -> hmac256AnyI (zero : [32][8]) ikm == specHmac256Any (zero : [32][8]) ikm ==> I::hkdfExtractNoSalt ikm == S::hkdfExtractNoSalt ikm }}
+    {{ \(ikm : [i][8]) -> I::hkdfExtractNoSalt ikm == S::hkdfExtractNoSalt ikm }}
+    (\vs -> [(hmac_rule 32 i, [{{ zero : [32][8] }}, nth vs 0])])
+  else two_step (str_concat "HKDF-Extract, salt and ikm bytes: " (str_concat (show s) (str_concat ", " (show i)))) ["salt", "ikm"]
+    {{ \(salt : [s][8]) (ikm : [i][8]) -> hmac256AnyI salt ikm == specHmac256Any salt ikm ==> I::hkdfExtract salt ikm == S::hkdfExtract salt ikm }}
+    {{ \(salt : [s][8]) (ikm : [i][8]) -> I::hkdfExtract salt ikm == S::hkdfExtract salt ikm }}
+    (\vs -> [(hmac_rule s i, vs)]);
+for [(32, 32), (0, 32), (32, 48), (32, 64), (32, 66), (13, 22), (80, 80), (0, 22)] (\(s, i) -> extract_at s i);
+
+// HKDF-Expand to l bytes over a 32-byte PRK and f bytes of info: two or
+// three blocks (T(1) to T(3)), each premise's message from the spec's T.
+let expand_at f l = if eq l 82
+  then two_step (str_concat "HKDF-Expand, three blocks, info bytes: " (show f)) ["prk", "info"]
+    {{ \(prk : [32][8]) (info : [f][8]) ->
+         (hmac256AnyI prk (info # [0x01]) == specHmac256Any prk (info # [0x01])
+          /\ hmac256AnyI prk (specHmac256Any prk (info # [0x01]) # info # [0x02]) == specHmac256Any prk (specHmac256Any prk (info # [0x01]) # info # [0x02])
+          /\ hmac256AnyI prk (specHmac256Any prk (specHmac256Any prk (info # [0x01]) # info # [0x02]) # info # [0x03])
+                == specHmac256Any prk (specHmac256Any prk (specHmac256Any prk (info # [0x01]) # info # [0x02]) # info # [0x03]))
+         ==> I::hkdfExpand`{l = l} prk info == S::hkdfExpand`{l = l} prk info }}
+    {{ \(prk : [32][8]) (info : [f][8]) -> I::hkdfExpand`{l = l} prk info == S::hkdfExpand`{l = l} prk info }}
+    (\vs -> let prk = nth vs 0 in let info = nth vs 1 in
+      [ (hmac_rule 32 (eval_int {{ `f + 1 : [16] }}), [prk, {{ info # [0x01] }}])
+      , (hmac_rule 32 (eval_int {{ `f + 33 : [16] }}), [prk, {{ specHmac256Any prk (info # [0x01]) # info # [0x02] }}])
+      , (hmac_rule 32 (eval_int {{ `f + 33 : [16] }}), [prk, {{ specHmac256Any prk (specHmac256Any prk (info # [0x01]) # info # [0x02]) # info # [0x03] }}]) ])
+  else two_step (str_concat "HKDF-Expand, two blocks, info bytes: " (show f)) ["prk", "info"]
+    {{ \(prk : [32][8]) (info : [f][8]) ->
+         (hmac256AnyI prk (info # [0x01]) == specHmac256Any prk (info # [0x01])
+          /\ hmac256AnyI prk (specHmac256Any prk (info # [0x01]) # info # [0x02]) == specHmac256Any prk (specHmac256Any prk (info # [0x01]) # info # [0x02]))
+         ==> I::hkdfExpand`{l = l} prk info == S::hkdfExpand`{l = l} prk info }}
+    {{ \(prk : [32][8]) (info : [f][8]) -> I::hkdfExpand`{l = l} prk info == S::hkdfExpand`{l = l} prk info }}
+    (\vs -> let prk = nth vs 0 in let info = nth vs 1 in
+      [ (hmac_rule 32 (eval_int {{ `f + 1 : [16] }}), [prk, {{ info # [0x01] }}])
+      , (hmac_rule 32 (eval_int {{ `f + 33 : [16] }}), [prk, {{ specHmac256Any prk (info # [0x01]) # info # [0x02] }}]) ]);
+for [(10, 42), (80, 82), (0, 42)] (\(f, l) -> expand_at f l);
+
+// HKDF-Expand-Label to l <= 32 bytes (one block) over a 32-byte secret,
+// an a-byte label and a c-byte context; Derive-Secret the same with a
+// 32-byte transcript hash and 32 bytes out.
+let label_at a c l = two_step (str_concat "HKDF-Expand-Label, label, context and output bytes: " (str_concat (show a) (str_concat ", " (str_concat (show c) (str_concat ", " (show l))))))
+    ["secret", "label", "ctx"]
+    {{ \(secret : [32][8]) (label : [a][8]) (ctx : [c][8]) ->
+         hmac256AnyI secret (I::hkdfLabel`{a, c, l} label ctx # [0x01]) == specHmac256Any secret (I::hkdfLabel`{a, c, l} label ctx # [0x01])
+         ==> I::hkdfExpandLabel`{l = l} secret label ctx == S::hkdfExpandLabel`{l = l} secret label ctx }}
+    {{ \(secret : [32][8]) (label : [a][8]) (ctx : [c][8]) -> I::hkdfExpandLabel`{l = l} secret label ctx == S::hkdfExpandLabel`{l = l} secret label ctx }}
+    (\vs -> let label = nth vs 1 in let ctx = nth vs 2 in
+      [(hmac_rule 32 (eval_int {{ 11 + `a + `c : [16] }}), [nth vs 0, {{ I::hkdfLabel`{a, c, l} label ctx # [0x01] }}])]);
+for [(3, 0, 16), (3, 0, 32), (2, 0, 12), (8, 0, 32), (11, 0, 32), (10, 0, 32), (10, 1, 32), (10, 2, 32), (10, 8, 32), (10, 32, 32)] (\(a, c, l) -> label_at a c l);
+let derive_at a = two_step (str_concat "Derive-Secret, label bytes: " (show a)) ["secret", "label", "th"]
+    {{ \(secret : [32][8]) (label : [a][8]) (th : [32][8]) ->
+         hmac256AnyI secret (I::hkdfLabel`{a, 32, 32} label th # [0x01]) == specHmac256Any secret (I::hkdfLabel`{a, 32, 32} label th # [0x01])
+         ==> I::deriveSecretTH secret label th == S::deriveSecretTH secret label th }}
+    {{ \(secret : [32][8]) (label : [a][8]) (th : [32][8]) -> I::deriveSecretTH secret label th == S::deriveSecretTH secret label th }}
+    (\vs -> let label = nth vs 1 in let th = nth vs 2 in
+      [(hmac_rule 32 (eval_int {{ 43 + `a : [16] }}), [nth vs 0, {{ I::hkdfLabel`{a, 32, 32} label th # [0x01] }}])]);
+for [7, 10, 11, 12] derive_at;
+print "Proved: HKDFImpl256.cry's hkdfExtract, hkdfExtractNoSalt, hkdfExpand, hkdfExpandLabel and deriveSecretTH are HKDF_SHA256.cry's (RFC 5869 and RFC 8446 §7.1 over cryptol-specs' SHA-256 and HMAC-SHA-256) at the lengths proofs/hkdf256.saw proves the C at";

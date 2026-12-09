@@ -1,0 +1,314 @@
+/*
+ * P-384's scalar multiplications as goose-crypto computes them
+ * (bignum/ec.goose's fixed-width engine at T = u64[6], a = -3, bits =
+ * 384), over P384Point.cry's point formulas: each is the C's loop
+ * written out, its callees by name (the formulas, the selections, the
+ * digit recodings), so that proofs/p384_mul.saw only matches them:
+ * P256Mul.cry's forms at twelve 32-bit scalar limbs, with the comb for
+ * k G (P-384 has no table of its own).
+ *
+ *   - fx_mul_jac(k, s, p): k p in constant time, by signed 5-bit windows
+ *     (Booth's recoding, ec_booth) over a table of 0 .. 16 p;
+ *   - fx_mul_base_jac(k, tab, s): k G in constant time, by the comb with
+ *     four teeth 96 bits apart over the 16 entries of tab (infinity and
+ *     the curve's 15 affine points), each column's entry found by
+ *     scanning, added by fx_jmadd, a column of 0 keeping the accumulator;
+ *   - fx_mul2_jac_vartime(k, tab, u1, q, u2): u1 G + u2 q in variable
+ *     time (ECDSA verification), the comb over tab for u1 interleaved
+ *     with the width-5 NAF of u2 (ec_wnaf_vartime) over q, 3q, .., 15q,
+ *     added by fx_jadd_vartime and fx_jmadd_vartime, which branch on
+ *     their exceptions.
+ */
+module P384Mul where
+
+import P384Limbs
+import EcLimbs (fxAdd, fxSub)
+import P384Point
+
+/* -- the constant-time helpers, as the C has them (ct_barrier_u32 the identity) ------ */
+
+// ct_is_zero_u32 and ct_eq_u32: 1 when x is 0, when a = b.
+ctIsZero : [32] -> [32]
+ctIsZero x = ((x || (0 - x)) >> 31) ^ 1
+
+ctEq : [32] -> [32] -> [32]
+ctEq a b = ctIsZero (a ^ b)
+
+/* -- the recodings -------------------------------------------------------------------- */
+
+// ec_bit(s, i): bit i of s (twelve 32-bit limbs, little-endian), i in [0, 384).
+ecBit : [12][32] -> [64] -> [32]
+ecBit s i = ((s @ (i / 32)) >> (i % 32)) && 1
+
+// Bit i of s, 0 past s's ends (ec_booth's guard).
+bitOr0 : [12][32] -> [64] -> [32]
+bitOr0 s i = if i >=$ 0 /\ i <$ 384 then ecBit s i else 0
+
+// ec_booth(s, w): the six bits 5w - 1 .. 5w + 4 of s, recoded to a sign
+// (1 for negative) and a digit in [0, 16].
+boothL : [12][32] -> [64] -> ([32], [32])
+boothL s w = (m && 1, (d >> 1) + (d && 1))
+  where
+    v = foldl (\acc t -> acc || (bitOr0 s (5 * w - 1 + t) << t)) 0 [0 .. 5 : [64]]
+    m = 0 - (v >> 5)
+    d = ((63 - v) && m) || (v && (m ^ 0xffffffff))
+
+/* -- fx_mul_jac ------------------------------------------------------------------------ */
+
+// The point at infinity, (1 : 1 : 0) with the curve's one (R mod p).
+jinfL : Fe -> Pt
+jinfL one = (one, one, zero)
+
+// The table: 0 .. 16 p, the even entries by doubling, the odd ones by
+// adding p to the entry below (never p + p).
+mulJacTab : Fe -> Pt -> [17]Pt
+mulJacTab one p = [inf, p, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, t12, t13, t14, t15, t16]
+  where
+    inf = jinfL one
+    t2 = jdblL p
+    t3 = jaddL t2 p
+    t4 = jdblL t2
+    t5 = jaddL t4 p
+    t6 = jdblL t3
+    t7 = jaddL t6 p
+    t8 = jdblL t4
+    t9 = jaddL t8 p
+    t10 = jdblL t5
+    t11 = jaddL t10 p
+    t12 = jdblL t6
+    t13 = jaddL t12 p
+    t14 = jdblL t7
+    t15 = jaddL t14 p
+    t16 = jdblL t8
+
+// A window's entry: the table scanned whole for the digit, then y negated
+// by mask for a negative digit.
+mulJacSel : Fe -> [17]Pt -> [32] -> [32] -> Pt
+mulJacSel one tab sign digit = (sel.0, selL sel.1 ny (maskL sign), sel.2)
+  where
+    sel = foldl (\acc j -> selectL acc (tab @ j) (maskL (ctEq digit (zext j)))) (jinfL one) [0 .. 16 : [5]]
+    ny = fSub zero sel.1
+
+// Window w (76 down to 0): five doublings (none before the top window),
+// then the entry added, by fx_jadd_complete in the last window.
+mulJacWin : Fe -> [17]Pt -> [12][32] -> Pt -> [64] -> Pt
+mulJacWin one tab s acc w = if w == 0 then jaddCompleteL a sel else jaddL a sel
+  where
+    a = if w == 76 then acc else jdblL (jdblL (jdblL (jdblL (jdblL acc))))
+    (sign, digit) = boothL s w
+    sel = mulJacSel one tab sign digit
+
+// The accumulator before each window (from the top) and after the last.
+mulJacAccs : Fe -> [12][32] -> Pt -> [78]Pt
+mulJacAccs one s pp = accs
+  where
+    tab = mulJacTab one (toJacL pp)
+    accs = [jinfL one] # [ mulJacWin one tab s a w | a <- accs | w <- reverse [0 .. 76] ] : [78]Pt
+
+// fx_mul_jac(k, s, pp), k's one being one: out of Jacobian coordinates.
+mulJacL : Fe -> [12][32] -> Pt -> Pt
+mulJacL one s pp = fromJacL (mulJacAccs one s pp @ 77)
+
+/* -- fx_mul_base_jac: the comb -------------------------------------------------------- */
+
+// A column's entry: tab[1], then x and y of each entry t in 2 .. 15
+// selected under the mask of col = t (z stays tab[1]'s); col 0 leaves
+// tab[1], which the window does not use.
+combSel : [16]Pt -> [32] -> Pt
+combSel tab col = foldl pick (tab @ 1) [2 .. 15 : [4]]
+  where pick (x, y, z) t = (selL x (tab @ t).0 m, selL y (tab @ t).1 m, z)
+          where m = maskL (ctEq col (zext t))
+
+// Column j (95 down to 0): a doubling, then the column's entry added by
+// fx_jmadd, the sum kept unless the column is 0.
+combWin : [16]Pt -> [12][32] -> Pt -> [64] -> Pt
+combWin tab s acc j = selectL a (jmaddL a (combSel tab col)) (maskL (ctIsZero col ^ 1))
+  where
+    a = jdblL acc
+    col = combL s j
+
+combAccs : [16]Pt -> [12][32] -> [97]Pt
+combAccs tab s = accs
+  where accs = [tab @ 0] # [ combWin tab s a j | a <- accs | j <- reverse [0 .. 95] ] : [97]Pt
+
+// fx_mul_base_jac(k, tab, s): out of Jacobian coordinates.
+mulBaseJacL : [16]Pt -> [12][32] -> Pt
+mulBaseJacL tab s = fromJacL (combAccs tab s @ 96)
+
+/* -- fx_mul2_jac_vartime ------------------------------------------------------------- */
+
+// ec_wnaf_vartime(naf, s, 384): the width-5 NAF of s, as the C's loop
+// makes it: at position i, a bit equal to the carry moves on by one;
+// otherwise the five bits from i (with the carry) make a digit, odd,
+// word - 32 carry', and the loop moves on by five.
+wnafL : [12][32] -> [577][8]
+wnafL s = (foldl step (0, 0, zero) [0 .. 384 : [64]]).2
+  where
+    step : ([64], [32], [577][8]) -> [64] -> ([64], [32], [577][8])
+    step (next, cy, naf) i =
+        if i < next then (next, cy, naf)
+        else if b == cy then (i + 1, cy, naf)
+        else (i + 5, cy', update naf i (drop`{24} (word - (cy' << 5))))
+      where
+        b = if i < 384 then ecBit s i else 0
+        word = foldl (\acc t -> if i + t < 384 then acc + (ecBit s (i + t) << t) else acc) cy [0 .. 4 : [64]]
+        cy' = (word >> 4) && 1
+
+// comb_digit(s, j, 96): bits j, j + 96, j + 192 and j + 288 of s.
+combL : [12][32] -> [64] -> [32]
+combL s j = ecBit s j || (ecBit s (j + 96) << 1) || (ecBit s (j + 192) << 2) || (ecBit s (j + 288) << 3)
+
+// fx_neg: (X : -Y : Z).
+negL : Pt -> Pt
+negL (x, y, z) = (x, fSub zero y, z)
+
+// fx_jadd_vartime: an input at infinity gives the other; H = 0 a doubling
+// (r1 = 0) or infinity; otherwise add-2007-bl's rest.
+jaddVL : Fe -> Pt -> Pt -> Pt
+jaddVL one p q =
+    if isZeroL p.2 == 1 then q
+    else if isZeroL q.2 == 1 then p
+    else if isZeroL h == 1 then (if isZeroL r1 == 1 then jdblL p else jinfL one)
+    else jaddHrL p q z1z1 z2z2 u1 s1 h r1
+  where (z1z1, z2z2, u1, s1, h, r1) = jaddPre p q
+
+// fx_jmadd_vartime: the same for an affine q (madd-2007-bl).
+jmaddVL : Fe -> Pt -> Pt -> Pt
+jmaddVL one p q =
+    if isZeroL p.2 == 1 then q
+    else if isZeroL h == 1 then (if isZeroL r1 == 1 then jdblL p else jinfL one)
+    else jmaddHrL p z1z1 h r1
+  where
+    (px, py, pz) = p
+    z1z1 = fSqr pz
+    h = fSub (fMul q.0 z1z1) px
+    r1 = fSub (fMul q.1 (fMul pz z1z1)) py
+
+// The odd multiples q, 3q, .., 15q (Jacobian), by adding 2q.
+mul2Odd : Fe -> Pt -> [8]Pt
+mul2Odd one qj = odd
+  where
+    q2 = jdblL qj
+    odd = [qj] # [ jaddVL one o q2 | o <- take`{7} odd ] : [8]Pt
+
+// Position i (384 down to 0): a doubling unless the accumulator is at
+// infinity; below 96, the comb's column of u1 added when nonzero; then
+// the NAF's digit w of u2, (|w| - 1) / 2 indexing the odd multiples,
+// negated for w < 0.
+mul2Step : Fe -> [16]Pt -> [12][32] -> [8]Pt -> [577][8] -> Pt -> [64] -> Pt
+mul2Step one tab u1 odd naf acc i = a3
+  where
+    a1 = if isZeroL acc.2 == 0 then jdblL acc else acc
+    col = combL u1 i
+    a2 = if i < 96 then (if col != 0 then jmaddVL one a1 (tab @ col) else a1) else a1
+    w = sext (naf @ i) : [64]
+    a3 = if w >$ 0 then jaddVL one a2 (odd @ ((w - 1) / 2))
+         else if w <$ 0 then jaddVL one a2 (negL (odd @ ((0 - w - 1) /$ 2)))
+         else a2
+
+mul2Accs : Fe -> [16]Pt -> [12][32] -> Pt -> [12][32] -> [386]Pt
+mul2Accs one tab u1 q u2 = accs
+  where
+    odd = mul2Odd one (toJacL q)
+    naf = wnafL u2
+    accs = [jinfL one] # [ mul2Step one tab u1 odd naf a i | a <- accs | i <- reverse [0 .. 384] ] : [386]Pt
+
+// fx_mul2_jac_vartime(k, tab, u1, q, u2), k's one being one.
+mul2L : Fe -> [16]Pt -> [12][32] -> Pt -> [12][32] -> Pt
+mul2L one tab u1 q u2 = fromJacL (mul2Accs one tab u1 q u2 @ 385)
+
+/* -- the recodings' sums ---------------------------------------------------------------- */
+
+// A recoded digit as a signed number (wide enough for the sums).
+signedDigit : {n} (fin n, n >= 32) => ([32], [32]) -> [n]
+signedDigit (sign, d) = if sign == 1 then 0 - zext d else zext d
+
+// The scalar as a number.
+scalarBits : [12][32] -> [384]
+scalarBits s = join (reverse s)
+
+// Booth's recoding is exact: the 77 signed 5-bit digits sum to s (at 400
+// bits, past every partial sum).
+boothSum : [12][32] -> Bit
+boothSum s = sum [ signedDigit (boothL s w) << (5 * w) | w <- [0 .. 76] ] == (zext (scalarBits s) : [400])
+
+// The digits' ranges: a sign of 0 or 1, a digit in [0, 16].
+boothRange : [12][32] -> [64] -> Bit
+boothRange s w = (b.0 <= 1 /\ b.1 <= 16) where b = boothL s w
+
+// The width-5 NAF is exact, its digits 0 or odd in [-15, 15].
+wnafSum : [12][32] -> Bit
+wnafSum s = sum [ (sext (naf @ i) : [400]) << i | i <- [0 .. 384 : [9]] ] == zext (scalarBits s)
+  where naf = wnafL s
+
+wnafDigits : [12][32] -> Bit
+wnafDigits s = all (\v -> v == 0 \/ (v ! 0 /\ v >=$ -15 /\ v <=$ 15)) (wnafL s)
+
+/* -- p = q in the constant-time loops, at the scalars' level -------------------------- */
+
+// P-384's group order n.
+nP : [400]
+nP = 39402006196394479212279040100143613805079739270465446667946905279627659399113263569398956308152294913554433653942643
+
+// fx_mul_jac: before window w's five doublings the accumulator is meant
+// to stand for A P, A = sum over v > w of digit_v 32^(v - w - 1); by the
+// telescoping of Booth's digits that is s >> 5(w + 1) plus the bit below,
+// a closed form (jacAcc s (w + 1)). Each window: A_w = 32 A_(w + 1) +
+// digit_w. (That the accumulator does stand for it is the group-level
+// composition, not proved.)
+jacAcc : [12][32] -> [64] -> [400]
+jacAcc s w = zext (scalarBits s >> (5 * w)) + zext (bitOr0 s (5 * w - 1))
+
+jacStep : [12][32] -> [64] -> Bit
+jacStep s w = w <= 76 ==> jacAcc s w == 32 * jacAcc s (w + 1) + signedDigit (boothL s w)
+
+jacEnds : [12][32] -> Bit
+jacEnds s = jacAcc s 77 == 0 /\ jacAcc s 0 == zext (scalarBits s)
+
+// The addition at window w > 0 adds digit_w P to 32 A P: p = +-q would
+// need 32 A = +-digit_w mod n. With 0 <= 32 A <= 2^379 and |digit| <= 16
+// the two sides differ by less than n, so it needs 32 A = +-digit_w, and
+// 32 A is a multiple of 32: only 32 A = digit_w = 0 (both at infinity,
+// which fx_jadd's selections take care of). Window 0 is
+// fx_jadd_complete's.
+jacNoPQ : [12][32] -> [64] -> Bit
+jacNoPQ s w = (1 <= w /\ w <= 76) ==>
+    (a <= 2 ^^ 379 /\ ((a == d \/ a == 0 - d) ==> (a == 0 /\ d == 0)) /\ (d <=$ 16 /\ d >=$ -16))
+  where
+    a = 32 * jacAcc s (w + 1)
+    d = signedDigit (boothL s w)
+
+
+// The comb (fx_mul_base_jac): the entry for a column c is meant to stand
+// for E(c) G, E(c) = sum over t of bit t of c times 2^(96 t), and the
+// accumulator before column j (after the columns above it) for A_(j+1) G,
+// A_j = sum over t of (s_t >> j) 2^(96 t), s_t the scalar's t-th 96-bit
+// part: A_j = 2 A_(j + 1) + E(col_j), A_96 = 0, A_0 = s.
+combE : [32] -> [400]
+combE c = zext [c ! 0] || (zext [c ! 1] << 96) || (zext [c ! 2] << 192) || (zext [c ! 3] << 288)
+
+combAcc : [12][32] -> [64] -> [400]
+combAcc s j = sum [ zext ((part t) >> j) << (96 * t) | t <- [0 .. 3 : [64]] ]
+  where part t = drop`{288} (scalarBits s >> (96 * t)) : [96]
+
+combStep : [12][32] -> [64] -> Bit
+combStep s j = j <= 95 ==> combAcc s j == 2 * combAcc s (j + 1) + combE (combL s j)
+
+combEnds : [12][32] -> Bit
+combEnds s = combAcc s 96 == 0 /\ combAcc s 0 == zext (scalarBits s)
+
+// fx_jmadd's exception p = +-q at column j needs 2 A = +-E mod n; for s
+// < n, 2 A + E = A_j <= s < n, and 2 A's 96-bit parts are even where E's
+// are bits, so only 2 A = E = 0 (the accumulator at infinity, which
+// fx_jmadd's selection takes care of).
+combNoPQ : [12][32] -> [64] -> Bit
+combNoPQ s j = (j <= 95 /\ zext (scalarBits s) < nP) ==>
+    ((a == e \/ a + e == nP \/ e == a + nP \/ a == e + nP \/ a + e == 0) ==> (a == 0 /\ e == 0))
+  where
+    a = 2 * combAcc s (j + 1)
+    e = combE (combL s j)
+
+// A table of 16 points as the C lays it out: 16 times x, y, z, six
+// 64-bit limbs each.
+ptsOf : [288][64] -> [16]Pt
+ptsOf w = [ (p @ 0, p @ 1, p @ 2) | p <- split (split w : [48][6][64]) : [16][3][6][64] ]

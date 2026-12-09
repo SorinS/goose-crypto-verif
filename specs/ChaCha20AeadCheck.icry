@@ -1,0 +1,11 @@
+// RFC 8439's ChaCha20-Poly1305 test vectors (ChaCha20Aead.cry's
+// properties: §2.5.2, §2.8.2, A.5) and decryption against cryptol-specs'
+// (ChaCha20AeadCheck.cry). Run from specs/:
+// CRYPTOLPATH=.:cryptol-specs cryptol -b ChaCha20AeadCheck.icry
+:l ChaCha20AeadCheck.cry
+rfcPoly1305
+rfcAead
+a5All
+:set tests=200
+:check agreeForged
+:check agreeSealed

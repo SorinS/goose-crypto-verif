@@ -1,0 +1,82 @@
+// AES-GCM's one-shot forms, as TLS calls them, in C: aes_gcm_seal (gcm_init,
+// the plaintext copied to the caller's data stack, gcm_encrypt on it, the
+// tag appended) and aes_gcm_open (the key, nonce and length checks,
+// gcm_init, the ciphertext copied, gcm_decrypt; refused, the result empty)
+// for 16- and 32-byte keys, 12-byte nonces and 16-byte tags, at
+// proofs/gcm.saw's lengths (included: its overrides): the ciphertext and
+// tag are gcmEncryptC's on gcm_init's state, the opened plaintext
+// gcmDecryptC's, which proofs/gcm_fips.saw proves to be SP 800-38D's
+// GCM-AE and GCM-AD.
+//
+// Build: GOOSE_FLAGS="--no-inline-fns -O0" scripts/bitcode.sh aes
+
+include "gcm.saw";
+
+// The caller's data stack (goose's gs_stack, its top pointer) with a
+// region of size bytes under it.
+let dst_stack size = do {
+    st <- llvm_alloc (llvm_alias "struct.gs_stack");
+    buf <- llvm_alloc (llvm_array size i8);
+    llvm_points_to (llvm_elem st 0) (llvm_elem buf 0);
+    rl <- llvm_alloc_aligned 1 i64;
+    return (st, buf, rl);
+};
+let all_globals = globals_pre;
+let all_globals_post = globals_post;
+
+// aes_gcm_seal(key, nonce, aad, pt, dst, &rl, sp): ct || tag at dst's top,
+// rl its length, the top past it.
+let seal_spec nk nr a n = do {
+    all_globals;
+    (key, kp) <- bytes_in "key" (eval_int {{ 4 * `nk : [64] }});
+    (nonce, np) <- bytes_in "nonce" 12;
+    (aad, ap) <- bytes_in "aad" a;
+    (pt, pp) <- bytes_in "pt" n;
+    (st, buf, rl) <- dst_stack (eval_int {{ `n + 16 : [64] }});
+    sp <- llvm_fresh_var "sp" i64;
+    llvm_execute_func [kp, llvm_term {{ 4 * `nk : [64] }}, np, llvm_term {{ 12 : [64] }}, ap, llvm_term {{ `a : [64] }},
+                       pp, llvm_term {{ `n : [64] }}, st, rl, llvm_term sp];
+    let sk = {{ keySchedule`{nk} key }};
+    let r = {{ gcmEncryptC`{nr, a, n} sk (gcmInitHp sk) nonce aad pt }};
+    llvm_points_to buf (llvm_term {{ r.0 # r.1 }});
+    llvm_points_to rl (llvm_term {{ `n + 16 : [64] }});
+    llvm_points_to (llvm_elem st 0) (llvm_elem buf (eval_int {{ `n + 16 : [64] }}));
+    all_globals_post;
+};
+// aes_gcm_open(key, nonce, aad, sealed, dst, &rl, sp), sealed = ct || tag:
+// true with the plaintext at dst's top and rl its length when the tag is
+// right; else false and rl 0 (the result empty). Where the stack's top is
+// left, and what the region holds on a refusal, are not stated (SAW's
+// conditional points-to on the top pointer did not go through).
+let open_spec nk nr a n = do {
+    all_globals;
+    (key, kp) <- bytes_in "key" (eval_int {{ 4 * `nk : [64] }});
+    (nonce, np) <- bytes_in "nonce" 12;
+    (aad, ap) <- bytes_in "aad" a;
+    (sealed, sp_) <- bytes_in "sealed" (eval_int {{ `n + 16 : [64] }});
+    (st, buf, rl) <- dst_stack n;
+    sp <- llvm_fresh_var "sp" i64;
+    llvm_execute_func [kp, llvm_term {{ 4 * `nk : [64] }}, np, llvm_term {{ 12 : [64] }}, ap, llvm_term {{ `a : [64] }},
+                       sp_, llvm_term {{ `n + 16 : [64] }}, st, rl, llvm_term sp];
+    let sk = {{ keySchedule`{nk} key }};
+    let r = {{ gcmDecryptC`{nr, a, n} sk (gcmInitHp sk) nonce aad (take`{n} sealed) (drop`{n} sealed) }};
+    llvm_conditional_points_to {{ r.0 }} buf (llvm_term {{ r.1 }});
+    llvm_points_to rl (llvm_term {{ if r.0 then `n else 0 : [64] }});
+    all_globals_post;
+    llvm_return (llvm_term {{ if r.0 then 1 else 0 : [8] }});
+};
+
+let sz3 = w4_unint_z3 ["keySchedule", "gcmInitHp", "gcmEncryptC", "gcmDecryptC"];
+for [(4, 10), (8, 14)] (\(nk, nr) -> do {
+    let i = eval_int {{ (`nk - 4) / 4 : [64] }};
+    let init = nth gcm_inits i;
+    let (mul_h, finish, ghashes, ctrs, encs, decs) = nth gcm_ovs i;
+    for gcm_lens (\(a, n) -> do {
+        let l = show (eval_int {{ `nk * 1000000 + `a * 1000 + `n : [64] }});
+        gstep (str_concat "aes_gcm_seal, key words, aad and data bytes: " l) (llvm_verify m "bignum_aes_gcm_seal_g6" (concat [init] encs) true (seal_spec nk nr a n) sz3);
+        gstep (str_concat "aes_gcm_open, key words, aad and data bytes: " l) (llvm_verify m "bignum_aes_gcm_open_g6" (concat [init] decs) true (open_spec nk nr a n) sz3);
+        return ();
+    });
+    return ();
+});
+print "Proved: aes_gcm_seal and aes_gcm_open (AES-128, AES-256, 12-byte nonces) compute gcmEncryptC and gcmDecryptC on gcm_init's state at the lengths above";

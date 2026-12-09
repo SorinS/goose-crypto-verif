@@ -1,0 +1,13 @@
+/*
+ * cryptol-specs' HMAC (Primitive/Symmetric/MAC/HMAC/Specification.cry,
+ * FIPS 198-1) instantiated with its SHA-224, as its HMAC_SHA256
+ * instantiation is with SHA-256: cryptol-specs has no HMAC_SHA224, so this
+ * one is written here in the same form (B = 64, L = 28, H = hashBytes).
+ */
+module HMAC_SHA224 =
+  Primitive::Symmetric::MAC::HMAC::Specification where
+
+  import Primitive::Keyless::Hash::SHA2::Instantiations::SHA224
+  type B = 64
+  type L = 28
+  H = hashBytes

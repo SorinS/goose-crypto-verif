@@ -1,0 +1,12 @@
+:l AesGcmCheck.cry
+:prove fips197C1
+:prove fips197C3
+:set tests=50
+:check t128
+:check t192
+:check t256
+:check gcm128`{0, 0}
+:check gcm128`{13, 17}
+:check gcm128`{13, 129}
+:check gcm256`{13, 65}
+:check gcmRefuse

@@ -1,0 +1,17 @@
+/*
+ * PBKDF2's iteration (RFC 8018 §5.2, step 3's F): U_(j+1) ^ ... ^ U_c from
+ * U_j, U_(j+1) = f(U_j), for any f (the PRF with the password applied),
+ * the count j and c as the C's loop has them (64-bit, signed). Written as
+ * the fixpoint of its step (loop32 = loopStep32 loop32), which SAW makes
+ * `fix`, unfolded by SAWCore's fix_unfold (proofs/pbkdf2.saw); higher
+ * order, so that the C's PRF (from HMAC's keyed states) and the standard's
+ * (HMAC with the password) meet under it by rewriting, point by point.
+ */
+module PBKDF2Loop where
+
+loopStep32 : (([32][8] -> [32][8]) -> [32][8] -> [64] -> [64] -> [32][8]) ->
+             ([32][8] -> [32][8]) -> [32][8] -> [64] -> [64] -> [32][8]
+loopStep32 self f u j c = if j <$ c then f u ^ self f (f u) (j + 1) c else zero
+
+loop32 : ([32][8] -> [32][8]) -> [32][8] -> [64] -> [64] -> [32][8]
+loop32 = loopStep32 loop32

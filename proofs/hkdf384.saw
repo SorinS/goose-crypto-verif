@@ -1,0 +1,118 @@
+// HKDF with SHA-384 and SHA-512 (RFC 5869) and TLS 1.3's HKDF-Expand-Label
+// and Derive-Secret with SHA-384 (RFC 8446 §7.1) in C: goose-crypto's
+// hkdf_extract and hkdf_expand (over hmac(384 or 512, ...)) and tls's
+// hkdf_expand_label and derive_secret, at the lengths below, compute
+// specs/HKDF.cry over goose-crypto's SHA-384 and SHA-512 and their HMACs
+// as the C proofs conclude them (specs/HKDFImpl384.cry and
+// HKDFImpl512.cry: SHA512Hash.cry's hash384I and hash512I, HMACAny.cry's
+// hmac384AnyI and hmac512AnyI), which proofs/hkdf384_fips.saw proves to be
+// HKDF.cry over cryptol-specs' (specs/HKDF_SHA384.cry, HKDF_SHA512.cry)
+// at the same lengths. As proofs/hkdf256.saw, over the SHA-512 family's
+// compression and dispatcher (proofs/kdf_sha512.saw, the CPU queries
+// ASSUMED):
+//
+// - SHA-384, TLS_AES_256_GCM_SHA384's key schedule: Extract with a 48-byte
+//   salt (zeros, or the "derived" secret), over keying material of
+//   32 (X25519), 48 (P-384, a PSK, the master secret's zeros), 64
+//   (X25519MLKEM768) and 66 bytes (P-521); Expand of one and two blocks;
+//   HKDF-Expand-Label for "key" (32 bytes), "iv" (12), "finished" (48),
+//   "traffic upd" (48), "resumption" (48) with a ticket nonce of 0, 1, 2,
+//   8 or 48 bytes; Derive-Secret with labels of 7, 10, 11 and 12 bytes and
+//   a 48-byte transcript hash.
+// - SHA-512 (HPKE's and others' HKDF-SHA512): Extract with a 64-byte salt
+//   over 32 and 64 bytes; Expand of one and two blocks.
+//
+// Build: GOOSE_FLAGS="--no-inline-fns -O0" scripts/bitcode.sh kdf
+
+include "kdf_sha512.saw";
+import "../specs/HKDFImpl384.cry" as I3;
+import "../specs/HKDFImpl512.cry" as I5;
+
+let NS = 8;
+let SZ = 4096;
+let bytes_in n name = if eval_bool {{ `n == (0 : [64]) }}
+    then do { p <- llvm_fresh_pointer i8; return ({{ [] : [0][8] }}, p); }
+    else slice_in n i8 name;
+let zero_len n = eval_bool {{ `n == (0 : [64]) }};
+let eq a b = eval_bool {{ (`a : [16]) == `b }};
+
+// hkdf_extract(bits, salt, ikm) into an hl-byte out.
+let extract_spec bits hl s i = do {
+    soft <- globals_pre;
+    (stks, bufs) <- stacks NS SZ;
+    (salt, ps) <- bytes_in s "salt";
+    (ikm, pi) <- bytes_in i "ikm";
+    out <- llvm_alloc_aligned 1 (llvm_array hl i8);
+    llvm_execute_func [llvm_term {{ `bits : [64] }}, ps, len s, pi, len i, out, len hl, llvm_term {{ 0 : [64] }}];
+    llvm_points_to out (llvm_term (if eq bits 384
+        then (if zero_len s then {{ I3::hkdfExtractNoSalt ikm }} else {{ I3::hkdfExtract salt ikm }})
+        else (if zero_len s then {{ I5::hkdfExtractNoSalt ikm }} else {{ I5::hkdfExtract salt ikm }})));
+    stacks_post NS stks bufs;
+    globals_post soft;
+};
+
+// hkdf_expand(bits, prk, info, l) into an l-byte out.
+let expand_spec bits k f l = do {
+    soft <- globals_pre;
+    (stks, bufs) <- stacks NS SZ;
+    (prk, pp) <- bytes_in k "prk";
+    (info, pf) <- bytes_in f "info";
+    out <- llvm_alloc_aligned 1 (llvm_array l i8);
+    llvm_execute_func [llvm_term {{ `bits : [64] }}, pp, len k, pf, len f, out, len l, llvm_term {{ 0 : [64] }}];
+    llvm_points_to out (llvm_term (if eq bits 384
+        then {{ I3::hkdfExpand`{l = l} prk info }} else {{ I5::hkdfExpand`{l = l} prk info }}));
+    stacks_post NS stks bufs;
+    globals_post soft;
+};
+
+// tls::hkdf_expand_label(384, secret, label, context, l), a 48-byte secret.
+let label_spec a c l = do {
+    soft <- globals_pre;
+    (stks, bufs) <- stacks NS SZ;
+    (secret, ps) <- slice_in 48 i8 "secret";
+    (label, pl) <- bytes_in a "label";
+    (ctx, pc) <- bytes_in c "context";
+    out <- llvm_alloc_aligned 1 (llvm_array l i8);
+    llvm_execute_func [llvm_term {{ 384 : [64] }}, ps, len 48, pl, len a, pc, len c, out, len l, llvm_term {{ 0 : [64] }}];
+    llvm_points_to out (llvm_term {{ I3::hkdfExpandLabel`{l = l} secret label ctx }});
+    stacks_post NS stks bufs;
+    globals_post soft;
+};
+
+// tls::derive_secret(384, secret, label, th), a 48-byte secret and
+// transcript hash.
+let derive_spec a = do {
+    soft <- globals_pre;
+    (stks, bufs) <- stacks NS SZ;
+    (secret, ps) <- slice_in 48 i8 "secret";
+    (label, pl) <- bytes_in a "label";
+    (th, pt) <- slice_in 48 i8 "th";
+    out <- llvm_alloc_aligned 1 (llvm_array 48 i8);
+    llvm_execute_func [llvm_term {{ 384 : [64] }}, ps, len 48, pl, len a, pt, len 48, out, len 48, llvm_term {{ 0 : [64] }}];
+    llvm_points_to out (llvm_term {{ I3::deriveSecretTH secret label th }});
+    stacks_post NS stks bufs;
+    globals_post soft;
+};
+
+// (No salt, the C's other branch, is proved with SHA-256 only
+// (proofs/hkdf256.saw). Here it is not, and why is not diagnosed: with
+// the compression opaque the solver returns a counterexample (the C's
+// side has the zero key's pad blocks' compressions evaluated, the
+// specification's not), and interpreted it did not finish. TLS 1.3
+// always passes a salt.)
+let show2 a b = str_concat (show a) (str_concat ", " (show b));
+let show3 a b c = str_concat (show2 a b) (str_concat ", " (show c));
+for [(384, 48, 48, 32), (384, 48, 48, 48), (384, 48, 48, 64), (384, 48, 48, 66),
+     (512, 64, 64, 32), (512, 64, 64, 64)] (\(bits, hl, s, i) ->
+    cstep (str_concat "hkdf_extract(" (str_concat (show bits) (str_concat "), salt and ikm bytes: " (show2 s i))))
+        (llvm_verify m "hkdf_extract_g" sha_blocks true (extract_spec bits hl s i) (w4_unint_z3 sha_un)));
+for [(384, 48, 10, 42), (384, 48, 10, 60), (512, 64, 10, 42), (512, 64, 10, 100)] (\(bits, k, f, l) ->
+    cstep (str_concat "hkdf_expand(" (str_concat (show bits) (str_concat "), prk, info and output bytes: " (show3 k f l))))
+        (llvm_verify m "hkdf_expand_g" sha_blocks true (expand_spec bits k f l) (w4_unint_z3 sha_un)));
+for [(3, 0, 32), (2, 0, 12), (8, 0, 48), (11, 0, 48), (10, 0, 48), (10, 1, 48), (10, 2, 48), (10, 8, 48), (10, 48, 48)] (\(a, c, l) ->
+    cstep (str_concat "hkdf_expand_label(384), label, context and output bytes: " (show3 a c l))
+        (llvm_verify m "hkdf_expand_label_g" sha_blocks true (label_spec a c l) (w4_unint_z3 sha_un)));
+for [7, 10, 11, 12] (\a ->
+    cstep (str_concat "derive_secret(384), label bytes: " (show a))
+        (llvm_verify m "derive_secret_g" sha_blocks true (derive_spec a) (w4_unint_z3 sha_un)));
+print "Proved: hkdf_extract and hkdf_expand with SHA-384 and SHA-512, hkdf_expand_label and derive_secret with SHA-384 compute HKDFImpl384.cry's and HKDFImpl512.cry's forms at the lengths above, given the CPU queries (ASSUMED)";

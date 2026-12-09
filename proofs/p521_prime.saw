@@ -1,0 +1,15 @@
+// The numbers behind P-521's field and group (specs/P521Prime.cry), by
+// evaluation: p = 2^521 - 1 is prime (a Pocklington certificate, eight
+// numbers), the base point is on the curve, and Hasse's window holds one
+// multiple of n only. Not yet: n prime (no certificate chain published
+// for it), n G = inf (after P-521's group law).
+
+import "../specs/P521Prime.cry";
+
+let step name tac goal = do { print (str_concat "-- " name); time (prove_print tac goal); };
+let ev = w4_unint_z3 [];
+step "p is prime (Pocklington)" ev {{ pPrime }};
+step "G is on the curve" ev {{ gOnCurve }};
+step "2n > p + 1 + 2 sqrt p" ev {{ hasse }};
+
+print "Proved: P-521's p = 2^521 - 1 is prime, G is on the curve, and 2n > p + 1 + 2 sqrt p";

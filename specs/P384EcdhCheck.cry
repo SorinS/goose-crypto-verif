@@ -1,0 +1,41 @@
+/*
+ * P384Ecdh.cry's ecdhSpec and the C's form ecdhC evaluated on RFC 5903
+ * §8.2's P-384 exchange and on keys both must refuse. Tests, not proofs.
+ * Run:
+ *
+ *   cd specs && CRYPTOLPATH=.:cryptol-specs cryptol -b P384EcdhCheck.icry
+ */
+module P384EcdhCheck where
+
+import P384Ecdh
+
+// RFC 5903 §8.2: i, g^r and g^ir's x.
+skI : [48][8]
+skI = split 0x099F3C7034D4A2C699884D73A375A67F7624EF7C6B3C0F160647B67414DCE655E35B538041E649EE3FAEF896783AB194
+
+peerR : [97][8]
+peerR = [4] # split 0xE558DBEF53EECDE3D3FCCFC1AEA08A89A987475D12FD950D83CFA41732BC509D0D1AC43A0336DEF96FDA41D0774A3571
+            # split 0xDCFBEC7AACF3196472169E838430367F66EEBE3C6E70C416DD5F0C68759DD1FFF83FA40142209DFF5EAAD96DB9E6386C
+
+zIR : [48][8]
+zIR = split 0x11187331C279962D93D604243FD592CB9D0A926F422E47187521287E7156C5C4D603135569B9E9D09CF5D4A270F59746
+
+out0 : [48][8]
+out0 = repeat 0xaa
+
+specVector : Bit
+specVector = ecdhSpec skI peerR == (True, zIR)
+
+cVector : Bit
+cVector = ecdhC skI peerR out0 == (True, zIR)
+
+// Refused: another prefix, x = p, a point off the curve, d = 0, d = n.
+bad : [5]([48][8], [97][8])
+bad = [ (skI, [2] # drop`{1} peerR),
+        (skI, [4] # split 0xfffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffff0000000000000000ffffffff # drop`{49} peerR),
+        (skI, update peerR 96 (peerR @ 96 ^ 1)),
+        (zero, peerR),
+        (split 0xffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973, peerR) ]
+
+refused : Bit
+refused = and [ ecdhSpec sk pk == (False, zero) /\ ecdhC sk pk out0 == (False, out0) | (sk, pk) <- bad ]

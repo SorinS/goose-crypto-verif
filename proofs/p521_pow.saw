@@ -1,0 +1,138 @@
+// What fx_pow computes on P-521 (goose-crypto's bignum/ec.goose, at T =
+// u64[9], special set): x^e in Z p, for e = p - 2 (finv, the inversion)
+// and e = (p + 1) / 4 (ec_decode_compressed's square root).
+// proofs/p521_field.saw proves that the C computes specs/P521Pow.cry's
+// powWin521, the windowed chain over p521_mul and p521_sqr from the
+// exponent's top nonzero window (131 windows for p - 2, 130 for
+// (p + 1) / 4: the C skips the zero windows above); this file proves
+// that powWin521, on a canonical x with r2 = 1 (P-521's c.r2p: its
+// elements are in plain form), returns canonical limbs whose value is
+// x^e, stated by the windows' bits as square-and-multiply
+// (specs/P521Pow.cry's powBits on expBitsK, e's low bits, the bits above
+// them zero).
+//
+// The route is proofs/p384_pow.saw's, R = 1: a window on limbs is winZ in
+// Z p (the field theorems of proofs/p521_proof.saw, included); winZ a x^d
+// is the window's four bits of square-and-multiply (winLaw, cvc5); the
+// table's entries and the accumulator a value at a time; the bit chain a
+// window at a time is powBits. No exponent laws and no new admits.
+//
+// That x^(p - 2) inverts (Fermat) and x^((p + 1) / 4) is a square root of
+// a square are facts about Z p for p prime, not proved here.
+//
+// Build: none (Cryptol only; the C in proofs/p521_field.saw).
+
+include "p521_proof.saw";
+import "../specs/P521Pow.cry";
+
+/* -- 1. a window on limbs ------------------------------------------------------------ */
+
+let named_tac = do { unfolding ["mulZ", "sqrZ", "mulZp", "sqrZp", "zmul", "zsq"]; w4_unint_z3 ["fz", "canon", "p521Mul", "p521Sqr"]; };
+mul_z <- step "p521_mul in Z p, named" (do { a <- goal_intro "a"; b <- goal_intro "b";
+    goal_insert_and_specialize mul_zp [a, b]; named_tac; }) {{ \a b -> mulZ a b }};
+sqr_z <- step "p521_sqr in Z p, named" (do { a <- goal_intro "a";
+    goal_insert_and_specialize sqr_zp [a]; named_tac; }) {{ \a -> sqrZ a }};
+v_one <- step "1's limbs' value" (do { unfolding ["valN", "ti", "oneL", "canon"]; w4_unint_z3 []; }) {{ valN oneL == 1 /\ canon oneL }};
+fz_one <- step "1's limbs: canonical, 1" (do { unfolding ["canon", "fz", "oneL", "valN", "ti"]; w4_unint_z3 []; }) {{ canon oneL /\ fz oneL == 1 }};
+mul_one <- step "a product by 1's limbs" (do {
+    x <- goal_intro "x";
+    goal_insert_and_specialize mul_mod [x, {{ oneL }}];
+    goal_insert v_one;
+    unfolding ["mulOne", "mulModInt", "fz", "canon"];
+    w4_unint_z3 ["valN", "p521Mul"];
+  }) {{ \x -> mulOne x }};
+win_limb <- step "a window on limbs" (do {
+    a <- goal_intro "a"; t <- goal_intro "t"; za <- goal_intro "za"; zt <- goal_intro "zt";
+    let s1 = {{ p521Sqr a }};
+    let s2 = {{ p521Sqr (p521Sqr a) }};
+    let s3 = {{ p521Sqr (p521Sqr (p521Sqr a)) }};
+    let s4 = {{ p521Sqr (p521Sqr (p521Sqr (p521Sqr a))) }};
+    for [a, s1, s2, s3] (\v -> goal_insert_and_specialize sqr_z [v]);
+    goal_insert_and_specialize mul_z [s4, t];
+    unfolding ["winLimb", "winZ", "mulZ", "sqrZ"];
+    w4_unint_z3 ["zmul", "zsq", "fz", "canon", "p521Mul", "p521Sqr"];
+  }) {{ \a t za zt -> winLimb a t za zt }};
+
+/* -- 2. a window is four bits of square-and-multiply -------------------------------- */
+
+let law_tac = do { unfolding ["winLaw", "winZ", "tabZ", "bin4", "binStep", "zmul", "zsq"]; goal_eval_unint []; w4_unint_cvc5 []; };
+win_laws <- for (eval_list {{ [0 .. 15] : [16][4] }}) (\d ->
+    step (str_concat "a window of value " (show (eval_int d))) law_tac {{ \x a -> winLaw d x a }});
+
+/* -- 3. the table and the accumulator, a value at a time ---------------------------- */
+
+let ind_unint = ["zmul", "zsq", "fz", "canon", "valN", "p521Mul", "p521Sqr"];
+tab0 <- step "the table's entry 0: 1" (do {
+    x <- goal_intro "x";
+    goal_insert_and_specialize mul_one [{{ oneL }}];
+    goal_insert fz_one;
+    unfolding ["tabAt", "powTab521", "tabZ", "mulOne"];
+    unint_z3 ["zmul", "fz", "canon", "p521Mul"];
+  }) {{ \x -> tabAt x 0 }};
+let tab_step i prev = step (str_concat "the table's entry " (show (eval_int {{ (i : [4]) + 1 }}))) (do {
+    x <- goal_intro "x";
+    goal_insert_and_specialize prev [x];
+    goal_insert_and_specialize mul_one [x];
+    goal_insert_and_specialize mul_z [{{ powTab521 x oneL @ (i : [4]) }}, {{ p521Mul x oneL }}];
+    unfolding ["tabAt", "powTab521", "tabZ", "mulOne", "mulZ"];
+    unint_z3 ind_unint;
+  }) {{ \x -> tabAt x (i + 1) }};
+rec tab_chain is prev acc = if null is then return acc else do {
+    th <- tab_step (head is) prev;
+    tab_chain (tail is) th (concat acc [th]);
+};
+tabs <- tab_chain (eval_list {{ [0 .. 14] : [15][4] }}) tab0 [tab0];
+
+// Window j from the top (the C's window kw - 1 - j) with value d: the
+// accumulator's theorem before it, the entry's, the window on limbs at
+// them, and the window's law at the bit chain's value.
+let acc_unint = ["zmul", "zsq", "winZ", "bin4", "fz", "canon", "p521Mul", "p521Sqr", "powTab521", "tabZ"];
+let acc_step name kw e j prev = do {
+    let d = {{ expWindow e (`kw - 1 - zext (j : [8]) : [32]) }};
+    let dn = eval_int d;
+    step (str_concat name (str_concat ": window " (show (eval_int {{ (j : [8]) + 1 }})))) (do {
+        x <- goal_intro "x";
+        goal_insert_and_specialize prev [x];
+        goal_insert_and_specialize (nth tabs dn) [x];
+        goal_insert_and_specialize win_limb [{{ powAccs521`{kw} x e oneL @ j }}, {{ powTab521 x oneL @ d }}, {{ binsZ`{kw} (fz x) e @ j }}, {{ tabZ (fz x) @ d }}];
+        goal_insert_and_specialize (nth win_laws dn) [{{ fz x }}, {{ binsZ`{kw} (fz x) e @ j }}];
+        unfolding ["accAt", "tabAt", "winLimb", "winLaw", "powAccs521", "binsZ"];
+        unint_z3 acc_unint;
+      }) {{ \x -> accAt`{kw} e x (j + 1) }};
+};
+rec acc_chain name kw e js prev = if null js then return prev else do {
+    th <- acc_step name kw e (head js) prev;
+    acc_chain name kw e (tail js) th;
+};
+
+/* -- 4. the bit chain, the product by 1 at the end ----------------------------------- */
+
+let pow_value name kw e = do {
+    acc0 <- step (str_concat name ": before the first window") (do {
+        x <- goal_intro "x";
+        goal_insert_and_specialize tab0 [x];
+        unfolding ["accAt", "tabAt", "powAccs521", "binsZ", "tabZ"];
+        unint_z3 ["zmul", "fz", "canon", "powTab521"];
+      }) {{ \x -> accAt`{kw} e x 0 }};
+    acck <- acc_chain name kw e (eval_list {{ [0 .. kw - 1] : [kw][8] }}) acc0;
+    bins <- step (str_concat name ": the windows are square-and-multiply on e's bits") (do {
+        unfolding ["binsAll", "binsZ", "bin4", "binStep", "powBits", "expBitsK", "expBits"];
+        goal_eval_unint ["zmul", "zsq"];
+        w4_unint_z3 ["zmul", "zsq"];
+      }) {{ \x -> binsAll`{kw} e x }};
+    step (str_concat name ": x^e") (do {
+        x <- goal_intro "x";
+        goal_insert_and_specialize acck [x];
+        goal_insert_and_specialize mul_one [{{ powAccs521`{kw} x e oneL @ `kw }}];
+        goal_insert_and_specialize bins [{{ fz x }}];
+        unfolding ["powValue", "powWin521", "accAt", "mulOne", "binsAll"];
+        unint_z3 ["fz", "canon", "p521Mul", "powAccs521", "binsZ", "powBits", "expBitsK"];
+      }) {{ \x -> powValue`{kw} e x }};
+};
+inv_value <- pow_value "e = p - 2" 131 {{ invE }};
+sqrt_value <- pow_value "e = (p + 1) / 4" 130 {{ sqrtE }};
+
+// The exponents' windows above those the chains take are zero.
+step "the exponents' top windows are zero" (w4_unint_z3 []) {{ topZeroK`{KInv} invE /\ topZeroK`{KSqrt} sqrtE }};
+
+print "Proved: on a canonical x, with r2 = 1, fx_pow's limb form at u64[9] with the special flag (powWin521, whose C proofs/p521_field.saw proves) returns canonical limbs of value x^(p - 2) and x^((p + 1) / 4) mod P-521's p, the powers by square-and-multiply on the exponents' bits; no admits beyond p521_proof.saw's (mulInt; mont.saw's rows and square cited)";

@@ -1,0 +1,169 @@
+/*
+ * What P384Limbs.cry's field operations compute, and the lemmas
+ * proofs/p384_field.saw proves them through.
+ *
+ * A field element is six 64-bit limbs, little-endian; its value, valN f =
+ * sum f[i] 2^(64 i) (MontProof.cry), is an integer, and fz f that value in
+ * Z p, p = 2^384 - 2^128 - 2^96 + 2^32 - 1. goose-crypto keeps every
+ * element below p ("canonical") and in Montgomery form, x R mod p with R =
+ * 2^384: the element a canonical f stands for is mv f = fz f / R (fz f
+ * times R^-1, a constant here). Each operation is stated for canonical
+ * inputs and returns a canonical output: p384Mul and p384Sqr multiply in
+ * that form (mv (p384Mul a b) = mv a mv b), fx_add_mod and fx_sub_mod add
+ * and subtract (in either form).
+ *
+ * The products' integer meaning is MontProof.cry's montMulMod and
+ * montSqrMod at six limbs, proved in proofs/mont.saw (on its own bitcode,
+ * the same C) and cited; the sums' is EcProof.cry's fxAddI and fxSubI.
+ * The statements and their Z p forms follow P256Proof.cry's.
+ */
+module P384Proof where
+
+import Poly1305Proof (ti)
+import MontLimbs (montMul64, montSqr64)
+import MontProof (valN, modI)
+import EcLimbs
+import P384Limbs
+
+type P = 2 ^^ 384 - 2 ^^ 128 - 2 ^^ 96 + 2 ^^ 32 - 1
+
+/* -- values ------------------------------------------------------------------------- */
+
+// Below p: what every operation takes and returns.
+canon : Fe -> Bit
+canon f = valN f < `P
+
+// The value in Z p, and the element it stands for in Montgomery form
+// (R^-1 mod p is RINV).
+fz : Fe -> Z P
+fz f = fromInteger (valN f)
+
+RINV : Integer
+RINV = 183479889321925461653251752109332205360611897149516305954304919627392402791260477631193651879713439593005062
+
+rinv : Z P
+rinv = fromInteger RINV
+
+cR : Z P
+cR = fromInteger (2 ^^ 384)
+
+// Times R^-1, named so that proofs can keep it opaque.
+zr : Z P -> Z P
+zr x = x * rinv
+
+mv : Fe -> Z P
+mv f = zr (fz f)
+
+// 1 and R^2 mod p as limbs: from_mont multiplies by the one, to_mont by
+// the other (the curve's c.r2p).
+oneL : Fe
+oneL = [1, 0, 0, 0, 0, 0]
+
+r2L : Fe
+r2L = reverse (split (fromInteger ((2 ^^ 768) % `P) : [384]))
+
+// p's limbs and -1/p, as montPre wants them, and the constants' values.
+pConsts : Bit
+pConsts = valN pLimbs == `P /\ p0i * (pLimbs @ 0) == 0 - 1 /\ valN oneL == 1 /\ valN r2L == (2 ^^ 768) % `P
+       /\ valN (zero : Fe) == 0
+
+/* -- the operations in integers (the theorems) -------------------------------------- */
+
+mulMontInt : Fe -> Fe -> Bit
+mulMontInt a b = (canon a /\ canon b) ==> ((valN (p384Mul a b) * 2 ^^ 384) % `P == (valN a * valN b) % `P /\ canon (p384Mul a b))
+
+sqrMontInt : Fe -> Bit
+sqrMontInt a = canon a ==> ((valN (p384Sqr a) * 2 ^^ 384) % `P == (valN a * valN a) % `P /\ canon (p384Sqr a))
+
+addModInt : Fe -> Fe -> Bit
+addModInt a b = (canon a /\ canon b) ==> (valN (fxAdd a b pLimbs) == (valN a + valN b) % `P /\ canon (fxAdd a b pLimbs))
+
+subModInt : Fe -> Fe -> Bit
+subModInt a b = (canon a /\ canon b) ==> (valN (fxSub a b pLimbs) == (valN a - valN b) % `P /\ canon (fxSub a b pLimbs))
+
+/* -- Z p ----------------------------------------------------------------------------- */
+
+// Integers equal mod p are equal in Z p; fromInteger is a ring map.
+zEq : Integer -> Integer -> Bit
+zEq a b = a % `P == b % `P ==> (fromInteger a : Z P) == fromInteger b
+
+zAdd : Integer -> Integer -> Bit
+zAdd a b = (fromInteger (a + b) : Z P) == fromInteger a + fromInteger b
+
+zSub : Integer -> Integer -> Bit
+zSub a b = (fromInteger (a - b) : Z P) == fromInteger a - fromInteger b
+
+zMul : Integer -> Integer -> Bit
+zMul a b = (fromInteger (a * b) : Z P) == fromInteger a * fromInteger b
+
+// R and R^-1 (in Z p, with constants: proved by the solver alone).
+zRinv : Bit
+zRinv = cR * rinv == 1
+
+zFromR : Z P -> Z P -> Bit
+zFromR x y = x * cR == y ==> zr x == zr (zr y)
+
+zMv2 : Z P -> Z P -> Bit
+zMv2 a b = zr a * zr b == zr (zr (a * b))
+
+zDistAdd : Z P -> Z P -> Bit
+zDistAdd a b = zr (a + b) == zr a + zr b
+
+zDistSub : Z P -> Z P -> Bit
+zDistSub a b = zr (a - b) == zr a - zr b
+
+zZero : Bit
+zZero = zr 0 == 0
+
+// Out of Montgomery form: x R^-1 R = x; and R^-1 (R^2 mod p) R^-1 = 1.
+zRcancel : Z P -> Bit
+zRcancel x = zr (x * cR) == x
+
+zR2cancel : Z P -> Bit
+zR2cancel y = zr (zr (y * fz r2L)) == y
+
+// fromZ of a value below p is the value.
+zFrom : Integer -> Bit
+zFrom a = (0 <= a /\ a < `P) ==> fromZ (fromInteger a : Z P) == a
+
+// The operations in Z p.
+mulZp : Fe -> Fe -> Bit
+mulZp a b = (canon a /\ canon b) ==> (fz (p384Mul a b) * cR == fz a * fz b /\ canon (p384Mul a b))
+
+sqrZp : Fe -> Bit
+sqrZp a = canon a ==> (fz (p384Sqr a) * cR == fz a * fz a /\ canon (p384Sqr a))
+
+addZp : Fe -> Fe -> Bit
+addZp a b = (canon a /\ canon b) ==> (fz (fxAdd a b pLimbs) == fz a + fz b /\ canon (fxAdd a b pLimbs))
+
+subZp : Fe -> Fe -> Bit
+subZp a b = (canon a /\ canon b) ==> (fz (fxSub a b pLimbs) == fz a - fz b /\ canon (fxSub a b pLimbs))
+
+// And in Montgomery form: the field's operations on the elements the
+// limbs stand for (negation is fx_sub_mod from 0, as fx_neg does it).
+mulMv : Fe -> Fe -> Bit
+mulMv a b = (canon a /\ canon b) ==> (mv (p384Mul a b) == mv a * mv b /\ canon (p384Mul a b))
+
+sqrMv : Fe -> Bit
+sqrMv a = canon a ==> (mv (p384Sqr a) == mv a * mv a /\ canon (p384Sqr a))
+
+addMv : Fe -> Fe -> Bit
+addMv a b = (canon a /\ canon b) ==> (mv (fxAdd a b pLimbs) == mv a + mv b /\ canon (fxAdd a b pLimbs))
+
+subMv : Fe -> Fe -> Bit
+subMv a b = (canon a /\ canon b) ==> (mv (fxSub a b pLimbs) == mv a - mv b /\ canon (fxSub a b pLimbs))
+
+negMv : Fe -> Bit
+negMv b = canon b ==> (mv (fxSub zero b pLimbs) == - mv b /\ canon (fxSub zero b pLimbs))
+
+// Into and out of Montgomery form: from_mont (a product by 1) gives the
+// element itself, to_mont (by R^2 mod p) the element of a plain value.
+fromMontZp : Fe -> Bit
+fromMontZp f = canon f ==> (fz (p384Mul f oneL) == mv f /\ canon (p384Mul f oneL))
+
+toMontZp : Fe -> Bit
+toMontZp x = canon x ==> (mv (p384Mul x r2L) == fz x /\ canon (p384Mul x r2L))
+
+// A canonical element's value is fromZ of fz.
+canonZ : Fe -> Bit
+canonZ f = canon f ==> fromZ (fz f) == valN f
