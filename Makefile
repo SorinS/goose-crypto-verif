@@ -181,9 +181,9 @@ list:
 	row p384_field       $(call group,p384_field)       "2 min"    "P-384's field arithmetic (mont_mul64, mont_sqr64 at six limbs, mod p), conversions and exponentiation (C) against Z p, given mulInt"; \
 	row p384_point       $(call group,p384_point)       "4 min"    "P-384's Jacobian point formulas (C) against the group law in Z p, given mulInt and ct_barrier_u32"; \
 	row p384_pow         $(call group,p384_pow)         "8 min"    "P-384's fx_pow (C) is x^(p - 2) and x^((p + 1) / 4) in Z p, given mulInt"; \
-	row p384_mul2        $(call group,p384_mul2)        "hours"    "P-384's ec_wnaf_vartime and fx_mul2_jac_vartime (C), a loop pass at a time, against their Cryptol forms"; \
+	row p384_mul2        $(call group,p384_mul2)        "11 h 40 min"  "P-384's ec_wnaf_vartime and fx_mul2_jac_vartime (C), a loop pass at a time, against their Cryptol forms"; \
 	row p384_wnaf        $(call group,p384_wnaf)        "2 h 30 min"   "P-384's width-5 NAF (Cryptol): digits 0 or odd in [-15, 15], summing to the scalar"; \
-	row p384_wnaf_value  $(call group,p384_wnaf_value)  "1 h"      "P-384's width-5 NAF (Cryptol): the digits weighted are the scalar, in Integer"; \
+	row p384_wnaf_value  $(call group,p384_wnaf_value)  "2 h"      "P-384's width-5 NAF (Cryptol): the digits weighted are the scalar, in Integer"; \
 	row p384_ecdsa       $(call group,p384_ecdsa)       "7 min"    "P-384's ecdsa_verify_digest (C) against its Cryptol form, given mulInt and ct_barrier_u32"; \
 	row p384_ecdsa_fips  $(call group,p384_ecdsa_fips)  "23 min"   "P-384 ECDSA verification (Cryptol) against FIPS 186-5, given multiples, orderN and cyclic"; \
 	row p384_ecdsa_sign  $(call group,p384_ecdsa_sign)  "11 min"   "P-384's ecdsa_sign_digest_into (C) against FIPS 186-5 signing with RFC 6979's k (HMAC-SHA-384), when it returns (the retry loop by induction), given mulInt, ct_barrier_u32, the CPU queries"; \
