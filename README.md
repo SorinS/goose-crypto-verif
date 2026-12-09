@@ -51,8 +51,10 @@ digest (RSASSA-PKCS1-V1_5-VERIFY), the private operation through the CRT
 operation with its blinding (given what the random draws return and a
 fourth fact, Fermat's little theorem for RSA's exponents), PKCS #1 v1.5
 and PSS signing (RSASSA-PKCS1-V1_5-SIGN, RSASSA-PSS-SIGN), PSS
-verification (RSASSA-PSS-VERIFY) and OAEP encryption (RSAES-OAEP-ENCRYPT),
-the last three over MGF1 and SHA-256 as proved, and finite-field DH's
+verification (RSASSA-PSS-VERIFY), OAEP encryption (RSAES-OAEP-ENCRYPT)
+and OAEP decryption of what encryption makes (it returns the message),
+these over MGF1 and SHA-256 as proved, RSA-3072's and RSA-4096's public
+operation and PKCS #1 v1.5 verification, and finite-field DH's
 exponentiation on bytes for a 2048-bit prime with 32-byte and 256-byte
 exponents; and AES-128, AES-192 and AES-256 (the bitsliced, fixsliced
 code: key schedule, encryption and decryption of a block, against FIPS
@@ -275,7 +277,8 @@ is proved and what is assumed.
     RSASSA-PSS for SHA-256 and a 32-byte salt, over cryptol-specs'
     SHA-256, and goose-crypto's forms; `PSSSign.cry` its signing.
     `OAEP.cry`: §7.1.1 RSAES-OAEP-ENCRYPT, the empty label, and
-    goose-crypto's. `PSSCheck.icry` and `OAEPCheck.icry` check the RFC
+    goose-crypto's; `OAEPDec.cry`: decryption's preconditions hold of an
+    encryption (`oaepRoundTrip`). `PSSCheck.icry` and `OAEPCheck.icry` check the RFC
     forms against OpenSSL (a PSS signature it made verifies and its EM is
     rebuilt; it decrypts OAEP's ciphertexts to the messages). `FFDH.cry`: `ffdh_modexp` on bytes and base^x mod p.
   - `MLKEMPoly.cry`: FIPS 203's encodings and compression, and bit-vector
@@ -472,6 +475,8 @@ an override:
 | RSA PSS verification | `rsa_verify_pss_digest` (SHA-256 digest, salt 32, MGF1-SHA-256) for RSA-2048 keys with e = 65537 and r2 cached, with `mgf1`, `hash2`, `hash_bits`, `pss_hash`, SHA-256's compression and dispatcher (their C again for `build/rsa.bc`, `proofs/rsa_sha256.saw`, the CPU queries ASSUMED as in `sha256_hash.saw`), `rsa_public_op` (over `rsa_public_op_ct`, cited from `rsa_pkcs1.saw`), `ct_eq_bytes` (`proofs/rsa_pss.saw`) | `PSS.cry`'s `pssVerifyC`, and that is RFC 8017 §8.1.2's RSASSA-PSS-VERIFY with §9.1.2's EMSA-PSS-VERIFY and §B.2.1's MGF1 over cryptol-specs' SHA-256 (`pssVerify`), from `rsaPublicI` (cited) and SHA-256 as the C computes it being cryptol-specs' at 36 and 72 bytes (proved here from `sha256_hash_fips.saw`'s compression theorems, cited) | 15 min (Linux) |
 | RSA PSS signing | `rsa_sign_pss_digest_with_salt` (SHA-256 digest, the 32-byte salt given) for RSA-2048 keys with their primes, with `pss_hash`, `mgf1`, the checked private operation (proved again at its stack index) and the pieces above (`proofs/rsa_pss_sign.saw`) | `PSSSign.cry`'s `signPssC`, and that is RSASSA-PSS-SIGN (§8.1.1, §9.1.1 EMSA-PSS-ENCODE) with the check passing (`signPssI`), as above | 5 min (Linux) |
 | RSA OAEP encryption | `rsa_encrypt_oaep_with_seed` (SHA-256, MGF1-SHA-256, the empty label, the seed given) at message lengths 0, 32 and 190 for RSA-2048 keys with e = 65537 and r2 cached, with `hash_bits`, `mgf1` (both directions), `rsa_public_op_ct` (proved again at its stacks, its assertion that EM is below n never failing) (`proofs/rsa_oaep.saw`) | `OAEP.cry`'s `oaepEncryptC`, and that is RFC 8017 §7.1.1's RSAES-OAEP-ENCRYPT over cryptol-specs' SHA-256 (`oaepEncrypt`), from `rsaPublicI` (cited) and SHA-256 at 0, 36 and 227 bytes as above | 2 min (Linux) |
+| RSA OAEP decryption | `rsa_decrypt_oaep` (SHA-256, MGF1-SHA-256, the empty label) for RSA-2048 keys with their primes, on a ciphertext whose private-operation result is a message's encoding EM (lengths 0, 32 and 190), with `rsa_private_raw` (over the checked private operation, proved again at its stack index), `mgf1` (both directions), `hash_bits`, `ct_eq_bytes` and the constant-time scan for 0x01 (`proofs/rsa_oaep_dec.saw`) | it returns true and the message. The message's start depends on EM: `mgf1`'s spec for the unmasking of DB (proved of its C) takes the message as a ghost value and leaves lHash, PS and 0x01 as constants, so that the scan computes a number. And for a valid key the ciphertext I2OSP (OS2IP (EM)^e mod n, 256) is such a ciphertext (`OAEPDec.cry`'s `oaepRoundTrip`, from `privI` and `rsaInverse`, cited): decryption inverts `rsa_oaep`'s encryption. What it returns for other ciphertexts (false, in constant time) is not proved | TIME_OD (Linux) |
+| RSA-3072 and RSA-4096: the public operation, PKCS #1 v1.5 verification | `rsa_public_op_ct` and `rsa_verify_pkcs1_digest` (SHA-256 digest) for keys of 96 and 128 32-bit limbs with e = 65537 and r2 cached, with `mont_mul64` at 48 and 64 limbs (its C again for `build/rsa.bc`), `mont_modexp_public64` and the dispatcher at those widths, `pkcs1_encode` at 384 and 512 bytes (`proofs/rsa_public4k.saw`; the kernel's value at the Cryptol level in `proofs/mont_exp_pub4k.saw`, over `mont_rsa4k.saw`'s theorems) | as RSA-2048's rows: I2OSP (RSAEP ((n, e), OS2IP x), k), refusing x not below n, and RSASSA-PKCS1-V1_5-VERIFY with H given (`PKCS1.cry`'s `pkcs1VerifyN`) | TIME_P4K; TIME_ME4K (`mont_exp_pub4k`) (Linux) |
 | Finite-field DH, full-length exponents | `ffdh_modexp` as above with a 256-byte exponent, the dispatcher at 64 limbs and the kernel at 32 64-bit limbs with a 64-limb exponent (its C again for `build/rsa.bc`) (`proofs/ffdh_full.saw`) | as above | 12 h (Linux) |
 | `mulInt` | Poly1305Proof.cry's `mulInt`: a 64 x 64 product's integer value (`proofs/mul_int.saw`) | proved by SBV's z3 with `mul128` unfolded, in well under a second; the proofs that admit it can cite this file instead | 1 s |
 | AES-128, AES-192, AES-256 (C) | `aes_init` (16-, 24-, 32-byte keys), `aes_encrypt_block` and `aes_decrypt_block` (10, 12, 14 rounds) on goose-crypto's bitsliced, fixsliced code: `aes_sbox_n` (Boyar and Peralta's circuit, on u64 and u32 planes), `aes_ortho`, `aes_sub_word`, `aes_bitslice`, `aes_unbitslice`, `aes_shift_rows64`, `aes_shift_rows2`, `aes_rot64`, `aes_mix64`, `aes_inv_mix64`, `aes_inv_linear64`, `aes_inv_sbox64`, `aes_ark64`, `aes_round64`, `aes_inv_round64`, `aes_encrypt4`, `aes_decrypt4` (`harness/aes.goose`, `build/aes.bc`) | `AesImpl.cry`'s forms (`keySchedule`, `encryptBlockSk`, `decryptBlockSk`), on a CPU without AES instructions: `cpu::hardware_aes()` ASSUMED false (`proofs/aes.saw`) | 2 min 42 s (macOS; Linux 5 min 31 s) |
@@ -895,12 +900,15 @@ pieces of ChaCha20, SHA-256, the SHA-512 family and SHA-1, and X25519's field ar
   finish executing, the variable-time double multiplications, the
   cofactored check's lattice reduction), X448, Ed448, the NIST and brainpool curves (ECDH, ECDSA) but P-256's ECDH and ECDSA on a digest (signing's end not proved), RSA, DSA,
   ML-DSA, SLH-DSA, HPKE, NaCl. Of RSA: `random_below` and
-  `rsa_blind_inverse` (assumed, above), OAEP decryption (its message's
-  length depends on the decrypted block), PKCS #1 v1.5 encryption and
-  decryption, PSS and OAEP with other hashes, salt lengths or labels,
+  `rsa_blind_inverse` (assumed, above), OAEP decryption's rejections
+  (what it returns for a ciphertext that is not an encryption), PKCS #1
+  v1.5 encryption and decryption, PSS and OAEP with other hashes, salt
+  lengths or labels,
   the hashing wrappers over the `_digest` functions, loading and
   generating keys, keys without cached r2p, r2q for the CRT or r2 for
-  verification, other key sizes and exponents; of finite-field DH: the
+  verification, the private operation at RSA-3072 and RSA-4096 (the CRT's
+  kernel at 24 and 32 limbs with 48- and 64-limb exponents is not
+  proved), other key sizes and exponents; of finite-field DH: the
   peer value's range check (`ffdh_value_ok`, BigInt), groups 15 and 16
   (48 and 64 64-bit limbs: the multiplication is proved, `mont_rsa4k`,
   but the exponentiation kernel at those widths would take several times
