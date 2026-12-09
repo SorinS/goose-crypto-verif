@@ -167,7 +167,7 @@ list:
 	row aes              $(call group,aes)              "3 min"    "AES-128/192/256's key schedule, block encryption and decryption (C, the bitsliced code) against their Cryptol forms, given the CPU query"; \
 	row aes_fips         $(call group,aes_fips)         "17 min"   "AES-128/192/256's key schedule, encryption and decryption (Cryptol, the bitsliced and fixsliced forms) against FIPS 197 (cryptol-specs)"; \
 	row gcm              $(call group,gcm)              "6 min"    "AES-GCM's GHASH, CTR, set-up, encryption and decryption (C) against their Cryptol forms, AES-128/256, TLS record lengths"; \
-	row gcm_fips         $(call group,gcm_fips)         "?"        "AES-GCM (Cryptol) against SP 800-38D's GCM-AE and GCM-AD (cryptol-specs), AES-128/256, 12-byte nonces, 16-byte tags"; \
+	row gcm_fips         $(call group,gcm_fips)         "> 30 min" "AES-GCM (Cryptol) against SP 800-38D's GCM-AE and GCM-AD (cryptol-specs), AES-128/256, 12-byte nonces, 16-byte tags"; \
 	row aes_ctr          $(call group,aes_ctr)          "9 min"    "AES-CTR (C, and Cryptol against SP 800-38A's CTR, cryptol-specs), AES-128/256, whole blocks"
 
 status:
