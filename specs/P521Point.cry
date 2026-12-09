@@ -1,0 +1,424 @@
+/*
+ * P-521's point formulas as goose-crypto computes them (bignum/ec.goose's
+ * fixed-width engine at T = u64[9], on a curve with a = -3): Jacobian
+ * coordinates (X : Y : Z), x = X / Z^2 and y = Y / Z^3, Z = 0 at
+ * infinity, the field elements in plain form (P521Limbs.cry: P-521's R is
+ * 1, and mv, named as on the other curves, is fz). Each
+ * limb form here is the C's steps over the field operations (fxm, fxq,
+ * fxa, fxs: p521Mul, p521Sqr, fxAdd and fxSub with p), so that
+ * proofs/p521_point.saw only matches them; each Z p form is the same
+ * steps over the field's operations on the elements the limbs stand for,
+ * which the same proof shows the limb forms compute, and P521Group.cry
+ * relates the Z p forms to the curve's group law.
+ */
+module P521Point where
+
+import P521Limbs
+import EcLimbs (fxAdd, fxSub)
+import Poly1305Proof (ti)
+import MontProof (valN)
+import P521Proof (P, mv, canon, fz, zr, cR)
+
+type Pt = (Fe, Fe, Fe)
+
+fMul : Fe -> Fe -> Fe
+fMul a b = p521Mul a b
+
+fSqr : Fe -> Fe
+fSqr a = p521Sqr a
+
+fAdd : Fe -> Fe -> Fe
+fAdd a b = fxAdd a b pLimbs
+
+fSub : Fe -> Fe -> Fe
+fSub a b = fxSub a b pLimbs
+
+/* -- selection, as the C does it (ct_barrier_u32 taken as the identity) ------------ */
+
+// fx_is_zero: 1 when every limb is 0.
+isZeroL : Fe -> [32]
+isZeroL a = ((x || (0 - x)) >> 31) ^ 1
+  where
+    acc = a @ 0 || a @ 1 || a @ 2 || a @ 3 || a @ 4 || a @ 5 || a @ 6 || a @ 7 || a @ 8
+    x = drop`{32} (acc || acc >> 32)
+
+// ct_mask: all ones for 1.
+maskL : [32] -> [32]
+maskL b = 0 - (b && 1)
+
+// fx_sel and fx_select: src where mask is all ones, dst where it is 0.
+selL : Fe -> Fe -> [32] -> Fe
+selL dst src mask = [ d ^ (m2 && (s ^ d)) | d <- dst | s <- src ]
+  where
+    m = zext mask : [64]
+    m2 = m || m << 32
+
+selectL : Pt -> Pt -> [32] -> Pt
+selectL (x, y, z) (x', y', z') mask = (selL x x' mask, selL y y' mask, selL z z' mask)
+
+/* -- the formulas ------------------------------------------------------------------- */
+
+// fx_jdbl: EFD dbl-2001-b, for a = -3.
+jdblL : Pt -> Pt
+jdblL (x, y, z) = (x3, y3, z3)
+  where
+    delta = fSqr z
+    gamma = fSqr y
+    beta = fMul x gamma
+    xm = fSub x delta
+    xp = fAdd x delta
+    a1 = fMul xm xp
+    a2 = fAdd a1 a1
+    alpha = fAdd a2 a1
+    b2 = fAdd beta beta
+    b4 = fAdd b2 b2
+    b8 = fAdd b4 b4
+    aa = fSqr alpha
+    x3 = fSub aa b8
+    yz = fAdd y z
+    yz2 = fSqr yz
+    z1 = fSub yz2 gamma
+    z3 = fSub z1 delta
+    g2 = fSqr gamma
+    g4 = fAdd g2 g2
+    g8a = fAdd g4 g4
+    g8 = fAdd g8a g8a
+    bx = fSub b4 x3
+    ab = fMul alpha bx
+    y3 = fSub ab g8
+
+// fx_jadd_hr: the rest of add-2007-bl from H = U2 - U1 and r1 = S2 - S1.
+jaddHrL : Pt -> Pt -> Fe -> Fe -> Fe -> Fe -> Fe -> Fe -> Pt
+jaddHrL (_, _, pz) (_, _, qz) z1z1 z2z2 u1 s1 h r1 = (x3, y3, z3)
+  where
+    h2 = fAdd h h
+    i = fSqr h2
+    j = fMul h i
+    r = fAdd r1 r1
+    v = fMul u1 i
+    rr = fSqr r
+    x1 = fSub rr j
+    v2 = fAdd v v
+    x3 = fSub x1 v2
+    vx = fSub v x3
+    y1 = fMul r vx
+    sj = fMul s1 j
+    sj2 = fAdd sj sj
+    y3 = fSub y1 sj2
+    zs = fAdd pz qz
+    zs2 = fSqr zs
+    z1 = fSub zs2 z1z1
+    z2 = fSub z1 z2z2
+    z3 = fMul z2 h
+
+// fx_jadd's values before fx_jadd_hr.
+jaddPre : Pt -> Pt -> (Fe, Fe, Fe, Fe, Fe, Fe)
+jaddPre (px, py, pz) (qx, qy, qz) = (z1z1, z2z2, u1, s1, fSub u2 u1, fSub s2 s1)
+  where
+    z1z1 = fSqr pz
+    z2z2 = fSqr qz
+    u1 = fMul px z2z2
+    u2 = fMul qx z1z1
+    t1 = fMul py qz
+    s1 = fMul t1 z2z2
+    t2 = fMul qy pz
+    s2 = fMul t2 z1z1
+
+// fx_jadd: add-2007-bl, then q selected when p is at infinity and p when
+// q is.
+jaddL : Pt -> Pt -> Pt
+jaddL p q = selectL (selectL out q (maskL (isZeroL p.2))) p (maskL (isZeroL q.2))
+  where
+    (z1z1, z2z2, u1, s1, h, r1) = jaddPre p q
+    out = jaddHrL p q z1z1 z2z2 u1 s1 h r1
+
+// fx_jadd_complete: fx_jadd, with the doubling selected when H = 0 and
+// r1 = 0 with neither input at infinity.
+jaddCompleteL : Pt -> Pt -> Pt
+jaddCompleteL p q = selectL (jaddL p q) (jdblL p) (maskL same)
+  where
+    (_, _, _, _, h, r1) = jaddPre p q
+    same = isZeroL h && isZeroL r1 && (isZeroL p.2 ^ 1) && (isZeroL q.2 ^ 1)
+
+// fx_jmadd_hr: the rest of madd-2007-bl from H = U2 - X1 and r1 = S2 - Y1.
+jmaddHrL : Pt -> Fe -> Fe -> Fe -> Pt
+jmaddHrL (px, py, pz) z1z1 h r1 = (x3, y3, z3)
+  where
+    hh = fSqr h
+    i2 = fAdd hh hh
+    i = fAdd i2 i2
+    j = fMul h i
+    r = fAdd r1 r1
+    v = fMul px i
+    rr = fSqr r
+    x1 = fSub rr j
+    v2 = fAdd v v
+    x3 = fSub x1 v2
+    vx = fSub v x3
+    y1 = fMul r vx
+    yj = fMul py j
+    yj2 = fAdd yj yj
+    y3 = fSub y1 yj2
+    zh = fAdd pz h
+    zh2 = fSqr zh
+    z1 = fSub zh2 z1z1
+    z3 = fSub z1 hh
+
+// fx_jmadd: madd-2007-bl for an affine q (its Z is 1 in Montgomery form,
+// not read), q selected when p is at infinity.
+jmaddL : Pt -> Pt -> Pt
+jmaddL p q = selectL (jmaddHrL p z1z1 h r1) q (maskL (isZeroL p.2))
+  where
+    (px, py, pz) = p
+    (qx, qy, _) = q
+    z1z1 = fSqr pz
+    u2 = fMul qx z1z1
+    z3z = fMul pz z1z1
+    s2 = fMul qy z3z
+    h = fSub u2 px
+    r1 = fSub s2 py
+
+// fx_to_jac and fx_from_jac: (X Z : Y Z^2 : Z) and (X Z : Y : Z^3).
+toJacL : Pt -> Pt
+toJacL (x, y, z) = (fMul x z, fMul y (fSqr z), z)
+
+fromJacL : Pt -> Pt
+fromJacL (x, y, z) = (fMul x z, y, fMul (fSqr z) z)
+
+/* -- in Z p ------------------------------------------------------------------------- */
+
+// The field's operations, named so that proofs can keep them opaque.
+zmul : Z P -> Z P -> Z P
+zmul x y = x * y
+
+zsq : Z P -> Z P
+zsq x = x * x
+
+zadd : Z P -> Z P -> Z P
+zadd x y = x + y
+
+zsub : Z P -> Z P -> Z P
+zsub x y = x - y
+
+type PtZ = (Z P, Z P, Z P)
+
+// The point the limbs stand for, and canonical limbs.
+ptZ : Pt -> PtZ
+ptZ (x, y, z) = (mv x, mv y, mv z)
+
+ptCanon : Pt -> Bit
+ptCanon (x, y, z) = canon x /\ canon y /\ canon z
+
+jdblZ : PtZ -> PtZ
+jdblZ (x, y, z) = (x3, y3, z3)
+  where
+    delta = zsq z
+    gamma = zsq y
+    beta = zmul x gamma
+    xm = zsub x delta
+    xp = zadd x delta
+    a1 = zmul xm xp
+    a2 = zadd a1 a1
+    alpha = zadd a2 a1
+    b2 = zadd beta beta
+    b4 = zadd b2 b2
+    b8 = zadd b4 b4
+    aa = zsq alpha
+    x3 = zsub aa b8
+    yz = zadd y z
+    yz2 = zsq yz
+    z1 = zsub yz2 gamma
+    z3 = zsub z1 delta
+    g2 = zsq gamma
+    g4 = zadd g2 g2
+    g8a = zadd g4 g4
+    g8 = zadd g8a g8a
+    bx = zsub b4 x3
+    ab = zmul alpha bx
+    y3 = zsub ab g8
+
+jaddHrZ : PtZ -> PtZ -> Z P -> Z P -> Z P -> Z P -> Z P -> Z P -> PtZ
+jaddHrZ (_, _, pz) (_, _, qz) z1z1 z2z2 u1 s1 h r1 = (x3, y3, z3)
+  where
+    h2 = zadd h h
+    i = zsq h2
+    j = zmul h i
+    r = zadd r1 r1
+    v = zmul u1 i
+    rr = zsq r
+    x1 = zsub rr j
+    v2 = zadd v v
+    x3 = zsub x1 v2
+    vx = zsub v x3
+    y1 = zmul r vx
+    sj = zmul s1 j
+    sj2 = zadd sj sj
+    y3 = zsub y1 sj2
+    zs = zadd pz qz
+    zs2 = zsq zs
+    z1 = zsub zs2 z1z1
+    z2 = zsub z1 z2z2
+    z3 = zmul z2 h
+
+jaddPreZ : PtZ -> PtZ -> (Z P, Z P, Z P, Z P, Z P, Z P)
+jaddPreZ (px, py, pz) (qx, qy, qz) = (z1z1, z2z2, u1, s1, zsub u2 u1, zsub s2 s1)
+  where
+    z1z1 = zsq pz
+    z2z2 = zsq qz
+    u1 = zmul px z2z2
+    u2 = zmul qx z1z1
+    t1 = zmul py qz
+    s1 = zmul t1 z2z2
+    t2 = zmul qy pz
+    s2 = zmul t2 z1z1
+
+// add-2007-bl without the selections (for p, q not at infinity).
+jaddZ : PtZ -> PtZ -> PtZ
+jaddZ p q = jaddHrZ p q z1z1 z2z2 u1 s1 h r1
+  where (z1z1, z2z2, u1, s1, h, r1) = jaddPreZ p q
+
+jmaddHrZ : PtZ -> Z P -> Z P -> Z P -> PtZ
+jmaddHrZ (px, py, pz) z1z1 h r1 = (x3, y3, z3)
+  where
+    hh = zsq h
+    i2 = zadd hh hh
+    i = zadd i2 i2
+    j = zmul h i
+    r = zadd r1 r1
+    v = zmul px i
+    rr = zsq r
+    x1 = zsub rr j
+    v2 = zadd v v
+    x3 = zsub x1 v2
+    vx = zsub v x3
+    y1 = zmul r vx
+    yj = zmul py j
+    yj2 = zadd yj yj
+    y3 = zsub y1 yj2
+    zh = zadd pz h
+    zh2 = zsq zh
+    z1 = zsub zh2 z1z1
+    z3 = zsub z1 hh
+
+// madd-2007-bl without the selection (for p not at infinity), q affine.
+jmaddZ : PtZ -> (Z P, Z P) -> PtZ
+jmaddZ p (qx, qy) = jmaddHrZ p z1z1 h r1
+  where
+    (px, py, pz) = p
+    z1z1 = zsq pz
+    u2 = zmul qx z1z1
+    z3z = zmul pz z1z1
+    s2 = zmul qy z3z
+    h = zsub u2 px
+    r1 = zsub s2 py
+
+toJacZ : PtZ -> PtZ
+toJacZ (x, y, z) = (zmul x z, zmul y (zsq z), z)
+
+fromJacZ : PtZ -> PtZ
+fromJacZ (x, y, z) = (zmul x z, y, zmul (zsq z) z)
+
+/* -- the theorems ------------------------------------------------------------------- */
+
+// The field operations on canonical limbs, as the Z p operations named above.
+mulF : Fe -> Fe -> Bit
+mulF a b = (canon a /\ canon b) ==> (mv (fMul a b) == zmul (mv a) (mv b) /\ canon (fMul a b))
+
+sqrF : Fe -> Bit
+sqrF a = canon a ==> (mv (fSqr a) == zsq (mv a) /\ canon (fSqr a))
+
+addF : Fe -> Fe -> Bit
+addF a b = (canon a /\ canon b) ==> (mv (fAdd a b) == zadd (mv a) (mv b) /\ canon (fAdd a b))
+
+subF : Fe -> Fe -> Bit
+subF a b = (canon a /\ canon b) ==> (mv (fSub a b) == zsub (mv a) (mv b) /\ canon (fSub a b))
+
+// The formulas on canonical limbs are their Z p forms on the elements.
+jdblZp : Pt -> Bit
+jdblZp p = ptCanon p ==> (ptZ (jdblL p) == jdblZ (ptZ p) /\ ptCanon (jdblL p))
+
+// add-2007-bl, before the selections.
+jaddHrZp : Pt -> Pt -> Bit
+jaddHrZp p q = (ptCanon p /\ ptCanon q) ==> (ptZ out == jaddZ (ptZ p) (ptZ q) /\ ptCanon out)
+  where
+    (z1z1, z2z2, u1, s1, h, r1) = jaddPre p q
+    out = jaddHrL p q z1z1 z2z2 u1 s1 h r1
+
+// madd-2007-bl, before the selection.
+jmaddHrZp : Pt -> Pt -> Bit
+jmaddHrZp p q = (ptCanon p /\ canon q.0 /\ canon q.1) ==> (ptZ out == jmaddZ (ptZ p) (mv q.0, mv q.1) /\ ptCanon out)
+  where
+    (px, py, pz) = p
+    z1z1 = fSqr pz
+    h = fSub (fMul q.0 z1z1) px
+    r1 = fSub (fMul q.1 (fMul pz z1z1)) py
+    out = jmaddHrL p z1z1 h r1
+
+toJacZp : Pt -> Bit
+toJacZp p = ptCanon p ==> (ptZ (toJacL p) == toJacZ (ptZ p) /\ ptCanon (toJacL p))
+
+fromJacZp : Pt -> Bit
+fromJacZp p = ptCanon p ==> (ptZ (fromJacL p) == fromJacZ (ptZ p) /\ ptCanon (fromJacL p))
+
+// The selections: fx_is_zero is 1 exactly for zero limbs, and fx_select
+// takes src for the mask of 1 and keeps dst for that of 0.
+isZeroOK : Fe -> Bit
+isZeroOK a = isZeroL a == (if a == zero then 1 else 0)
+
+selectOK : Pt -> Pt -> Bit
+selectOK d s = selectL d s (maskL 1) == s /\ selectL d s (maskL 0) == d
+
+// fx_jadd, fx_jmadd and fx_jadd_complete in limbs: the formula, or the
+// other point when one is at infinity, or the doubling.
+jaddSel : Pt -> Pt -> Bit
+jaddSel p q = jaddL p q == (if q.2 == zero then p else if p.2 == zero then q else jaddHrL p q z1z1 z2z2 u1 s1 h r1)
+  where (z1z1, z2z2, u1, s1, h, r1) = jaddPre p q
+
+jmaddSel : Pt -> Pt -> Bit
+jmaddSel p q = jmaddL p q == (if p.2 == zero then q else jmaddHrL p z1z1 h r1)
+  where
+    (px, py, pz) = p
+    z1z1 = fSqr pz
+    h = fSub (fMul q.0 z1z1) px
+    r1 = fSub (fMul q.1 (fMul pz z1z1)) py
+
+jaddCompleteSel : Pt -> Pt -> Bit
+jaddCompleteSel p q = jaddCompleteL p q == (if h == zero /\ r1 == zero /\ p.2 != zero /\ q.2 != zero then jdblL p else jaddL p q)
+  where (_, _, _, _, h, r1) = jaddPre p q
+
+// In Z p: a canonical element is 0 exactly when its limbs are; through
+// R^-1 R = 1, 0's value, and a limb of value 0 being 0.
+canonZero : Fe -> Bit
+canonZero f = canon f ==> ((f == zero) == (mv f == 0))
+
+zBack : Z P -> Bit
+zBack x = zr x * cR == x
+
+zrZero : Bit
+zrZero = zr 0 == 0
+
+tiZero : [64] -> Bit
+tiZero x = (x == 0) == (ti x == 0)
+
+fzZero : Fe -> Bit
+fzZero f = (0 <= valN f /\ valN f < `P) ==> ((fz f == 0) == (valN f == 0))
+
+// The three steps of canonZero.
+zeroMv : Fe -> Bit
+zeroMv f = f == zero ==> mv f == 0
+
+mvZeroFz : Fe -> Bit
+mvZeroFz f = mv f == 0 ==> fz f == 0
+
+fzZeroLimbs : Fe -> Bit
+fzZeroLimbs f = (canon f /\ fz f == 0) ==> f == zero
+
+// fx_jadd and fx_jmadd on the elements.
+jaddZp : Pt -> Pt -> Bit
+jaddZp p q = (ptCanon p /\ ptCanon q) ==>
+    (ptZ (jaddL p q) == (if mv q.2 == 0 then ptZ p else if mv p.2 == 0 then ptZ q else jaddZ (ptZ p) (ptZ q))
+     /\ ptCanon (jaddL p q))
+
+jmaddZp : Pt -> Pt -> Bit
+jmaddZp p q = (ptCanon p /\ ptCanon q) ==>
+    (ptZ (jmaddL p q) == (if mv p.2 == 0 then ptZ q else jmaddZ (ptZ p) (mv q.0, mv q.1)) /\ ptCanon (jmaddL p q))

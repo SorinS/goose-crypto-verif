@@ -23,6 +23,7 @@
 // Build: none (Cryptol only; the C in proofs/p521_field.saw).
 
 include "p521_proof.saw";
+import "../specs/P521Point.cry" (zmul, zsq);
 import "../specs/P521Pow.cry";
 
 /* -- 1. a window on limbs ------------------------------------------------------------ */

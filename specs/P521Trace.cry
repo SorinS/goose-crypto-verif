@@ -1,0 +1,242 @@
+/*
+ * The point formulas of P521Point.cry a value at a time, for the proof
+ * that their limb forms compute their Z p forms (proofs/p521_point.saw):
+ * each formula's intermediate values in the order the C computes them,
+ * in limbs (fMul, fSqr, fAdd, fSub) and in Z p (zmul, zsq, zadd, zsub).
+ * Written out by scripts/p256_trace.py from the formulas' steps; the proof
+ * shows that they are P521Point.cry's (the *Out properties).
+ */
+module P521Trace where
+
+import P521Limbs
+import P521Proof (P, mv, canon)
+import P521Point
+
+jdblTr : Pt -> [24](Fe)
+jdblTr (x, y, z) = [delta, gamma, beta, xm, xp, a1, a2, alpha, b2, b4, b8, aa, x3, yz, yz2, z1, z3, g2, g4, g8a, g8, bx, ab, y3]
+  where
+    delta = fSqr z
+    gamma = fSqr y
+    beta = fMul x gamma
+    xm = fSub x delta
+    xp = fAdd x delta
+    a1 = fMul xm xp
+    a2 = fAdd a1 a1
+    alpha = fAdd a2 a1
+    b2 = fAdd beta beta
+    b4 = fAdd b2 b2
+    b8 = fAdd b4 b4
+    aa = fSqr alpha
+    x3 = fSub aa b8
+    yz = fAdd y z
+    yz2 = fSqr yz
+    z1 = fSub yz2 gamma
+    z3 = fSub z1 delta
+    g2 = fSqr gamma
+    g4 = fAdd g2 g2
+    g8a = fAdd g4 g4
+    g8 = fAdd g8a g8a
+    bx = fSub b4 x3
+    ab = fMul alpha bx
+    y3 = fSub ab g8
+
+jdblTrZ : PtZ -> [24](Z P)
+jdblTrZ (x, y, z) = [delta, gamma, beta, xm, xp, a1, a2, alpha, b2, b4, b8, aa, x3, yz, yz2, z1, z3, g2, g4, g8a, g8, bx, ab, y3]
+  where
+    delta = zsq z
+    gamma = zsq y
+    beta = zmul x gamma
+    xm = zsub x delta
+    xp = zadd x delta
+    a1 = zmul xm xp
+    a2 = zadd a1 a1
+    alpha = zadd a2 a1
+    b2 = zadd beta beta
+    b4 = zadd b2 b2
+    b8 = zadd b4 b4
+    aa = zsq alpha
+    x3 = zsub aa b8
+    yz = zadd y z
+    yz2 = zsq yz
+    z1 = zsub yz2 gamma
+    z3 = zsub z1 delta
+    g2 = zsq gamma
+    g4 = zadd g2 g2
+    g8a = zadd g4 g4
+    g8 = zadd g8a g8a
+    bx = zsub b4 x3
+    ab = zmul alpha bx
+    y3 = zsub ab g8
+
+// Value i of the trace, on canonical inputs, stands for value i in Z p.
+jdblAt : Pt -> [8] -> Bit
+jdblAt p i = (ptCanon p) ==> (mv (t @ i) == tz @ i /\ canon (t @ i))
+  where
+    t = jdblTr p
+    tz = jdblTrZ (ptZ p)
+
+jdblOut : Pt -> Bit
+jdblOut p = jdblL p == (t @ 12, t @ 23, t @ 16) where t = jdblTr p
+
+jdblOutZ : PtZ -> Bit
+jdblOutZ p = jdblZ p == (t @ 12, t @ 23, t @ 16) where t = jdblTrZ p
+
+jaddTr : Pt -> Pt -> [29](Fe)
+jaddTr (px, py, pz) (qx, qy, qz) = [z1z1, z2z2, u1, u2, t1, s1, t2, s2, h, r1, h2, i, j, r, v, rr, x1, v2, x3, vx, y1, sj, sj2, y3, zs, zs2, zd1, zd2, z3]
+  where
+    z1z1 = fSqr pz
+    z2z2 = fSqr qz
+    u1 = fMul px z2z2
+    u2 = fMul qx z1z1
+    t1 = fMul py qz
+    s1 = fMul t1 z2z2
+    t2 = fMul qy pz
+    s2 = fMul t2 z1z1
+    h = fSub u2 u1
+    r1 = fSub s2 s1
+    h2 = fAdd h h
+    i = fSqr h2
+    j = fMul h i
+    r = fAdd r1 r1
+    v = fMul u1 i
+    rr = fSqr r
+    x1 = fSub rr j
+    v2 = fAdd v v
+    x3 = fSub x1 v2
+    vx = fSub v x3
+    y1 = fMul r vx
+    sj = fMul s1 j
+    sj2 = fAdd sj sj
+    y3 = fSub y1 sj2
+    zs = fAdd pz qz
+    zs2 = fSqr zs
+    zd1 = fSub zs2 z1z1
+    zd2 = fSub zd1 z2z2
+    z3 = fMul zd2 h
+
+jaddTrZ : PtZ -> PtZ -> [29](Z P)
+jaddTrZ (px, py, pz) (qx, qy, qz) = [z1z1, z2z2, u1, u2, t1, s1, t2, s2, h, r1, h2, i, j, r, v, rr, x1, v2, x3, vx, y1, sj, sj2, y3, zs, zs2, zd1, zd2, z3]
+  where
+    z1z1 = zsq pz
+    z2z2 = zsq qz
+    u1 = zmul px z2z2
+    u2 = zmul qx z1z1
+    t1 = zmul py qz
+    s1 = zmul t1 z2z2
+    t2 = zmul qy pz
+    s2 = zmul t2 z1z1
+    h = zsub u2 u1
+    r1 = zsub s2 s1
+    h2 = zadd h h
+    i = zsq h2
+    j = zmul h i
+    r = zadd r1 r1
+    v = zmul u1 i
+    rr = zsq r
+    x1 = zsub rr j
+    v2 = zadd v v
+    x3 = zsub x1 v2
+    vx = zsub v x3
+    y1 = zmul r vx
+    sj = zmul s1 j
+    sj2 = zadd sj sj
+    y3 = zsub y1 sj2
+    zs = zadd pz qz
+    zs2 = zsq zs
+    zd1 = zsub zs2 z1z1
+    zd2 = zsub zd1 z2z2
+    z3 = zmul zd2 h
+
+// Value i of the trace, on canonical inputs, stands for value i in Z p.
+jaddAt : Pt -> Pt -> [8] -> Bit
+jaddAt p q i = (ptCanon p /\ ptCanon q) ==> (mv (t @ i) == tz @ i /\ canon (t @ i))
+  where
+    t = jaddTr p q
+    tz = jaddTrZ (ptZ p) (ptZ q)
+
+jaddOut : Pt -> Pt -> Bit
+jaddOut p q = jaddHrL p q z1z1 z2z2 u1 s1 h r1 == (t @ 18, t @ 23, t @ 28)
+  where
+    (z1z1, z2z2, u1, s1, h, r1) = jaddPre p q
+    t = jaddTr p q
+
+jaddOutZ : PtZ -> PtZ -> Bit
+jaddOutZ p q = jaddZ p q == (t @ 18, t @ 23, t @ 28) where t = jaddTrZ p q
+
+jmaddTr : Pt -> Pt -> [25](Fe)
+jmaddTr (px, py, pz) (qx, qy, _) = [z1z1, u2, z3z, s2, h, r1, hh, i2, i, j, r, v, rr, x1, v2, x3, vx, y1, yj, yj2, y3, zh, zh2, zd1, z3]
+  where
+    z1z1 = fSqr pz
+    u2 = fMul qx z1z1
+    z3z = fMul pz z1z1
+    s2 = fMul qy z3z
+    h = fSub u2 px
+    r1 = fSub s2 py
+    hh = fSqr h
+    i2 = fAdd hh hh
+    i = fAdd i2 i2
+    j = fMul h i
+    r = fAdd r1 r1
+    v = fMul px i
+    rr = fSqr r
+    x1 = fSub rr j
+    v2 = fAdd v v
+    x3 = fSub x1 v2
+    vx = fSub v x3
+    y1 = fMul r vx
+    yj = fMul py j
+    yj2 = fAdd yj yj
+    y3 = fSub y1 yj2
+    zh = fAdd pz h
+    zh2 = fSqr zh
+    zd1 = fSub zh2 z1z1
+    z3 = fSub zd1 hh
+
+jmaddTrZ : PtZ -> (Z P, Z P) -> [25](Z P)
+jmaddTrZ (px, py, pz) (qx, qy) = [z1z1, u2, z3z, s2, h, r1, hh, i2, i, j, r, v, rr, x1, v2, x3, vx, y1, yj, yj2, y3, zh, zh2, zd1, z3]
+  where
+    z1z1 = zsq pz
+    u2 = zmul qx z1z1
+    z3z = zmul pz z1z1
+    s2 = zmul qy z3z
+    h = zsub u2 px
+    r1 = zsub s2 py
+    hh = zsq h
+    i2 = zadd hh hh
+    i = zadd i2 i2
+    j = zmul h i
+    r = zadd r1 r1
+    v = zmul px i
+    rr = zsq r
+    x1 = zsub rr j
+    v2 = zadd v v
+    x3 = zsub x1 v2
+    vx = zsub v x3
+    y1 = zmul r vx
+    yj = zmul py j
+    yj2 = zadd yj yj
+    y3 = zsub y1 yj2
+    zh = zadd pz h
+    zh2 = zsq zh
+    zd1 = zsub zh2 z1z1
+    z3 = zsub zd1 hh
+
+// Value i of the trace, on canonical inputs, stands for value i in Z p.
+jmaddAt : Pt -> Pt -> [8] -> Bit
+jmaddAt p q i = (ptCanon p /\ canon q.0 /\ canon q.1) ==> (mv (t @ i) == tz @ i /\ canon (t @ i))
+  where
+    t = jmaddTr p q
+    tz = jmaddTrZ (ptZ p) (mv q.0, mv q.1)
+
+jmaddOut : Pt -> Pt -> Bit
+jmaddOut p q = jmaddHrL p z1z1 h r1 == (t @ 15, t @ 20, t @ 24)
+  where
+    (px, py, pz) = p
+    z1z1 = fSqr pz
+    h = fSub (fMul q.0 z1z1) px
+    r1 = fSub (fMul q.1 (fMul pz z1z1)) py
+    t = jmaddTr p q
+
+jmaddOutZ : PtZ -> (Z P, Z P) -> Bit
+jmaddOutZ p q = jmaddZ p q == (t @ 15, t @ 20, t @ 24) where t = jmaddTrZ p q
+
