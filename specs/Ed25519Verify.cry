@@ -11,7 +11,7 @@
 module Ed25519Verify where
 
 import X25519Limbs
-import Ed25519Point (Ext, edCached, edAddP1P1, edSubP1P1, edToP2, edDblP1P1, edToP3, edDbl)
+import Ed25519Point (Ext, edCached, edAddP1P1, edToP3, edDbl)
 import Ed25519Mul (feNeg, feOneL, feZeroL)
 import Ed25519Rfc
 import Ed25519Codec (edDecodeL, feEq, edEncodeL)
@@ -78,18 +78,3 @@ strictL bn pk msg sig = key.2 /\ ~ key.3 /\ dR.0 /\ ~ smallOrderL dR.1 /\ ctLt (
     dR = edDecodeL r
     k = edReduceL (hash512I (r # key.0 # msg))
     q = skipFrom key.1 bn (nafL k 5) (nafL s 8) 255
-
-/* -- the cofactored check, full size ---------------------------------------------------------- */
-
-// ed_check_full_vartime(k, neg_a, r, s): [8]([S] B - [k] A - R) is the
-// neutral element, as the C computes it: the double multiplication, R
-// subtracted (as a cached point), three doublings, and the test X = 0,
-// Y = T on the last one's completed coordinates.
-fullL : [960][64] -> [8]Ext -> Ext -> [32][8] -> [32][8] -> Bit
-fullL bn tab r kb sb = feToBytes e8.0 == zero /\ feEq e8.1 e8.3
-  where
-    q = skipFrom tab bn (nafL kb 5) (nafL sb 8) 255
-    e = edToP2 (edSubP1P1 q (edCached r))
-    e2 = edToP2 (edDblP1P1 e)
-    e4 = edToP2 (edDblP1P1 e2)
-    e8 = edDblP1P1 e4

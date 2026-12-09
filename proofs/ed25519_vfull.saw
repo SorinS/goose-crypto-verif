@@ -2,7 +2,7 @@
 // goose-crypto's ed_check_full_vartime (bignum/ed25519.goose), [8]([S] B
 // - [k] A - R) = O with full-size k and S, which ed_verify_key_dom falls
 // back to when ed_halves_vartime's reduction does not finish, returns
-// specs/Ed25519Verify.cry's fullL: ed_double_mul_tab_vartime's result
+// specs/Ed25519VerifyFull.cry's fullL: ed_double_mul_tab_vartime's result
 // less R (ed_cached, ed_sub_p1p1), doubled three times, tested for the
 // neutral element in completed coordinates. For any table of eight
 // EdCached points, any point R, k and s below 2^255.
@@ -23,6 +23,7 @@
 include "ed25519_verify.saw";
 import "../specs/Ed25519Naf.cry" (nafL);
 import "../specs/Ed25519Straus.cry" (skipFrom);
+import "../specs/Ed25519VerifyFull.cry";
 
 let s1 t = llvm_alloc_aligned 1 t;
 let p2t = "struct.bignum_EdP2_g6";
@@ -87,4 +88,4 @@ let f_un = ["skipFrom", "nafL", "edCached", "edSubP1P1", "edToP2", "edDblP1P1", 
 vfull <- cstep "ed_check_full_vartime" (llvm_verify md "bignum_ed_check_full_vartime_g6" [sdm, vcached, vsubp, vtop2, vdblp, dfto, dfeq, dmemcmp] true full_spec
     (do { unfolding ["fullL"]; w4_unint_z3 f_un; }));
 
-print "Proved: the C of ed_check_full_vartime returns fullL (Ed25519Verify.cry) for any table, any R, k and s below 2^255 (given mulInt, memcmp and ed_double_mul_tab_vartime as proofs/ed25519_straus_skip.saw proves it)";
+print "Proved: the C of ed_check_full_vartime returns fullL (Ed25519VerifyFull.cry) for any table, any R, k and s below 2^255 (given mulInt, memcmp and ed_double_mul_tab_vartime as proofs/ed25519_straus_skip.saw proves it)";
