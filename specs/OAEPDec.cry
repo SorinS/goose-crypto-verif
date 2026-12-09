@@ -1,0 +1,27 @@
+/*
+ * RSAES-OAEP decryption inverts encryption (RFC 8017 §7.1): for a valid
+ * RSA-2048 key, the ciphertext C = I2OSP (OS2IP (EM)^e mod n, 256) of a
+ * message's encoding EM (OAEP.cry's oaepEmC, which proofs/rsa_oaep.saw
+ * shows is §7.1.1's) meets what proofs/rsa_oaep_dec.saw's C proof of
+ * rsa_decrypt_oaep asks of a ciphertext: it is below n, the checked
+ * private operation's result on it (RSAPriv.cry's privC) is EM, and its
+ * check passes. So rsa_decrypt_oaep returns the message.
+ */
+module OAEPDec where
+
+import Poly1305Proof (ti)
+import MontExpProof (val32, powMod)
+import CtLimbs (ctLt)
+import RSAOps (limbsFromBe, beFromLimbs)
+import RSAPriv (privC, privPre)
+import OAEP (oaepEmC)
+
+oaepRoundTrip : {mLen} (fin mLen, 190 >= mLen) =>
+                [64][32] -> [64][32] -> [32][32] -> [32][32] -> [32][32] -> [32][32] -> [32][32] -> [32][32] -> [32][32]
+                -> [256][8] -> [mLen][8] -> [32][8] -> [64][32] -> [64][32] -> [64][32] -> Bit
+oaepRoundTrip n r2 p q dp dq qinv r2p r2q ct msg seed r ri d =
+    (n ! 0 @ 0 /\ privPre n r2 p q dp dq qinv r2p r2q (limbsFromBe`{64} ct) r ri d
+     /\ ti (join ct) == powMod (ti (join (oaepEmC msg seed))) ([65537] : [1][32]) (val32 n))
+    ==> ((beFromLimbs res.0 : [256][8]) == oaepEmC msg seed /\ res.1 == 1 /\ ctLt (limbsFromBe`{64} ct) n == 1)
+  where
+    res = privC n [65537] r2 p q dp dq qinv r2p r2q (limbsFromBe`{64} ct) r ri

@@ -14,11 +14,13 @@
 //   constants, so that the C's scan for 0x01 computes the message's start as
 //   a number.
 //
-// That the private operation's result is c^d mod n is privI (proofs/
-// rsa_private.saw); that oaepEmC is RFC 8017's EME-OAEP encoding is
-// proofs/rsa_oaep.saw's em_eq. So decryption inverts proofs/rsa_oaep.saw's
-// encryption: for C = RSAES-OAEP-ENCRYPT (M), c^d mod n is EM and this
-// returns M.
+// And decryption inverts encryption (part 2, OAEPDec.cry's oaepRoundTrip):
+// for a valid key, the ciphertext I2OSP (OS2IP (EM)^e mod n, 256) that
+// RSAES-OAEP-ENCRYPT makes of a message (proofs/rsa_oaep.saw: oaepEmC is
+// RFC 8017's EME-OAEP encoding) is such a ciphertext: below n, its private
+// operation's result EM, the check passing, from proofs/rsa_private.saw's
+// privI and rsaInverse ((x^e)^d = x mod n), cited. What the C returns for
+// other ciphertexts (false, in constant time) is not proved here.
 //
 // Build: GOOSE_FLAGS="--no-inline-fns -O0" scripts/bitcode.sh rsa
 
@@ -162,4 +164,65 @@ let dec_c l = do {
 };
 dec <- for mlens dec_c;
 
-print "Proved: the C of rsa_decrypt_oaep for RSA-2048 keys with their primes (e = 65537, constants cached), SHA-256 and MGF1-SHA-256, the empty label, returns the message, at lengths 0, 32 and 190, for a ciphertext below n whose private-operation result is the message's EME-OAEP encoding (oaepEmC) and passes its check, for the draws rsa_private.saw assumes, given the CPU queries and ct_barrier_u32";
+/* -- part 2: decryption inverts encryption ----------------------------------------------- */
+
+import "../specs/OAEPDec.cry";
+import "../specs/RSAPriv.cry" (rsaInverse);
+
+// For C = I2OSP (OS2IP (EM)^e mod n, 256), EM a message's encoding, and a
+// valid key, the C proof's preconditions hold (OAEPDec.cry's
+// oaepRoundTrip): the private operation's result is C^d = (EM^e)^d = EM
+// (proofs/rsa_private.saw's privI and rsaInverse, cited), EM being below n.
+priv_i <- cite "proofs/rsa_private.saw: privI" {{ \nn r2 p q dp dq qinv r2p r2q c r ri d -> privI nn r2 p q dp dq qinv r2p r2q c r ri d }};
+inv_ed <- cite "proofs/rsa_private.saw: rsaInverse, 1024-bit primes, exponents of 1 and 64 limbs"
+    {{ \(p : [1024]) q qinv nn x (e1 : [1][32]) (e2 : [64][32]) -> rsaInverse p q qinv nn x e1 e2 }};
+vw32 <- val_wide 32;
+vw64 <- val_wide 64;
+lt2048 <- lt_i 2048;
+sb32 <- start_bv 32;
+st32 <- start_i 32 sb32 vw32;
+sb64 <- start_bv 64;
+st64 <- start_i 64 sb64 vw64;
+lb <- step "the bytes as limbs, one number" (w4_unint_z3 []) {{ \(x : [256][8]) -> limbsBV`{64} x }};
+bb <- step "the limbs as bytes, one number" (w4_unint_z3 []) {{ \(r : [64][32]) -> bytesBV r }};
+ltbv <- step "ct_lt is the comparison, 64 limbs" bwz {{ \(a : [64][32]) b -> ctLtBV a b }};
+v65537 <- step "e's value" (do { unfolding ["val32", "ti"]; w4_unint_z3 []; }) {{ val32 ([65537] : [1][32]) == 65537 }};
+inj2048 <- step "a 2048-bit number is its value" (do { unfolding ["ti"]; w4_unint_z3 []; }) {{ \(x : [2048]) y -> (x == y) == (ti x == ti y) }};
+nonneg <- step "a 2048-bit number's value is not negative" (do { unfolding ["ti"]; w4_unint_z3 []; }) {{ \(x : [2048]) -> 0 <= ti x }};
+let round_trip l = do {
+    bl <- step (str_concat "EM is below a 2048-bit n, message bytes: " (show l)) (do {
+        unfolding ["oaepBelow", "oaepEmC", "wide"];
+        w4_unint_bitwuzla ["hashI", "mgf1C"];
+      }) {{ \n (msg : [l][8]) seed -> oaepBelow n msg seed }};
+    step (str_concat "decryption's preconditions hold of an encryption, message bytes: " (show l)) (do {
+        nn <- goal_intro "n"; r2 <- goal_intro "r2"; p <- goal_intro "p"; q <- goal_intro "q"; dp <- goal_intro "dp"; dq <- goal_intro "dq";
+        qinv <- goal_intro "qinv"; r2p <- goal_intro "r2p"; r2q <- goal_intro "r2q"; ct <- goal_intro "ct"; msg <- goal_intro "msg";
+        seed <- goal_intro "seed"; r <- goal_intro "r"; ri <- goal_intro "ri"; d <- goal_intro "d";
+        let c = {{ limbsFromBe`{64} ct }};
+        let em = {{ oaepEmC`{l} msg seed }};
+        let x = {{ ti (join (oaepEmC`{l} msg seed)) }};
+        let out = {{ (privC nn [65537] r2 p q dp dq qinv r2p r2q (limbsFromBe`{64} ct) r ri).0 }};
+        goal_insert_and_specialize priv_i [nn, r2, p, q, dp, dq, qinv, r2p, r2q, c, r, ri, d];
+        goal_insert_and_specialize bl [nn, msg, seed];
+        goal_insert_and_specialize lt2048 [{{ join em }}, {{ wide nn }}];
+        goal_insert_and_specialize lt2048 [{{ wide c }}, {{ wide nn }}];
+        goal_insert_and_specialize ltbv [c, nn];
+        goal_insert_and_specialize lb [ct];
+        goal_insert_and_specialize bb [out];
+        for [c, nn, out] (\v -> goal_insert_and_specialize vw64 [v]);
+        for [p, q] (\v -> goal_insert_and_specialize vw32 [v]);
+        for [p, q] (\v -> goal_insert_and_specialize st32 [v]);
+        goal_insert_and_specialize st64 [nn];
+        goal_insert_and_specialize inv_ed [{{ wide p }}, {{ wide q }}, {{ val32 qinv }}, {{ val32 nn }}, x, {{ [65537] : [1][32] }}, d];
+        goal_insert v65537;
+        goal_insert_and_specialize nonneg [{{ join em }}];
+        goal_insert_and_specialize mod_reduced [x, {{ val32 nn }}];
+        goal_insert_and_specialize inj2048 [{{ join (beFromLimbs out : [256][8]) }}, {{ join em }}];
+        unfolding ["oaepRoundTrip", "privI", "privPre", "rsaInverse", "oaepBelow", "ltI", "limbsBV", "bytesBV", "ctLtBV", "valWide", "startI", "modReduced"];
+        beta_reduce_goal;
+        w4_unint_z3 ["ti", "val32", "wide", "modI", "powMod", "privC", "oaepEmC", "limbsFromBe", "beFromLimbs", "ctLt", "isPrime"];
+      }) {{ \nn r2 p q dp dq qinv r2p r2q ct (msg : [l][8]) seed r ri d -> oaepRoundTrip nn r2 p q dp dq qinv r2p r2q ct msg seed r ri d }};
+};
+rt <- for mlens round_trip;
+
+print "Proved: the C of rsa_decrypt_oaep for RSA-2048 keys with their primes (e = 65537, constants cached), SHA-256 and MGF1-SHA-256, the empty label, returns the message, at lengths 0, 32 and 190, for a ciphertext below n whose private-operation result is the message's EME-OAEP encoding (oaepEmC) and passes its check, and the ciphertext I2OSP (OS2IP (EM)^e mod n, 256) of a valid key is such a ciphertext (oaepRoundTrip: decryption inverts encryption), for the draws rsa_private.saw assumes, given its cited privI and rsaInverse and what they rest on, the CPU queries and ct_barrier_u32";
