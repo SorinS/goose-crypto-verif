@@ -1,0 +1,48 @@
+/*
+ * goose-crypto's AES and AES-GCM forms (AesImpl.cry, GcmImpl.cry) against
+ * cryptol-specs' AES and GCM by evaluation, on FIPS 197's example key
+ * expansions and cipher (Appendices A, C) and on random inputs
+ * (AesGcmCheck.icry): a test of the forms, not a proof (the proofs are
+ * proofs/aes_fips.saw and proofs/gcm_fips.saw).
+ */
+module AesGcmCheck where
+
+import AesImpl
+import GcmImpl
+import Primitive::Symmetric::Cipher::Block::AES::Instantiations::AES128 as A128
+import Primitive::Symmetric::Cipher::Block::AES::Instantiations::AES192 as A192
+import Primitive::Symmetric::Cipher::Block::AES::Instantiations::AES256 as A256
+import Primitive::Symmetric::Cipher::Authenticated::GCM::Instantiations::AES128_GCM as G
+import Primitive::Symmetric::Cipher::Authenticated::GCM::Instantiations::AES256_GCM as G256
+
+// FIPS 197 Appendix C.1 and C.3.
+fips197C1 = join (encryptBlock`{4} (split 0x000102030405060708090a0b0c0d0e0f) (split 0x00112233445566778899aabbccddeeff))
+              == 0x69c4e0d86a7b0430d8cdb78070b4c55a
+fips197C3 = join (encryptBlock`{8} (split 0x000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f)
+                                   (split 0x00112233445566778899aabbccddeeff))
+              == 0x8ea2b7ca516745bfeafc49904b496089
+
+t128 (k : [16][8]) (b : [16][8]) = join (encryptBlock k b) == A128::encrypt (join k) (join b) /\ join (decryptBlock k b) == A128::decrypt (join k) (join b)
+t192 (k : [24][8]) (b : [16][8]) = join (encryptBlock k b) == A192::encrypt (join k) (join b) /\ join (decryptBlock k b) == A192::decrypt (join k) (join b)
+t256 (k : [32][8]) (b : [16][8]) = join (encryptBlock k b) == A256::encrypt (join k) (join b) /\ join (decryptBlock k b) == A256::decrypt (join k) (join b)
+
+gcm128 : {a, n} (fin a, width a <= 60, 8 * a <= 2^^64 - 1, fin n, width n <= 60, 8 * n <= 2^^39 - 256) => [16][8] -> [12][8] -> [a][8] -> [n][8] -> Bit
+gcm128 key nonce aad data = (join ct, join tag) == G::GCM_AE`{T=128} (join key) (join nonce) (join data) (join aad)
+                            /\ ok /\ pt == data
+  where sk = keySchedule`{4} key
+        (ct, tag) = gcmEncryptC`{10} sk (gcmInitHp sk) nonce aad data
+        (ok, pt) = gcmDecryptC`{10} sk (gcmInitHp sk) nonce aad ct tag
+
+gcm256 : {a, n} (fin a, width a <= 60, 8 * a <= 2^^64 - 1, fin n, width n <= 60, 8 * n <= 2^^39 - 256) => [32][8] -> [12][8] -> [a][8] -> [n][8] -> Bit
+gcm256 key nonce aad data = (join ct, join tag) == G256::GCM_AE`{T=128} (join key) (join nonce) (join data) (join aad)
+                            /\ ok /\ pt == data
+  where sk = keySchedule`{8} key
+        (ct, tag) = gcmEncryptC`{14} sk (gcmInitHp sk) nonce aad data
+        (ok, pt) = gcmDecryptC`{14} sk (gcmInitHp sk) nonce aad ct tag
+
+// A changed tag is refused, the output zero.
+gcmRefuse (key : [16][8]) nonce (aad : [13][8]) (data : [17][8]) (flip : [16][8]) =
+  flip == zero \/ (~ ok /\ pt == zero)
+  where sk = keySchedule`{4} key
+        (ct, tag) = gcmEncryptC`{10} sk (gcmInitHp sk) nonce aad data
+        (ok, pt) = gcmDecryptC`{10} sk (gcmInitHp sk) nonce aad ct (tag ^ flip)

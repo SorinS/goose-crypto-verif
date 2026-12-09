@@ -51,7 +51,14 @@ and PSS signing (RSASSA-PKCS1-V1_5-SIGN, RSASSA-PSS-SIGN), PSS
 verification (RSASSA-PSS-VERIFY) and OAEP encryption (RSAES-OAEP-ENCRYPT),
 the last three over MGF1 and SHA-256 as proved, and finite-field DH's
 exponentiation on bytes for a 2048-bit prime with 32-byte and 256-byte
-exponents: [Status](#status) lists what is proved and what is assumed.
+exponents; and AES-128, AES-192 and AES-256 (the bitsliced, fixsliced
+code: key schedule, encryption and decryption of a block, against FIPS
+197 for every key and block), AES-GCM with AES-128 and AES-256 (GHASH's
+table-free multiplication, GCM encryption and decryption with its tag
+check, against SP 800-38D at TLS record lengths, 12-byte nonces) and
+AES-CTR (against SP 800-38A at whole-block lengths), on a CPU without
+AES or carry-less multiply instructions: [Status](#status) lists what
+is proved and what is assumed.
 
 ## Layout
 
@@ -126,6 +133,17 @@ exponents: [Status](#status) lists what is proved and what is assumed.
     they compute mod p = 2^255 - 19 (in integers and in Z p, with the limb
     bounds each accepts and returns), the chain in Z p, and the lemmas the
     proof goes through.
+  - `AesImpl.cry`: AES as goose-crypto computes it, bitsliced and
+    fixsliced (the S-box circuit, the layouts, the rounds, the key
+    schedule's planes). `AesProof.cry`: `phi`, the planes as four FIPS 197
+    states, the rounds written out over it, and the lemmas that take them
+    to cryptol-specs' AES. `GcmImpl.cry`: AES-GCM and the counter mode as
+    goose-crypto computes them (GHASH from integer multiplies by lanes,
+    Karatsuba, aggregated reduction). `GcmProof.cry`: GHASH's pieces in
+    SP 800-38D's terms (carry-less products, the product of blocks,
+    Horner's rule) and the GCM statements; `GcmCopy.cry`: cryptol-specs'
+    GCM copied (its GHASH, product and GCTR are private there).
+    `AesGcmCheck.cry`: the forms against cryptol-specs by evaluation.
   - `P256Limbs.cry`: P-256's field arithmetic as goose-crypto computes it
     in four 64-bit limbs in Montgomery form (R = 2^256): the product's
     rows, the square's cross products, doubling and squares, the four
@@ -440,6 +458,14 @@ an override:
 | RSA OAEP encryption | `rsa_encrypt_oaep_with_seed` (SHA-256, MGF1-SHA-256, the empty label, the seed given) at message lengths 0, 32 and 190 for RSA-2048 keys with e = 65537 and r2 cached, with `hash_bits`, `mgf1` (both directions), `rsa_public_op_ct` (proved again at its stacks, its assertion that EM is below n never failing) (`proofs/rsa_oaep.saw`) | `OAEP.cry`'s `oaepEncryptC`, and that is RFC 8017 §7.1.1's RSAES-OAEP-ENCRYPT over cryptol-specs' SHA-256 (`oaepEncrypt`), from `rsaPublicI` (cited) and SHA-256 at 0, 36 and 227 bytes as above | 2 min (Linux) |
 | Finite-field DH, full-length exponents | `ffdh_modexp` as above with a 256-byte exponent, the dispatcher at 64 limbs and the kernel at 32 64-bit limbs with a 64-limb exponent (its C again for `build/rsa.bc`) (`proofs/ffdh_full.saw`) | as above | about 9 h (Linux; running at writing) |
 | `mulInt` | Poly1305Proof.cry's `mulInt`: a 64 x 64 product's integer value (`proofs/mul_int.saw`) | proved by SBV's z3 with `mul128` unfolded, in well under a second; the proofs that admit it can cite this file instead | 1 s |
+| AES-128, AES-192, AES-256 (C) | `aes_init` (16-, 24-, 32-byte keys), `aes_encrypt_block` and `aes_decrypt_block` (10, 12, 14 rounds) on goose-crypto's bitsliced, fixsliced code: `aes_sbox_n` (Boyar and Peralta's circuit, on u64 and u32 planes), `aes_ortho`, `aes_sub_word`, `aes_bitslice`, `aes_unbitslice`, `aes_shift_rows64`, `aes_shift_rows2`, `aes_rot64`, `aes_mix64`, `aes_inv_mix64`, `aes_inv_linear64`, `aes_inv_sbox64`, `aes_ark64`, `aes_round64`, `aes_inv_round64`, `aes_encrypt4`, `aes_decrypt4` (`harness/aes.goose`, `build/aes.bc`) | `AesImpl.cry`'s forms (`keySchedule`, `encryptBlockSk`, `decryptBlockSk`), on a CPU without AES instructions: `cpu::hardware_aes()` ASSUMED false (`proofs/aes.saw`) | 2 min 42 s (macOS; Linux 5 min 31 s) |
+| AES-128, AES-192, AES-256 (Cryptol level) | `keySchedule`, `encrypt4`/`decrypt4` on four blocks, `encryptBlockSk`/`decryptBlockSk` | cryptol-specs' FIPS 197 AES (`keyExpansion`, `encrypt`, `decrypt`) for every key and block: `AesProof.cry`'s `phi` reads the eight planes as four AES states; the S-box circuit is SubBytes ^ 0x63 and `aes_inv_sbox64` InvSubBytes of the state ^ 0x63, `aes_mix64` and `aes_inv_mix64` at k are (Inv)MixColumns between ShiftRows^k and its inverse (z3 on the planes); each round, on keys stored as `aes_init` stores them (shifted by ShiftRows^-u, 0x63 in every byte past round 0), is FIPS 197's round with the state kept ShiftRows^-u behind (rewriting, then z3 with the S-box uninterpreted); `aes_encrypt4` written out over its rounds is rewritten round by round into cryptol-specs' cipher written out; the key schedule's words are `keyExpansion`'s (the S-box circuit rewritten to SubWord) and its planes `fixKeys`'; no admit (`proofs/aes_fips.saw`) | 16 min 50 s (Linux) |
+| AES-GCM (C) | GHASH's pieces (`bmul64`, `rev64`, `ghash_acc`, `ghash_reduce`, `ghash_mul`, `ghash_set_power`), `ghash_update` at 0, 1, 13, 16, 17, 64, 65, 128, 129 bytes, `ctr_increment`, `aes_ctr_add` and `aes_ctr_xor` with GCM's inc32 at 0 to 129 bytes, `gcm_j0` (12-byte nonce), `gcm_ghash`, `gcm_mul_h`, `gcm_finish`, `gcm_init` (16- and 32-byte keys), and `gcm_encrypt`, `gcm_decrypt` (16-byte tag) for AES-128 and AES-256 at 11 (aad, data) lengths: (0, 0), (13, 0), (0, 1), (13, 1), (13, 16), (13, 17), (0, 64), (13, 64), (13, 65), (13, 128), (13, 129) bytes, over the AES overrides of `proofs/aes.saw` (included) | `GcmImpl.cry`'s forms (`gcmPowers`, `ghashUpdate`, `ctrXor`, `gcmEncryptC`, `gcmDecryptC`: on a tag mismatch false and the data zeroed), on a CPU without AES or carry-less multiply instructions: `cpu::hardware_aes()` and `cpu::hardware_clmul()` ASSUMED false (so `gcm_bulk`'s kernel is not called; that it returns 0 then is proved), `ct_barrier_u32` ASSUMED to return its input (`proofs/gcm.saw`) | 7 min 43 s (Linux) |
+| AES-GCM (Cryptol level) | `gcmEncryptC`, `gcmDecryptC` on `gcm_init`'s state, AES-128 and AES-256, at the C's 11 lengths, 12-byte nonces, 16-byte tags | SP 800-38D's GCM-AE and GCM-AD (Algorithms 4, 5) as cryptol-specs writes them (`GcmCopy.cry`, its GHASH, product and GCTR private there; the copy is proved to be cryptol-specs' at each length, GCM_AD's (ok, P) its Some P / None). GHASH (`GcmProof.cry`): `bmul64`'s integer products are carry-less products (z3, a pair of 4-bit lanes at a time); `ghash_mul` on a power's operands is SP 800-38D's product (SAW's `rme`, Reed-Muller normal forms); the four-block aggregated reduction is a sum of four products (the accumulation and reduction linear) and, against `gcm_init`'s powers H, H H, (H H) H, ((H H) H) H, Horner's rule by GF(2^128)'s associativity and distributivity, both proved by `rme`, no admit; `ghash_update` at each length Horner's rule over the zero-padded blocks; AES through `aes_fips`' theorems (cited) (`proofs/gcm_fips.saw`) | 58 min 18 s (Linux) |
+| AES-CTR (C and Cryptol level) | `aes_ctr` (the 16-byte counter block incremented as a 128-bit big-endian number, `aes_ctr_add` with `cpu::add_carry`'s C) over `aes_ctr_xor`, AES-128 and AES-256, at 1, 15, 16, 17, 32, 64, 65, 80, 128 and 129 bytes | `GcmImpl.cry`'s `ctrXor` (C), and that is SP 800-38A §6.5 CTR encryption, cryptol-specs' `CTR::encrypt` (it takes whole blocks: the message zero-padded to whole blocks and the result cut to its length, SP 800-38A's rule for a partial last block), AES through `aes_fips`' theorems (cited) (`proofs/aes_ctr.saw`) | 7 min 7 s (macOS arm64; Linux 20 min 20 s) |
+| AES-CBC (C and Cryptol level) | `cbc_encrypt`, `cbc_decrypt` for an Aes key (`modes.goose`'s AES forms: `cbc_encrypt_impl` over `aes_encrypt_words`, a block at a time in lane 0; `cbc_decrypt_impl` over `aes_decrypt_n`, four blocks to a pass, the last pass's other lanes zero), AES-128 and AES-256, at 1 to 5 and 8 blocks | `ModesImpl.cry`'s `cbcEncC`, `cbcDecC` (C), and those are SP 800-38A §6.2 CBC encryption and decryption, cryptol-specs' `CBC::encrypt`, `CBC::decrypt`, AES through `aes_fips`' four-block theorems (cited) (`proofs/aes_cbc.saw`) | 6 min 30 s (macOS arm64; Linux 9 min 30 s) |
+| AES-GCM with other nonce sizes (C and Cryptol level) | `gcm_j0`'s GHASH branch, `gcm_encrypt`, `gcm_decrypt` with 8- and 16-byte nonces, AES-128 and AES-256, (aad, data) (0, 0) and (13, 17), over `gcm.saw`'s overrides (included) | `GcmNonce.cry`'s forms (C), and those are SP 800-38D's GCM-AE and GCM-AD with J0 = GHASH(IV ‖ 0 ‖ [len(IV)]₆₄) (`GCM_AEH`, `GCM_ADH`), proved to be cryptol-specs' at those lengths; GHASH and AES cited from `gcm_fips` and `aes_fips` (`proofs/gcm_nonce.saw`) | 6 min 36 s (macOS arm64, `gcm` included; Linux 15 min 27 s; 12 citations) |
+| AES-GCM one-shot (C) | `aes_gcm_seal` (the plaintext copied to the caller's data stack, `gcm_encrypt` on it, the tag appended) and `aes_gcm_open` (the key, nonce and length checks, the ciphertext copied, `gcm_decrypt`; refused, the result empty), 16- and 32-byte keys, 12-byte nonces, at `gcm.saw`'s 11 lengths | `gcmEncryptC` / `gcmDecryptC` on `gcm_init`'s state (`keySchedule`, `gcmInitHp`), the result's length and the stack's top; `gcm_fips` takes those to SP 800-38D (`proofs/gcm_seal.saw`; on a refusal, where the stack's top is left and what the region holds are not stated) | 2 min 59 s (macOS arm64, `gcm` included; Linux 8 min 16 s) |
 
 Each proof also shows that the function cannot reach the runtime's
 failures (bounds, asserts) on the inputs it covers.
@@ -844,8 +870,9 @@ pieces of ChaCha20, SHA-256, the SHA-512 family and SHA-1, and X25519's field ar
   other hashes, and HKDF over SHA-1, not proved.
 - **Every other algorithm:**
   BLAKE2, HMAC over other hashes, `hmac_sha512_3` and its fixed-size
-  callers (`hmac_sha384_48`, `hmac_sha512_64`) but at the lengths proved, HKDF's `_into` paths, CMAC, Poly1305; AES, GCM, Camellia, AES Key Wrap and the
-  legacy ciphers; scrypt, Argon2, bcrypt; X25519's
+  callers (`hmac_sha384_48`, `hmac_sha512_64`) but at the lengths proved, HKDF's `_into` paths, CMAC, Poly1305; AES-GCM at lengths and
+  nonce sizes other than those proved, AES's CFB, OFB and XTS, Camellia,
+  AES Key Wrap and the legacy ciphers; scrypt, Argon2, bcrypt; X25519's
   convenience wrappers (`x25519_base`, `x25519_keypair`, `x25519_shared`:
   each calls the proved `x25519`),
   Ed25519's signing at message lengths other than those proved in C,

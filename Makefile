@@ -25,13 +25,13 @@ export PATH := $(abspath $(SAW_HOME))/bin:$(PATH)
 endif
 SAW ?= saw
 
-QUICK := chacha20 sha256 sha256_hash sha256_hash_fips sha512 sha512_hash sha512_hash_fips sha1 sha1_hash sha1_hash_fips poly1305_fips keccak mlkem mlkem_cbd mlkem_rej x25519_field p256_field p256_point p256_pow p256_scalar p256_mul x25519_inv ed25519_point p256_prime p256_ecdh_fips mont mont_exp_pub mont_modexp mul_int ed25519_codec ed25519_codec_rfc ed25519_scalar p256_ninv p256_curve p256_ecdsa_sign_fips hmac_sha512_3 sha224_hash sha224_hash_fips sha256_blocks4 sha512_blocks4 chacha20_aead chacha20_aead_tls hkdf256 hkdf256_fips hkdf384 hkdf384_fips pbkdf2 pbkdf2_fips pbkdf2_sha1 pbkdf2_sha1_fips p384_field p384_point p384_pow p384_prime p384_curve p384_ninv p521_field
-SLOW := sha512_hash_lengths sha3 mlkem_hash mlkem_ntt mlkem_basemul mlkem_kpke mlkem_kpke_fips mlkem_kem mlkem_kem_fips x25519 ed25519_mul ed25519_group p256_smul p256_ecdh mont_rsa mont_exp mont_exp_rsa mont_exp_rsa_c mont_r2 rsa_public ffdh mont32 rsa_crt rsa_pkcs1 mont_rsa4k ed25519_sign_rfc ed25519_sign_rfc2 ed25519_sign_rfc3 ed25519_sign_rfc4 ed25519_sign ed25519_verify p256_wnaf p256_mul2 p256_ecdsa p256_wnaf_value p256_ecdsa_fips rsa_private ffdh_full rsa_sign rsa_pss rsa_pss_sign rsa_oaep p256_ecdsa_sign p384_mul p384_smul p384_ecdh p384_ecdh_fips
+QUICK := chacha20 sha256 sha256_hash sha256_hash_fips sha512 sha512_hash sha512_hash_fips sha1 sha1_hash sha1_hash_fips poly1305_fips keccak mlkem mlkem_cbd mlkem_rej x25519_field p256_field p256_point p256_pow p256_scalar p256_mul x25519_inv ed25519_point p256_prime p256_ecdh_fips mont mont_exp_pub mont_modexp mul_int ed25519_codec ed25519_codec_rfc ed25519_scalar p256_ninv p256_curve p256_ecdsa_sign_fips hmac_sha512_3 sha224_hash sha224_hash_fips sha256_blocks4 sha512_blocks4 chacha20_aead chacha20_aead_tls hkdf256 hkdf256_fips hkdf384 hkdf384_fips pbkdf2 pbkdf2_fips pbkdf2_sha1 pbkdf2_sha1_fips p384_field p384_point p384_pow p384_prime p384_curve p384_ninv p521_field aes
+SLOW := sha512_hash_lengths sha3 mlkem_hash mlkem_ntt mlkem_basemul mlkem_kpke mlkem_kpke_fips mlkem_kem mlkem_kem_fips x25519 ed25519_mul ed25519_group p256_smul p256_ecdh mont_rsa mont_exp mont_exp_rsa mont_exp_rsa_c mont_r2 rsa_public ffdh mont32 rsa_crt rsa_pkcs1 mont_rsa4k ed25519_sign_rfc ed25519_sign_rfc2 ed25519_sign_rfc3 ed25519_sign_rfc4 ed25519_sign ed25519_verify p256_wnaf p256_mul2 p256_ecdsa p256_wnaf_value p256_ecdsa_fips rsa_private ffdh_full rsa_sign rsa_pss rsa_pss_sign rsa_oaep p256_ecdsa_sign p384_mul p384_smul p384_ecdh p384_ecdh_fips aes_fips gcm gcm_fips aes_ctr aes_cbc gcm_nonce gcm_seal
 PROOFS := $(QUICK) $(SLOW)
 
 # The harnesses whose proofs need every function kept a function: built at
 # goose's -O0 as well as with --no-inline-fns.
-O0_HARNESSES := chacha20h ed25519 ed25519d kem0 p256 sha1h sha256h sha512h x25519 mont rsa hmac3h sha224h kdf kdf1 p384 p521
+O0_HARNESSES := chacha20h ed25519 ed25519d kem0 p256 sha1h sha256h sha512h x25519 mont rsa hmac3h sha224h kdf kdf1 p384 p521 aes
 
 .PHONY: help quick all list status bitcode clean $(PROOFS)
 
@@ -188,7 +188,15 @@ list:
 	row p384_mul         $(call group,p384_mul)         "15 min"     "P-384's scalar multiplications fx_mul_jac, fx_mul_base_jac (the comb) and the vartime additions (C) against their limb forms; the recodings exact"; \
 	row p384_smul        $(call group,p384_smul)        "21 min"     "P-384's fx_mul_jac and fx_mul_base_jac (Cryptol) are [s]P and [s]G in the group, given fermat, multiples, orderN"; \
 	row p384_ecdh        $(call group,p384_ecdh)        "10 min"     "P-384's ecdh_shared_into (C) against its Cryptol form, given mulInt and ct_barrier_u32"; \
-	row p384_ecdh_fips   $(call group,p384_ecdh_fips)   "6 min"     "P-384 ECDH (Cryptol) against SEC 1 / SP 800-56A with the key checks, given fermat, multiples, orderN"
+	row p384_ecdh_fips   $(call group,p384_ecdh_fips)   "6 min"     "P-384 ECDH (Cryptol) against SEC 1 / SP 800-56A with the key checks, given fermat, multiples, orderN"; \
+	row aes              $(call group,aes)              "3 min"    "AES-128/192/256's key schedule, block encryption and decryption (C, the bitsliced code) against their Cryptol forms, given the CPU query"; \
+	row aes_fips         $(call group,aes_fips)         "17 min"   "AES-128/192/256's key schedule, encryption and decryption (Cryptol, the bitsliced and fixsliced forms) against FIPS 197 (cryptol-specs)"; \
+	row gcm              $(call group,gcm)              "6 min"    "AES-GCM's GHASH, CTR, set-up, encryption and decryption (C) against their Cryptol forms, AES-128/256, TLS record lengths"; \
+	row gcm_fips         $(call group,gcm_fips)         "1 h"      "AES-GCM (Cryptol) against SP 800-38D's GCM-AE and GCM-AD (cryptol-specs), AES-128/256, 12-byte nonces, 16-byte tags"; \
+	row aes_ctr          $(call group,aes_ctr)          "7 min"    "AES-CTR (C, and Cryptol against SP 800-38A's CTR, cryptol-specs), AES-128/256, 1 to 129 bytes"; \
+	row aes_cbc          $(call group,aes_cbc)          "7 min"    "AES-CBC encryption and decryption (C, and Cryptol against SP 800-38A's CBC, cryptol-specs), AES-128/256, 1 to 5 and 8 blocks"; \
+	row gcm_nonce        $(call group,gcm_nonce)        "7 min"    "AES-GCM with 8- and 16-byte nonces (C, and Cryptol against SP 800-38D's GCM-AE/AD, cryptol-specs)"; \
+	row gcm_seal         $(call group,gcm_seal)         "3 min"    "AES-GCM's one-shot aes_gcm_seal and aes_gcm_open (C) against gcm_encrypt's and gcm_decrypt's forms on gcm_init's state"
 
 status:
 	@for p in $(PROOFS); do \

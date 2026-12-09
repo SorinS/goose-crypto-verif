@@ -25,6 +25,16 @@ Copyright Galois Inc., BSD 3-Clause (LICENSE, beside this file).
   `Primitive/Keyless/Hash/HashInterface.cry`) were added for
   `specs/P256EcdsaCheck.cry`, which tests P-256 ECDSA verification
   against it, from the same source.
+- FIPS 197's AES (`Primitive/Symmetric/Cipher/Block/AES/`: the
+  specification and its AES-128, AES-192 and AES-256 instantiations, with
+  `Common/GF28.cry`) and SP 800-38D's GCM
+  (`Primitive/Symmetric/Cipher/Authenticated/GCM/`: the specification and
+  its AES-128 and AES-256 instantiations, with the block-cipher interface
+  `Primitive/Symmetric/Cipher/Block/CipherInterface.cry` it imports) were
+  added for `proofs/aes_fips.saw` and `proofs/gcm_fips.saw`, and SP
+  800-38A's CTR and CBC (`Primitive/Symmetric/Cipher/Block/Modes/CTR.cry`,
+  `CBC.cry` and their AES-128 and AES-256 instantiations) for
+  `proofs/aes_ctr.saw` and `proofs/aes_cbc.saw`, from the same source.
 - `Primitive/Keyless/Hash/SHA2/Instantiations/SHA224.cry` was added for
   `specs/SHA224Hash.cry` (and `specs/HMAC_SHA224.cry`, which instantiates
   the HMAC specification with it), and
@@ -73,6 +83,21 @@ f0cce5030aab00944a67dfde02e187bae692ee091bd334c7378813acba36d7b2  Common/utils.c
 68fef469afe24b84c965db7f844dd3b5a67e7059080089afa81b76e87bd3652a  Primitive/Asymmetric/Signature/ECDSA/Instantiations/ECDSA_P256_SHA256.cry
 3f1aa6e8f0a8fd0e12a1868556f5a378fd622d56b594d7365cf74e774d524f14  Common/EC/ECInterface.cry
 9096d9f835b83fae4d00942f77face2c44ca6ab1d2fdb31676b1e955c5437ad8  Primitive/Keyless/Hash/HashInterface.cry
+edfc6a97028b93fbd8201119db1b72944ac5fe57127991c0c2f1f83d53663cf0  Common/GF28.cry
+1982808613be3da66c7a883ebd9bf286fb92b6d6a52022f14f885edad16fb7bb  Primitive/Symmetric/Cipher/Block/AES/Specification.cry
+c1836655f5421445161517644695053216f30aae36b5b0ffcdf25f2127ae092f  Primitive/Symmetric/Cipher/Block/AES/Instantiations/AES128.cry
+d549ed9fc52792e338180848036c2dcac6e5ffa6cb778d8d087690160acee188  Primitive/Symmetric/Cipher/Block/AES/Instantiations/AES192.cry
+064d74fbe020b18f2721ff4a2e9b60bbe48246647fc5a33c43a9c423cae6f9c2  Primitive/Symmetric/Cipher/Block/AES/Instantiations/AES256.cry
+38d9fa6a99c26e9c9b02abe281c6e5ce1c0b6e0a77d0e1acdb6bb6b189330307  Primitive/Symmetric/Cipher/Block/CipherInterface.cry
+c8d4868256952a8052785b15bc484cc8004fcf7d7590cbb5bac1e55d0c74eb36  Primitive/Symmetric/Cipher/Authenticated/GCM/Specification.cry
+18fbb15b3c5c85249171757e3c642a6894f905bca163c530a494daa5fd32c67f  Primitive/Symmetric/Cipher/Authenticated/GCM/Instantiations/AES128_GCM.cry
+08535e066719b7233dc70c41724886661ba602fca01c8f5893a44730c94f5e78  Primitive/Symmetric/Cipher/Authenticated/GCM/Instantiations/AES256_GCM.cry
+29dc2785d7bba56892fd74055caee3c6e40697eaef7f0ce3decdc840997efcac  Primitive/Symmetric/Cipher/Block/Modes/CTR.cry
+1f29bc5b7e536adb6a6d471ef3cd726ef2b020cb3cf49f2cbdc3bf4663408f5b  Primitive/Symmetric/Cipher/Block/Modes/Instantiations/AES128_CTR.cry
+b734fe1a9822c8204a8bfeb7559dae59db8fdab2b18d776b73f9859aa62e1dfa  Primitive/Symmetric/Cipher/Block/Modes/Instantiations/AES256_CTR.cry
+1dd994bac1ebf00d551293e750448f308a25abf76449e6de7eb0ae03f61cf849  Primitive/Symmetric/Cipher/Block/Modes/CBC.cry
+fb7cd53bbed27399f91997022ce9d4eabe5d356f3152caaa355940e792697f43  Primitive/Symmetric/Cipher/Block/Modes/Instantiations/AES128_CBC.cry
+1d7de3c44962e9dc87df1df67022f6e5a3d6cf82a6978f18e38390d22469b5b0  Primitive/Symmetric/Cipher/Block/Modes/Instantiations/AES256_CBC.cry
 53cccc7ab55b1fd7dc12e6667d68f84052bb1fbcb5036b8a9004f7dfa03fb4c4  Primitive/Keyless/Hash/SHA2/Instantiations/SHA224.cry
 0fc6011b29bc5be3862812196b71441a78b9a3c49719b744658fe06aab50e7be  Primitive/Symmetric/Cipher/Authenticated/ChaChaPolyCryptolIETF.md
 0d0aa8f6467f71555c11dd719b15da7591534e79558a1620de5eab8035991f79  Common/OptionUtils.cry

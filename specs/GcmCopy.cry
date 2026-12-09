@@ -1,0 +1,72 @@
+/*
+ * cryptol-specs' GCM (Primitive/Symmetric/Cipher/Authenticated/GCM/
+ * Specification.cry), copied: its GHASH, product, GCTR and inc are private
+ * there, so they are copied here as they are, public, with the block
+ * cipher (the interface's C::encrypt k) an argument `ciph` (CIPH_K), the
+ * 96-bit IV's J0 (the C takes 12-byte nonces) and GCM_AD's tag check
+ * returning (ok, P) rather than an Option. proofs/gcm_fips.saw proves this
+ * copy's GCM_AE and GCM_AD equal to cryptol-specs' (the same code, by
+ * evaluation) at the lengths it proves.
+ * Copyright (c) 2013-2025 Galois Inc., BSD 3-Clause (see cryptol-specs'
+ * LICENSE).
+ */
+module GcmCopy where
+
+type constraint ValidAAD AAD = (width AAD <= 64, AAD % 8 == 0)
+type constraint ValidText P = (fin P, P <= 2^^39 - 256, P % 8 == 0)
+
+// GCM-AE (Algorithm 4) with a 96-bit IV and a 128-bit tag.
+GCM_AE : { len_C, len_A } (ValidText len_C, ValidAAD len_A)
+ => ([128] -> [128]) -> [96] -> [len_C] -> [len_A] -> ([len_C], [128])
+GCM_AE CIPHk iv p a = (C, T)
+  where
+    H = CIPHk 0
+    J0 = define_J0 iv
+    C = GCTR CIPHk (inc`{32} J0) p
+    type u = len_C %^ 128
+    type v = len_A %^ 128
+    S = GHASH`{len_A /^ 128 + len_C /^ 128 + 1}
+            H (a # (0 : [v]) # C # (0 : [u]) # (`len_A : [64]) # (`len_C : [64]))
+    T = MSB`{128} (GCTR CIPHk J0 S)
+
+// GCM-AD (Algorithm 5), the same: (True, P) when the tag matches.
+GCM_AD : { len_C, len_A } (ValidText len_C, ValidAAD len_A)
+ => ([128] -> [128]) -> [96] -> [len_C] -> [len_A] -> [128] -> (Bit, [len_C])
+GCM_AD CIPHk iv ct aad tag = (tag == T', P)
+  where
+    H = CIPHk 0
+    J0 = define_J0 iv
+    P = GCTR CIPHk (inc`{32} J0) ct
+    type u = len_C %^ 128
+    type v = len_A %^ 128
+    S = GHASH`{len_A /^ 128 + len_C /^ 128 + 1}
+            H (aad # (0 : [v]) # ct # (0 : [u]) # (`len_A : [64]) # (`len_C : [64]))
+    T' = MSB`{128} (GCTR CIPHk J0 S)
+
+// define_J0 for len_IV = 96.
+define_J0 : [96] -> [128]
+define_J0 iv = iv # (0 : [31]) # (1 : [1])
+
+// The product of blocks (§6.3), cryptol-specs' `•`, named `dot` here.
+dot : [128] -> [128] -> [128]
+dot X Y = reverse (pmod (pmult (reverse X) (reverse Y))
+                        <| 1 + x + x^^2 + x^^7 + x^^128|>)
+
+GHASH : {m} (fin m) => [128] -> [m * 128] -> [128]
+GHASH H X = last Y
+  where Y = [0] # [ dot (Yi ^ Xi) H | Yi <- Y | Xi <- groupBy`{128} X ]
+
+inc : {s, a} (fin s, fin a, a >= s) => [a] -> [a]
+inc X = MSB`{a-s} X # (LSB`{s} X + take (1 : [max s 1]))
+
+LSB : {s, a} (fin s, fin a, a >= s) => [a] -> [s]
+LSB X = drop X
+
+MSB : {s, a} (fin s, a >= s) => [a] -> [s]
+MSB X = take X
+
+GCTR : {a} (fin a) => ([128] -> [128]) -> [128] -> [a] -> [a]
+GCTR CIPHk ICB X = Y
+  where
+    Y = X ^ take`{a} (join (map CIPHk CB))
+    CB = iterate inc`{32} ICB

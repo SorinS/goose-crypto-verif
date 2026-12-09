@@ -1,0 +1,188 @@
+/*
+ * What goose-crypto's AES-GCM (GcmImpl.cry) computes, in SP 800-38D's
+ * terms, and the lemmas proofs/gcm_fips.saw proves on the way.
+ *
+ * GHASH: bmul64's integer products, masked to every fourth bit, are
+ * carry-less products (one lemma per pair of lanes, then the sum); a block
+ * times a power of H (ghash_mul's Karatsuba over 64-bit halves, the high
+ * halves from bit-reversed operands, the shift and reduction) is SP
+ * 800-38D's product `dot` (cryptol-specs' private `•`, copied); four
+ * blocks against H^4 .. H (ghash_update's aggregated reduction) are
+ * Horner's rule over them; over a message, GHASH.
+ *
+ * GCM: GcmCopy.cry is cryptol-specs' GCM with its private functions
+ * public, over any block cipher; gcmEncryptC and gcmDecryptC are its
+ * GCM_AE and GCM_AD (on 12-byte nonces and 16-byte tags) over AES.
+ */
+module GcmProof where
+
+import AesImpl
+import GcmImpl
+import GcmCopy
+import Primitive::Symmetric::Cipher::Block::AES::Instantiations::AES128 as A
+import Primitive::Symmetric::Cipher::Block::AES::Instantiations::AES256 as A256
+import Primitive::Symmetric::Cipher::Authenticated::GCM::Instantiations::AES128_GCM as G
+import Primitive::Symmetric::Cipher::Authenticated::GCM::Instantiations::AES256_GCM as G256
+
+/* -- carry-less products ---------------------------------------------------- */
+
+// The low 64 bits of the carry-less product.
+clmulLo : [64] -> [64] -> [64]
+clmulLo x y = drop`{63} (pmult x y)
+
+// Every fourth bit from bit i.
+lane : [2] -> [64]
+lane i = [0x1111111111111111, 0x2222222222222222, 0x4444444444444444, 0x8888888888888888] @ i
+
+// The integer product of lane i of x and lane j of y, kept in lane i + j:
+// bmul64's terms.
+mulM : [2] -> [2] -> [64] -> [64] -> [64]
+mulM i j x y = ((x && lane i) * (y && lane j)) && lane (i + j)
+
+bmulM : [64] -> [64] -> [64]
+bmulM x y = foldl (^) 0 [ mulM i j x y | i <- [0 .. 3], j <- [0 .. 3] ]
+
+// bmul64 is the sum of its terms; each term is the lanes' carry-less
+// product (no lane's count of products reaches 16 below bit 64); the
+// lanes' products sum to the whole one.
+bmulSumL : [64] -> [64] -> Bit
+bmulSumL x y = bmul64 x y == bmulM x y
+
+laneL : [2] -> [2] -> [64] -> [64] -> Bit
+laneL i j x y = mulM i j x y == clmulLo (x && lane i) (y && lane j)
+
+lanesL : [64] -> [64] -> Bit
+lanesL x y = foldl (^) 0 [ clmulLo (x && lane i) (y && lane j) | i <- [0 .. 3], j <- [0 .. 3] ] == clmulLo x y
+
+bmulL : [64] -> [64] -> Bit
+bmulL x y = bmul64 x y == clmulLo x y
+
+/* -- GF(2^128) ---------------------------------------------------------------- */
+
+// SP 800-38D §6.3's product (GcmCopy's `dot`) on the C's halves.
+dotP : ([64], [64]) -> ([64], [64]) -> ([64], [64])
+dotP (a1, a0) (b1, b0) = (take r, drop r) where r = dot (a1 # a0) (b1 # b0)
+
+// ghash_mul on a power's operands is the product.
+mulL : ([64], [64]) -> [64] -> [64] -> Bit
+mulL y h1 h0 = ghashMul y (powerOps h1 h0) == dotP y (h1, h0)
+
+// Horner's rule on the C's halves: y, then (y ^ b) H for each block.
+hornerP : {m} (fin m) => ([64], [64]) -> ([64], [64]) -> [m][16][8] -> ([64], [64])
+hornerP y h bs = ys ! 0
+  where ys = [y] # [ dotP (s.0 ^ ldBe64 (take b), s.1 ^ ldBe64 (drop b)) h | s <- ys | b <- bs ]
+
+// ghash4 against gcm_init's powers, and ghash1 against H, are Horner's rule.
+ghash4L : ([64], [64]) -> [64] -> [64] -> [64][8] -> Bit
+ghash4L y h1 h0 d = ghash4 y (gcmPowers h1 h0) d == hornerP y (h1, h0) (split d : [4][16][8])
+
+ghash1L : ([64], [64]) -> [64] -> [64] -> [16][8] -> Bit
+ghash1L y h1 h0 b = ghash1 y (gcmPowers h1 h0) b == hornerP y (h1, h0) [b]
+
+// ghash_update on n bytes: Horner's rule over the zero-padded blocks.
+padBlocks : {n} (fin n) => [n][8] -> [n /^ 16][16][8]
+padBlocks data = split (data # zero)
+
+ghashUpdateL : {n} (fin n) => ([64], [64]) -> [64] -> [64] -> [n][8] -> Bit
+ghashUpdateL y h1 h0 data = ghashUpdate y (gcmPowers h1 h0) data == hornerP y (h1, h0) (padBlocks data)
+
+/* -- GCM ------------------------------------------------------------------- */
+
+// The power of H that gcm_finish multiplies by is H's operands.
+powerL : [64] -> [64] -> Bit
+powerL h1 h0 = power (gcmPowers h1 h0) 0 == powerOps h1 h0
+
+// AES-128 and AES-256 as GcmCopy takes them.
+aes128 : [16][8] -> [128] -> [128]
+aes128 key = A::encrypt (join key)
+
+aes256 : [32][8] -> [128] -> [128]
+aes256 key = A256::encrypt (join key)
+
+// gcm_encrypt and gcm_decrypt (12-byte nonce, 16-byte tag) on gcm_init's
+// state are GcmCopy's GCM_AE and GCM_AD over AES.
+gcmEnc128L : {a, n} (fin a, width a <= 60, 8 * a <= 2^^64 - 1, fin n, width n <= 60, 8 * n <= 2^^39 - 256) =>
+             [16][8] -> [12][8] -> [a][8] -> [n][8] -> Bit
+gcmEnc128L key nonce aad data =
+  gcmEncryptC`{10, a, n} sk (gcmInitHp sk) nonce aad data == (split ct, split tag)
+  where sk = keySchedule`{4} key
+        (ct, tag) = GCM_AE (aes128 key) (join nonce) (join data) (join aad)
+
+gcmEnc256L : {a, n} (fin a, width a <= 60, 8 * a <= 2^^64 - 1, fin n, width n <= 60, 8 * n <= 2^^39 - 256) =>
+             [32][8] -> [12][8] -> [a][8] -> [n][8] -> Bit
+gcmEnc256L key nonce aad data =
+  gcmEncryptC`{14, a, n} sk (gcmInitHp sk) nonce aad data == (split ct, split tag)
+  where sk = keySchedule`{8} key
+        (ct, tag) = GCM_AE (aes256 key) (join nonce) (join data) (join aad)
+
+gcmDec128L : {a, n} (fin a, width a <= 60, 8 * a <= 2^^64 - 1, fin n, width n <= 60, 8 * n <= 2^^39 - 256) =>
+             [16][8] -> [12][8] -> [a][8] -> [n][8] -> [16][8] -> Bit
+gcmDec128L key nonce aad ct tag =
+  gcmDecryptC`{10, a, n} sk (gcmInitHp sk) nonce aad ct tag == (ok, if ok then split p else zero)
+  where sk = keySchedule`{4} key
+        (ok, p) = GCM_AD (aes128 key) (join nonce) (join ct) (join aad) (join tag)
+
+gcmDec256L : {a, n} (fin a, width a <= 60, 8 * a <= 2^^64 - 1, fin n, width n <= 60, 8 * n <= 2^^39 - 256) =>
+             [32][8] -> [12][8] -> [a][8] -> [n][8] -> [16][8] -> Bit
+gcmDec256L key nonce aad ct tag =
+  gcmDecryptC`{14, a, n} sk (gcmInitHp sk) nonce aad ct tag == (ok, if ok then split p else zero)
+  where sk = keySchedule`{8} key
+        (ok, p) = GCM_AD (aes256 key) (join nonce) (join ct) (join aad) (join tag)
+
+// The copy is cryptol-specs': GCM_AE the same, GCM_AD's tag check its
+// Some / None.
+agrees : {n} (fin n) => Option [n] -> (Bit, [n]) -> Bit
+agrees o (ok, p) = case o of
+  Some q -> ok /\ q == p
+  None -> ~ ok
+
+copyAE128L : {a, n} (fin a, 8 * a <= 2^^64 - 1, a % 8 == 0, fin n, n <= 2^^39 - 256, n % 8 == 0) =>
+             [128] -> [96] -> [n] -> [a] -> Bit
+copyAE128L k iv p aad = GCM_AE (A::encrypt k) iv p aad == G::GCM_AE`{T = 128} k iv p aad
+
+/* -- four blocks, by pieces ------------------------------------------------------ */
+
+// XOR of the C's halves.
+xorP : ([64], [64]) -> ([64], [64]) -> ([64], [64])
+xorP (a1, a0) (b1, b0) = (a1 ^ b1, a0 ^ b0)
+
+// The four blocks' words.
+blockP : [64][8] -> [3] -> ([64], [64])
+blockP d i = (ldBe64 (take b), ldBe64 (drop b)) where b = (split d : [4][16][8]) @ i
+
+// ghash4's one reduction is the sum of four products (the reduction and
+// the accumulation are linear).
+ghash4SplitL : ([64], [64]) -> [24][64] -> [64][8] -> Bit
+ghash4SplitL y hp d = ghash4 y hp d ==
+  xorP (xorP (ghashMul (xorP y (blockP d 0)) (power hp 3)) (ghashMul (blockP d 1) (power hp 2)))
+       (xorP (ghashMul (blockP d 2) (power hp 1)) (ghashMul (blockP d 3) (power hp 0)))
+
+// GF(2^128): associativity, and distributivity on the left operand.
+assocL : [128] -> [128] -> [128] -> Bit
+assocL a g h = dot (dot a g) h == dot a (dot g h)
+
+distL : [128] -> [128] -> [128] -> Bit
+distL u v h = dot (u ^ v) h == dot u h ^ dot v h
+
+// Horner's rule over four blocks, undone (aggregated reduction).
+horner4L : [128] -> [128] -> [128] -> [128] -> [128] -> Bit
+horner4L x0 b1 b2 b3 h = dot (dot (dot (dot x0 h ^ b1) h ^ b2) h ^ b3) h ==
+  (dot x0 h4 ^ dot b1 h3) ^ (dot b2 h2 ^ dot b3 h)
+  where h2 = dot h h
+        h3 = dot h2 h
+        h4 = dot h3 h
+
+// gcm_init's powers are H, H H, (H H) H, ((H H) H) H on the operands.
+powersL : [64] -> [64] -> Bit
+powersL h1 h0 = gcmPowers h1 h0 == join [ powerOps p.0 p.1 | p <- [hh, p2, p3, p4] ]
+  where hh = (h1, h0)
+        p2 = dotP hh hh
+        p3 = dotP p2 hh
+        p4 = dotP p3 hh
+
+// The accumulation adds a product's six words in; the reduction is linear.
+accL : [6][64] -> [64] -> [64] -> [6][64] -> Bit
+accL z a1 a0 h = ghashAcc z a1 a0 h == z ^ ghashAcc zero a1 a0 h
+
+reduceLinL : [6][64] -> [6][64] -> Bit
+reduceLinL z w = ghashReduce (z ^ w) == xorP (ghashReduce z) (ghashReduce w)
