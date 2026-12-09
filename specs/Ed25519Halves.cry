@@ -1,0 +1,59 @@
+/*
+ * goose-crypto's ed_check_halves_vartime (bignum/ed25519.goose), the
+ * cofactored verification's check [8]((c1 s mod L) B - c0 A - c1 R) = O
+ * by Straus's method over four NAFs (c0's and c1's of width 5 over the
+ * odd multiples of -A and -R, the two 128-bit halves of c1 s mod L of
+ * width 8 over ED_BNAF and ED_BNAF128), as its two loops compute it: the
+ * skip of the leading zero digits (hSkipFrom), a pass per position from
+ * the first nonzero one down to 0 (hFrom), then three doublings and the
+ * test for the neutral element. To be proved a pass at a time, as
+ * Ed25519Straus.cry's double multiplication.
+ */
+module Ed25519Halves where
+
+import X25519Limbs
+import Ed25519Point
+import Ed25519Mul (feOneL, feZeroL)
+import Ed25519Codec (feEq)
+import Ed25519Straus (P2, p2Id, bnafEntry)
+
+// A digit (sign fl applied) and its table's entry added to t.
+addC : [8]Ext -> [64] -> Ext -> Ext
+addC tab d t = if d >$ 0 then edAddP1P1 (edToP3 t) (tab @ (d / 2))
+               else if d <$ 0 then edSubP1P1 (edToP3 t) (tab @ ((0 - d) / 2))
+               else t
+
+addN : [960][64] -> [64] -> Ext -> Ext
+addN bn d t = if d >$ 0 then edMaddP1P1 (edToP3 t) (bnafEntry bn (d / 2))
+              else if d <$ 0 then edMsubP1P1 (edToP3 t) (bnafEntry bn ((0 - d) / 2))
+              else t
+
+type Digits = ([256][8], [256][8], [256][8], [256][8])
+
+hPass : [8]Ext -> [8]Ext -> [960][64] -> [960][64] -> [64] -> [64] -> Digits -> P2 -> [64] -> Ext
+hPass ta tr bn bh fa fr (na, nr, nl, nh) r i =
+    addN bh (sext (nh @ i)) (addN bn (sext (nl @ i)) (addC tr (fr * sext (nr @ i)) (addC ta (fa * sext (na @ i)) (edDblP1P1 r))))
+
+// The main loop from position p with accumulator r: the passes p .. 0,
+// each to projective coordinates.
+hFrom : [8]Ext -> [8]Ext -> [960][64] -> [960][64] -> [64] -> [64] -> Digits -> [64] -> P2 -> P2
+hFrom ta tr bn bh fa fr ds p r = foldl step r [255, 254 .. 0 : [64]]
+  where step acc j = if j <= p then edToP2 (hPass ta tr bn bh fa fr ds acc j) else acc
+
+hTop : Digits -> [64] -> [64]
+hTop (na, nr, nl, nh) p = foldl (\acc j -> if j <=$ p /\ (na @ j != 0 \/ nr @ j != 0 \/ nl @ j != 0 \/ nh @ j != 0) then j else acc) (-1) [0 .. 255 : [64]]
+
+// The skip from p, then the loop: Nothing (the C returns true at once)
+// when every digit at or below p is zero.
+hSkipFrom : [8]Ext -> [8]Ext -> [960][64] -> [960][64] -> [64] -> [64] -> Digits -> [64] -> (Bit, P2)
+hSkipFrom ta tr bn bh fa fr ds p = if t == -1 then (True, p2Id) else (False, hFrom ta tr bn bh fa fr ds t p2Id)
+  where t = hTop ds p
+
+// Three doublings and the test: X = 0 and Y = T in completed
+// coordinates.
+hEnd : P2 -> Bit
+hEnd r = feToBytes e8.0 == zero /\ feEq e8.1 e8.3
+  where
+    r2 = edToP2 (edDblP1P1 r)
+    r4 = edToP2 (edDblP1P1 r2)
+    e8 = edDblP1P1 r4

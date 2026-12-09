@@ -14,9 +14,9 @@
 // On harness/ed25519d.goose's bitcode, with the field operations and
 // ed_decode from proofs/ed25519_codec.saw (included; it ASSUMES memcmp),
 // the point formulas as proofs/ed25519_point.saw specifies them, and every
-// specification that has goose's struct of globals stating ED_D,
-// ED_SQRTM1, ED_D2 and ED_L before and after (see proofs/ed25519_sign.saw
-// on why). Admits only mulInt (through the included field proofs).
+// specification that has goose's struct of globals stating the whole
+// frame (proofs/ed25519_frame.saw), before and after. Admits only mulInt
+// (through the included field proofs).
 //
 // Build: GOOSE_FLAGS="--no-inline-fns -O0" scripts/bitcode.sh ed25519d
 
@@ -32,13 +32,7 @@ let i32 = llvm_int 32;
 
 /* -- the frame -------------------------------------------------------------------- */
 
-let vframe = do {
-    llvm_points_to (glob "bignum_ED_D_g6") (fe_val {{ edD }});
-    llvm_points_to (glob "bignum_ED_SQRTM1_g6") (fe_val {{ edSqrtM1 }});
-    llvm_points_to (glob "bignum_ED_D2_g6") (fe_val {{ edD2 }});
-    llvm_points_to (llvm_field (glob "bignum_ED_L_g6") "e") (llvm_term {{ edL }});
-};
-let vframe_pre = do { llvm_alloc_global "gs_globals_main"; vframe; };
+include "ed25519_frame.saw";
 
 /* -- the point formulas and ed_decode, with the frame ------------------------------ */
 
@@ -72,11 +66,11 @@ let op1_spec in_t out_t f = do {
     llvm_points_to out (ext_val {{ f x }});
 };
 let cached_spec = do {
-    vframe_pre;
+    (soft, tab, bn, bn128) <- frame_pre;
     (x, xp) <- ext_in_t pt "p";
     out <- llvm_alloc_aligned 1 (ext_t cch);
     llvm_execute_func [out, xp];
-    vframe;
+    frame_post soft tab bn bn128;
     llvm_points_to out (ext_val {{ edCached x }});
 };
 let add_spec = do {
@@ -109,14 +103,14 @@ vdbl <- cstep "ed_dbl" (llvm_verify md "bignum_ed_dbl_g6" [vp3p2, vdblp, vtop3] 
 vneg <- cstep "ed_neg" (llvm_verify md "bignum_ed_neg_g6" [dfneg] true (op1_spec pt pt {{ edNegL }}) (w4_unint_z3 ["feNeg"]));
 
 let decode_v_spec = do {
-    vframe_pre;
+    (soft, tab, bn, bn128) <- frame_pre;
     s <- llvm_fresh_var "s" (llvm_array 32 byte);
     sp <- llvm_alloc_readonly_aligned 1 (llvm_array 32 byte);
     llvm_points_to sp (llvm_term s);
     out <- llvm_alloc_aligned 1 (ext_t pt);
     okp <- llvm_alloc_aligned 1 byte;
     llvm_execute_func [out, sp, llvm_term {{ 32 : [64] }}, okp];
-    vframe;
+    frame_post soft tab bn bn128;
     llvm_points_to out (ext_val {{ (edDecodeL s).1 }});
     llvm_points_to okp (llvm_term {{ if (edDecodeL s).0 then 1 else 0 : [8] }});
 };
@@ -126,11 +120,11 @@ vdec <- cstep "ed_decode" (llvm_verify md "bignum_ed_decode_g6" [dffrom, dfto, d
 
 let tab_val t = llvm_struct_value [llvm_array_value (map (\i -> ext_val {{ t @ i }}) (eval_list {{ [0 .. 7] : [8][8] }}))];
 let odd_spec = do {
-    vframe_pre;
+    (soft, tab, bn, bn128) <- frame_pre;
     (x, xp) <- ext_in_t pt "p";
     out <- llvm_alloc_aligned 1 (llvm_alias "struct.a8_bignum_EdCached_g6");
     llvm_execute_func [xp, out];
-    vframe;
+    frame_post soft tab bn bn128;
     llvm_points_to out (tab_val {{ oddMultiplesL x }});
 };
 vodd <- cstep "ed_odd_multiples" (llvm_verify md "bignum_ed_odd_multiples_g6" [vcached, vdbl, vaddp, vtop3] true odd_spec (w4_unint_z3 ["edCached", "edDbl", "edAddP1P1", "edToP3"]));
@@ -149,13 +143,13 @@ let key_post out pk = do {
     llvm_points_to (llvm_field out "small_order_g") (llvm_term {{ if k.3 then 1 else 0 : [8] }});
 };
 let public_key_spec = do {
-    vframe_pre;
+    (soft, tab, bn, bn128) <- frame_pre;
     pk <- llvm_fresh_var "pk" (llvm_array 32 byte);
     pkp <- llvm_alloc_readonly_aligned 1 (llvm_array 32 byte);
     llvm_points_to pkp (llvm_term pk);
     out <- llvm_alloc_aligned 1 pk_t;
     llvm_execute_func [pkp, llvm_term {{ 32 : [64] }}, out];
-    vframe;
+    frame_post soft tab bn bn128;
     key_post out pk;
 };
 vpk <- cstep "ed25519_public_key" (llvm_verify md "bignum_ed25519_public_key_g6" [vdec, vneg, vodd, vsmall] true public_key_spec
@@ -196,7 +190,7 @@ vctlt <- cstep "ct_lt" (llvm_verify md "bignum_ct_lt_g6" [] true ct_lt_spec (w4_
 // checks do not settle the early returns), and for a signature of any
 // other length (63 and 65 here).
 let verify_refuse_spec n siglen cs = do {
-    vframe_pre;
+    (soft, tab, bn, bn128) <- frame_pre;
     (pk, pkp) <- bytes_in "pk" 32;
     (msg, mp) <- bytes_in "msg" n;
     (sig, sp) <- bytes_in "sig" siglen;
@@ -204,7 +198,7 @@ let verify_refuse_spec n siglen cs = do {
     if eval_bool {{ `cs == (2 : [8]) }} then llvm_precond {{ (edDecodeL pk).0 /\ ~ (edDecodeL (take`{32} sig)).0 }} else return ();
     if eval_bool {{ `cs == (3 : [8]) }} then llvm_precond {{ (edDecodeL pk).0 /\ (edDecodeL (take`{32} sig)).0 /\ ctLt (leLimbs (drop`{32} sig)) edL == 0 }} else return ();
     llvm_execute_func [pkp, llvm_term {{ 32 : [64] }}, mp, llvm_term {{ `n : [64] }}, sp, llvm_term {{ `siglen : [64] }}, llvm_term {{ 0 : [64] }}];
-    vframe;
+    frame_post soft tab bn bn128;
     llvm_return (llvm_term {{ 0 : [8] }});
 };
 let v_un = ["edDecodeL", "oddMultiplesL", "smallOrderL", "edNegL", "leLimbs", "ctLt"];
@@ -216,7 +210,7 @@ vrefuse <- for [(1, 64, 1), (1, 64, 2), (1, 64, 3), (32, 64, 1), (32, 64, 2), (3
 // order: case 4, A of small order; case 5, A decodes and is not, R of
 // small order.
 let strict_refuse_spec n siglen cs = do {
-    vframe_pre;
+    (soft, tab, bn, bn128) <- frame_pre;
     (pk, pkp) <- bytes_in "pk" 32;
     (msg, mp) <- bytes_in "msg" n;
     (sig, sp) <- bytes_in "sig" siglen;
@@ -226,7 +220,7 @@ let strict_refuse_spec n siglen cs = do {
     if eval_bool {{ `cs == (5 : [8]) }} then llvm_precond {{ (edDecodeL pk).0 /\ ~ smallOrderL (edDecodeL pk).1 /\ (edDecodeL (take`{32} sig)).0 /\ smallOrderL (edDecodeL (take`{32} sig)).1 }} else return ();
     if eval_bool {{ `cs == (3 : [8]) }} then llvm_precond {{ (edDecodeL pk).0 /\ ~ smallOrderL (edDecodeL pk).1 /\ (edDecodeL (take`{32} sig)).0 /\ ~ smallOrderL (edDecodeL (take`{32} sig)).1 /\ ctLt (leLimbs (drop`{32} sig)) edL == 0 }} else return ();
     llvm_execute_func [pkp, llvm_term {{ 32 : [64] }}, mp, llvm_term {{ `n : [64] }}, sp, llvm_term {{ `siglen : [64] }}, llvm_term {{ 0 : [64] }}];
-    vframe;
+    frame_post soft tab bn bn128;
     llvm_return (llvm_term {{ 0 : [8] }});
 };
 vstrict <- for [(1, 64, 1), (1, 64, 4), (1, 64, 2), (1, 64, 5), (1, 64, 3), (1, 63, 0)] (\(n, sl, c) ->

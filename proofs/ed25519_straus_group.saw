@@ -1,0 +1,357 @@
+// Ed25519's double multiplication in the group: Ed25519Straus.cry's
+// skipFrom over two digit strings, with tab's entries standing for the
+// odd multiples [c (2 j + 1)] a (c = 1 or -1) and ED_BNAF's (any bn's)
+// for [2 j + 1] b, stands for [c n] a + [m] b, n and m the strings'
+// values (specs/Ed25519StrausProof.cry). The loop a pass at a time, from
+// position 0 up, as proofs/ed25519_straus.saw takes the C (the same
+// rewrites, strausFrom at p is strausFrom at p - 1 after the pass, and
+// skipFrom's); each pass from the point formulas' theorems in Z p (as
+// proofs/ed25519_group_law.saw takes them, included) and the group's
+// algebra.
+//
+// ADMITTED, stated in specs/Ed25519Group.cry: fieldInv, complete,
+// groupHom (as proofs/ed25519_group.saw), and groupLaw: the affine
+// addition is closed and associative for any points on the curve
+// (Bernstein, Birkner, Joye, Lange and Peters 2008). Commutativity is
+// proved. CITED: proofs/ed25519_point.saw's theorems.
+
+include "ed25519_group_law.saw";
+import "../specs/Ed25519Straus.cry";
+import "../specs/Ed25519StrausProof.cry";
+
+let norm t = rewrite (cryptol_ss ()) t;
+
+/* -- the group's algebra ------------------------------------------------------------------ */
+
+group_law <- prove_print (admit "groupLaw: ADMITTED") {{ \a b c -> groupLaw a b c }};
+aff_comm <- step "the addition commutes" (poly (concat ["affComm", "affAdd", "zmul"] law)) {{ \a b -> affComm a b }};
+neg_mul <- step "[-t] a is -[t] a" (do { unfolding ["negMul", "mulAff", "affNeg"]; w4_unint_z3 ["mulNat"]; }) {{ \t a -> negMul t a }};
+let alg_un = ["affAdd", "mulAff", "onCurve", "affNeg", "affO"];
+lin_dbl <- step "[n] a + [m] b doubled" (do {
+    a <- goal_intro "a"; b <- goal_intro "b"; n <- goal_intro "n"; m <- goal_intro "m";
+    let x = {{ mulAff n a }}; let y = {{ mulAff m b }};
+    let l = {{ affAdd (mulAff n a) (mulAff m b) }};
+    let yy = {{ affAdd (mulAff m b) (mulAff m b) }};
+    goal_insert_and_specialize group_hom [a, n, n];
+    goal_insert_and_specialize group_hom [b, m, m];
+    goal_insert_and_specialize group_hom [b, {{ m + m }}, {{ 0 : Integer }}];
+    goal_insert_and_specialize group_law [x, y, l];
+    goal_insert_and_specialize group_law [y, x, y];
+    goal_insert_and_specialize aff_comm [y, x];
+    goal_insert_and_specialize group_law [x, y, y];
+    goal_insert_and_specialize group_law [x, x, yy];
+    unfolding ["linDbl", "lin", "groupHom", "groupLaw", "affComm", "inRange"];
+    w4_unint_z3 alg_un;
+  }) {{ \a b n m -> linDbl a b n m }};
+lin_add_a <- step "[n] a + [m] b, plus [t] a" (do {
+    a <- goal_intro "a"; b <- goal_intro "b"; n <- goal_intro "n"; m <- goal_intro "m"; t <- goal_intro "t";
+    let x = {{ mulAff n a }}; let y = {{ mulAff m b }}; let tt = {{ mulAff t a }};
+    goal_insert_and_specialize group_hom [a, n, t];
+    goal_insert_and_specialize group_hom [a, t, n];
+    goal_insert_and_specialize group_hom [b, m, {{ 0 : Integer }}];
+    goal_insert_and_specialize group_law [x, y, tt];
+    goal_insert_and_specialize aff_comm [y, tt];
+    goal_insert_and_specialize group_law [x, tt, y];
+    unfolding ["linAddA", "lin", "addMul", "groupHom", "groupLaw", "affComm", "inRange"];
+    w4_unint_z3 alg_un;
+  }) {{ \a b n m t -> linAddA a b n m t }};
+lin_add_b <- step "[n] a + [m] b, plus [t] b" (do {
+    a <- goal_intro "a"; b <- goal_intro "b"; n <- goal_intro "n"; m <- goal_intro "m"; t <- goal_intro "t";
+    let x = {{ mulAff n a }}; let y = {{ mulAff m b }}; let tt = {{ mulAff t b }};
+    goal_insert_and_specialize group_hom [a, n, {{ 0 : Integer }}];
+    goal_insert_and_specialize group_hom [b, m, t];
+    goal_insert_and_specialize group_hom [b, t, m];
+    goal_insert_and_specialize group_law [x, y, tt];
+    unfolding ["linAddB", "lin", "addMul", "groupHom", "groupLaw", "inRange"];
+    w4_unint_z3 alg_un;
+  }) {{ \a b n m t -> linAddB a b n m t }};
+
+/* -- the formulas, for any points --------------------------------------------------------- */
+
+mix_ok_t <- cite "proofs/ed25519_point.saw: ed_msub is RFC 8032's point_add of the negated point (edMixOK True)" {{ \p q -> edMixOK True p q }};
+cadd_ok_t <- cite "proofs/ed25519_point.saw: ed_sub_p1p1 is RFC 8032's point_add of a negated cached point (edCaddOK True)" {{ \p q -> edCaddOK True p q }};
+let pt_un = concat fe_un (concat grp_un ["affNeg", "nielsNeg", "cachedNeg", "negExt", "scale", "cachedBnd", "redNiels", "fzNiels", "fzExt", "redExt", "edSubP1P1", "edMsubP1P1"]);
+dbl_at <- step "a doubling, any point" (do {
+    r <- goal_intro "r"; p <- goal_intro "p";
+    goal_insert_and_specialize dbl_p2_ok [r];
+    goal_insert_and_specialize dbl3_rep [{{ (fz r.0, fz r.1, fz r.2) }}, p];
+    unfolding ["dblAt", "acc2At", "accAt", "dbl3Rep", "edDbl3OK", "edDbl2OK"];
+    unint_z3 pt_un;
+  }) {{ \r p -> dblAt r p }};
+let cadd_at neg = step (if neg then "a cached subtraction, any points" else "a cached addition, any points") (do {
+    acc <- goal_intro "acc"; cq <- goal_intro "cq"; p <- goal_intro "p"; q <- goal_intro "q";
+    let z = {{ (fzExt cq).2 }};
+    let q1 = {{ scale q (fzExt cq).2 }};
+    goal_insert_and_specialize (if neg then cadd_ok_t else cadd_ok) [acc, cq];
+    goal_insert_and_specialize scale_rep [q, z];
+    goal_insert_and_specialize nneg [q];
+    if neg then do {
+        goal_insert_and_specialize cneg [q1];
+        goal_insert_and_specialize neg_rep [q1, q];
+        goal_insert_and_specialize cadd_poly [{{ fzExt acc }}, {{ negExt (scale q (fzExt cq).2) }}];
+        goal_insert_and_specialize add_rep [{{ fzExt acc }}, {{ negExt (scale q (fzExt cq).2) }}, p, {{ affNeg q }}];
+    } else do {
+        goal_insert_and_specialize cadd_poly [{{ fzExt acc }}, q1];
+        goal_insert_and_specialize add_rep [{{ fzExt acc }}, q1, p, q];
+    };
+    unfolding ["caddAt", "accAt", "cachedAt", "edCaddOK", "caddPoly", "addRep", "cachedNegOK", "negRep", "nielsNegOK"];
+    unint_z3 pt_un;
+  }) {{ \acc cq p q -> caddAt neg acc cq p q }};
+cadd_f <- cadd_at false;
+cadd_t <- cadd_at true;
+let madd_at neg = step (if neg then "a mixed subtraction, any points" else "a mixed addition, any points") (do {
+    acc <- goal_intro "acc"; e <- goal_intro "e"; p <- goal_intro "p"; q <- goal_intro "q";
+    let q1 = if neg then {{ affNeg q }} else q;
+    goal_insert_and_specialize (if neg then mix_ok_t else mix_ok) [acc, e];
+    goal_insert_and_specialize nneg [q];
+    goal_insert_and_specialize madd_poly [{{ fzExt acc }}, q1];
+    goal_insert_and_specialize ext_rep [q1];
+    goal_insert_and_specialize add_rep [{{ fzExt acc }}, {{ ext q1 }}, p, q1];
+    unfolding ["maddAt", "accAt", "nielsAt", "edMixOK", "edMadd", "edMsub", "maddPoly", "addRep", "extRep", "nielsNegOK"];
+    unint_z3 pt_un;
+  }) {{ \acc e p q -> maddAt neg acc e p q }};
+madd_f <- madd_at false;
+madd_t <- madd_at true;
+to_p2_eq <- step "ed_to_p2 is ed_to_p3's X, Y, Z" (do { unfolding ["edToP2", "edToP3", "edP3ToP2"]; w4_unint_z3 ["feMul"]; }) {{ \t -> edToP2 t == edP3ToP2 (edToP3 t) }};
+to_p2_at <- step "to projective, any point" (do {
+    t <- goal_intro "t"; p <- goal_intro "p";
+    goal_insert_and_specialize to_p2_eq [t];
+    goal_insert_and_specialize rep_32 [{{ fzExt (edToP3 t) }}, p];
+    unfolding ["toP2At", "accAt", "acc2At", "rep32", "edP3ToP2", "redExt", "fzExt", "p3to2"];
+    unint_z3 ["fz", "reduced", "edToP3", "edToP2", "rep", "rep2"];
+  }) {{ \t p -> toP2At t p }};
+
+/* -- a pass's halves, by the digit's value ---------------------------------------------- */
+
+pass_split <- step "a pass is its halves" (do { unfolding ["passSplit", "strausPass", "kStep", "sStep"]; w4_unint_z3 ["edDblP1P1", "edToP3", "edAddP1P1", "edSubP1P1", "edMaddP1P1", "edMsubP1P1", "bnafEntry"]; })
+    {{ \tab bn kn sn r i -> passSplit tab bn kn sn r i }};
+let half_un = ["accAt", "cachedAt", "nielsAt", "mulAff", "affAdd", "affNeg", "onCurve", "edToP3", "edAddP1P1", "edSubP1P1", "edMaddP1P1", "edMsubP1P1", "bnafEntry"];
+// k's digit d (concrete): the entry (|d| - 1) / 2 stands for [c |d|] a.
+let k_digit d = do {
+    let j = eval_int {{ (if d <$ 0 then (0 - d) / 2 else d / 2) : [8] }};
+    prove_print (do {
+        tab <- goal_intro "tab"; a <- goal_intro "a"; c <- goal_intro "c"; t <- goal_intro "t"; p <- goal_intro "p";
+        let q = {{ mulAff (c * (2 * `j + 1)) a }};
+        if eval_bool {{ d == 0 }} then return () else do {
+            goal_insert_and_specialize group_hom [a, {{ c * (2 * `j + 1) }}, {{ 0 : Integer }}];
+            goal_insert_and_specialize (if eval_bool {{ d <$ 0 }} then cadd_t else cadd_f) [{{ edToP3 t }}, {{ tab @ (`j : [64]) }}, p, q];
+            goal_insert_and_specialize neg_mul [{{ c * (2 * `j + 1) }}, a];
+        };
+        unfolding ["kStepAt", "kStep", "tabAt", "addMul", "groupHom", "caddAt", "negMul", "inRange"];
+        w4_unint_z3 half_un;
+      }) {{ \tab a c t p -> kStepAt tab a c t p d }};
+};
+k_digits <- for (eval_list {{ [ fromInteger (2 * x - 15) | x <- [0 .. 15 : Integer] ] # [0] : [17][8] }}) k_digit;
+k_any <- step "k's half-step, any digit" (do {
+    tab <- goal_intro "tab"; a <- goal_intro "a"; c <- goal_intro "c"; t <- goal_intro "t"; p <- goal_intro "p"; d <- goal_intro "d";
+    for k_digits (\th -> goal_insert_and_specialize th [tab, a, c, t, p]);
+    unfolding ["kDigit"];
+    w4_unint_z3 ["kStepAt"];
+  }) {{ \tab a c t p d -> kDigit d ==> kStepAt tab a c t p d }};
+let s_digit d = do {
+    let j = eval_int {{ (if d <$ 0 then (0 - d) / 2 else d / 2) : [8] }};
+    prove_print (do {
+        bn <- goal_intro "bn"; b <- goal_intro "b"; t <- goal_intro "t"; p <- goal_intro "p";
+        let q = {{ mulAff (2 * `j + 1) b }};
+        if eval_bool {{ d == 0 }} then return () else do {
+            goal_insert_and_specialize group_hom [b, {{ 2 * `j + 1 : Integer }}, {{ 0 : Integer }}];
+            goal_insert_and_specialize (if eval_bool {{ d <$ 0 }} then madd_t else madd_f) [{{ edToP3 t }}, {{ bnafEntry bn (`j : [64]) }}, p, q];
+            goal_insert_and_specialize neg_mul [{{ 2 * `j + 1 : Integer }}, b];
+        };
+        unfolding ["sStepAt", "sStep", "bnAt", "addMul", "groupHom", "maddAt", "negMul", "inRange"];
+        w4_unint_z3 half_un;
+      }) {{ \bn b t p -> sStepAt bn b t p d }};
+};
+s_digits <- for (eval_list {{ [ fromInteger (2 * x - 127) | x <- [0 .. 127 : Integer] ] # [0] : [129][8] }}) s_digit;
+s_any <- step "s's half-step, any digit" (do {
+    bn <- goal_intro "bn"; b <- goal_intro "b"; t <- goal_intro "t"; p <- goal_intro "p"; d <- goal_intro "d";
+    for s_digits (\th -> goal_insert_and_specialize th [bn, b, t, p]);
+    unfolding ["sDigit"];
+    w4_unint_z3 ["sStepAt"];
+  }) {{ \bn b t p d -> sDigit d ==> sStepAt bn b t p d }};
+
+/* -- a pass ----------------------------------------------------------------------------- */
+
+// Its hypotheses and conclusion spelled out, then passAt.
+let pass_hyp = {{ \tab bn (kn : [256][8]) (sn : [256][8]) (r : P2) (i : [64]) a b (c : Integer) n m ->
+    onCurve a /\ onCurve b /\ (c == 1 \/ c == -1) /\ tabAt tab a c /\ bnAt bn b /\ i < 256 /\ kDigit (kn @ i) /\ sDigit (sn @ i) /\
+    inRange n /\ inRange m /\ inRange (2 * n) /\ inRange (2 * m) /\ inRange (2 * n + c * toSignedInteger (kn @ i)) /\
+    inRange (2 * m + toSignedInteger (sn @ i)) /\ acc2At r (lin a b n m) }};
+pass_core <- step "a pass, any position" (do {
+    tab <- goal_intro "tab"; bn <- goal_intro "bn"; kn <- goal_intro "kn"; sn <- goal_intro "sn"; r <- goal_intro "r"; i <- goal_intro "i";
+    a <- goal_intro "a"; b <- goal_intro "b"; c <- goal_intro "c"; n <- goal_intro "n"; m <- goal_intro "m";
+    let kd = {{ c * toSignedInteger (kn @ i) }};
+    let sd = {{ toSignedInteger (sn @ i) }};
+    let t0 = {{ edDblP1P1 r }};
+    let t1 = {{ kStep tab (kn @ i) (edDblP1P1 r) }};
+    goal_insert_and_specialize pass_split [tab, bn, kn, sn, r, i];
+    goal_insert_and_specialize dbl_at [r, {{ lin a b n m }}];
+    goal_insert_and_specialize lin_dbl [a, b, n, m];
+    goal_insert_and_specialize k_any [tab, a, c, t0, {{ lin a b (2 * n) (2 * m) }}, {{ kn @ i }}];
+    goal_insert_and_specialize lin_add_a [a, b, {{ 2 * n }}, {{ 2 * m }}, kd];
+    goal_insert_and_specialize s_any [bn, b, t1, {{ lin a b (2 * n + c * toSignedInteger (kn @ i)) (2 * m) }}, {{ sn @ i }}];
+    goal_insert_and_specialize lin_add_b [a, b, {{ 2 * n + c * toSignedInteger (kn @ i) }}, {{ 2 * m }}, sd];
+    unfolding ["dblAt", "linDbl", "linAddA", "linAddB", "kStepAt", "sStepAt", "passSplit", "groupHom", "inRange", "kDigit", "sDigit"];
+    w4_unint_z3 ["accAt", "acc2At", "lin", "affAdd", "mulAff", "onCurve", "addMul", "tabAt", "bnAt", "edDblP1P1", "edToP3", "strausPass", "kStep", "sStep"];
+  }) {{ \tab bn kn sn r i a b c n m -> pass_hyp tab bn kn sn r i a b c n m ==>
+        accAt (edToP3 (strausPass tab bn kn sn r i)) (lin a b (2 * n + c * toSignedInteger (kn @ i)) (2 * m + toSignedInteger (sn @ i))) }};
+pass_at <- step "  as passAt" (do {
+    tab <- goal_intro "tab"; bn <- goal_intro "bn"; kn <- goal_intro "kn"; sn <- goal_intro "sn"; r <- goal_intro "r"; i <- goal_intro "i";
+    a <- goal_intro "a"; b <- goal_intro "b"; c <- goal_intro "c"; n <- goal_intro "n"; m <- goal_intro "m";
+    goal_insert_and_specialize pass_core [tab, bn, kn, sn, r, i, a, b, c, n, m];
+    unfolding ["passAt"];
+    w4_unint_z3 ["accAt", "acc2At", "lin", "onCurve", "tabAt", "bnAt", "edToP3", "strausPass", "kDigit", "sDigit", "inRange"];
+  }) {{ \tab bn kn sn r i a b c n m -> passAt tab bn kn sn r i a b c n m }};
+
+/* -- Horner's sums ---------------------------------------------------------------------- */
+
+horn_steps <- for (eval_list {{ [0 .. 255] : [256][16] }}) (\tt -> do {
+    let t = eval_int tt;
+    prove_print (do { unfolding ["hornStep", "horn"]; w4_unint_z3 []; }) (norm {{ \c ds -> hornStep c ds `t }});
+});
+print "-- Horner's step at each position";
+horn_back <- step "Horner's bound, a step back" (unint_z3 []) {{ \h1 h0 c d -> hornBack h1 h0 c d }};
+// Every partial sum below 2^255 in magnitude, from the whole.
+let hk_ok c ds = {{ and [ - 2 ^^ 255 < h /\ h < 2 ^^ 255 | h <- horn c ds ] }};
+horn_ok <- step "Horner's sums are below 2^255 in magnitude" (do {
+    c <- goal_intro "c"; ds <- goal_intro "ds";
+    for (eval_list {{ [0 .. 255] : [256][16] }}) (\tt -> do {
+        let t = eval_int tt;
+        goal_insert_and_specialize (nth horn_steps t) [c, ds];
+        goal_insert_and_specialize horn_back [{{ horn c ds @ (`t + 1 : Integer) }}, {{ horn c ds @ (`t : Integer) }}, c, {{ ds @ (255 - `t : Integer) }}];
+    });
+    unfolding ["hornStep", "hornBack"];
+    w4_unint_z3 ["horn"];
+  }) {{ \c ds -> ((c == 1 \/ c == -1) /\ all (\d -> d >=$ -127) ds /\ 0 <= c * (horn c ds @ 256) /\ c * (horn c ds @ 256) < 2 ^^ 255) ==>
+                 and [ - 2 ^^ 255 < h /\ h < 2 ^^ 255 | h <- horn c ds ] }};
+// No digit above p: Horner's sum above p is 0 (p = 255 down to -1).
+rec hz_chain ps prev acc = if null ps then return acc else do {
+    let p = eval_int (head ps);
+    let t = eval_int {{ 255 - `p : [16] }};
+    th <- prove_print (do {
+        c <- goal_intro "c"; ds <- goal_intro "ds";
+        goal_insert_and_specialize prev [c, ds];
+        goal_insert_and_specialize (nth horn_steps t) [c, ds];
+        unfolding ["hornZero", "zAbove", "hornStep"];
+        w4_unint_z3 ["horn"];
+      }) (norm {{ \c ds -> hornZero c ds ((`p : [64]) - 1) }});
+    hz_chain (tail ps) th (concat [th] acc);
+};
+hz255 <- step "nothing above 255" (do { unfolding ["hornZero", "zAbove", "horn"]; w4_unint_z3 []; }) {{ \c ds -> hornZero c ds 255 }};
+print "-- no digit above p: the sum above p is 0, each p";
+hzs <- hz_chain (eval_list {{ [255, 254 .. 0] : [256][16] }}) hz255 [hz255];
+// hzs @ (p + 1) is hornZero at p (p = -1 .. 255).
+
+/* -- the main loop, from position 0 up ------------------------------------------------- */
+
+straus0_rule <- prove_print (do { unfolding ["strausFrom"]; w4_unint_z3 ["strausPass", "edToP2", "edToP3"]; })
+    (norm {{ \t bn kn sn r -> strausFrom t bn kn sn 0 r == edToP3 (strausPass t bn kn sn r 0) }});
+let straus_rule p = do {
+    let p1 = eval_int {{ `p - 1 : [16] }};
+    prove_print (do { unfolding ["strausFrom"]; w4_unint_z3 ["strausPass", "edToP2", "edToP3"]; })
+        (norm {{ \t bn kn sn r -> strausFrom t bn kn sn (`p : [64]) r == strausFrom t bn kn sn (`p1 : [64]) (edToP2 (strausPass t bn kn sn r `p)) }});
+};
+let sa_un = ["horn", "lin", "accAt", "acc2At", "strausFrom", "strausPass", "edToP2", "edToP3", "tabAt", "bnAt", "onCurve", "kDigit", "sDigit"];
+rec sa_chain ps prev acc = if null ps then return acc else do {
+    let p = eval_int (head ps);
+    let t = eval_int {{ 255 - `p : [16] }};
+    rule <- if eval_bool {{ (`p : [16]) == 0 }} then return straus0_rule else straus_rule p;
+    th <- prove_print (do {
+        tab <- goal_intro "tab"; bn <- goal_intro "bn"; kn <- goal_intro "kn"; sn <- goal_intro "sn"; r <- goal_intro "r";
+        a <- goal_intro "a"; b <- goal_intro "b"; c <- goal_intro "c";
+        let pass = {{ strausPass tab bn kn sn r (`p : [64]) }};
+        if eval_bool {{ (`p : [16]) == 0 }} then return () else do {
+            goal_insert_and_specialize (head prev) [tab, bn, kn, sn, {{ edToP2 (strausPass tab bn kn sn r (`p : [64])) }}, a, b, c];
+            goal_insert_and_specialize to_p2_at [pass, {{ lin a b (horn c kn @ (`t + 1 : Integer)) (horn 1 sn @ (`t + 1 : Integer)) }}];
+        };
+        goal_insert_and_specialize pass_at [tab, bn, kn, sn, r, {{ `p : [64] }}, a, b, c, {{ horn c kn @ (`t : Integer) }}, {{ horn 1 sn @ (`t : Integer) }}];
+        goal_insert_and_specialize (nth horn_steps t) [c, kn];
+        goal_insert_and_specialize (nth horn_steps t) [{{ 1 : Integer }}, sn];
+        unfolding ["strausAt"];
+        simplify (cryptol_ss ());
+        simplify (addsimps [rule] empty_ss);
+        unfolding ["passAt", "toP2At", "hornStep", "inRange"];
+        w4_unint_z3 sa_un;
+      }) (norm {{ \tab bn kn sn r a b c -> strausAt tab bn kn sn `p r a b c }});
+    sa_chain (tail ps) [th] (concat acc [th]);
+};
+print "-- the main loop from each position";
+sas <- time (sa_chain (eval_list {{ [0 .. 255] : [256][16] }}) [] []);
+
+/* -- the skip, from -1 up --------------------------------------------------------------- */
+
+p2_id <- step "(0 : 1 : 1) stands for (0, 1)" (do {
+    unfolding ["acc2At", "p2Id", "rep2", "scale2", "affO", "feZeroL", "feOneL", "fz", "val5", "ti", "reduced", "zmul"];
+    w4_unint_z3 [];
+  }) {{ acc2At p2Id affO }};
+lin_zero <- step "[0] a + [0] b is (0, 1)" (do {
+    a <- goal_intro "a"; b <- goal_intro "b";
+    goal_insert_and_specialize mul_zero [a];
+    goal_insert_and_specialize mul_zero [b];
+    goal_insert_and_specialize o_add [{{ affO }}];
+    goal_insert inv_one;
+    goal_insert_and_specialize z01 [{{ 1 : Z P }}];
+    goal_insert_and_specialize z01 [{{ 0 : Z P }}];
+    unfolding ["lin", "mulZero", "affOAdd", "zmul01"];
+    goal_eval_unint ["affAdd", "mulAff", "inv", "zmul"];
+    w4_unint_z3 ["affAdd", "mulAff", "inv", "zmul"];
+  }) {{ \a b -> lin a b 0 0 == affO }};
+id_at <- step "the neutral element stands for (0, 1)" (do {
+    unfolding ["accAt", "edIdentityL", "feZeroL", "feOneL", "redExt", "fzExt", "rep", "scale", "affO", "fz", "val5", "ti", "reduced", "zmul"];
+    w4_unint_z3 [];
+  }) {{ accAt edIdentityL affO }};
+let skip_rule p = do {
+    prove_print (do { unfolding ["skipFrom", "topNZ"]; w4_unint_z3 ["strausFrom"]; })
+        (norm {{ \t bn kn sn -> skipFrom t bn kn sn (`p : [64]) == (if kn @ (`p : [64]) == 0 /\ sn @ (`p : [64]) == 0 then skipFrom t bn kn sn ((`p : [64]) - 1) else strausFrom t bn kn sn `p p2Id) }});
+};
+let sk_un = ["horn", "lin", "accAt", "acc2At", "skipFrom", "strausFrom", "tabAt", "bnAt", "onCurve", "kDigit", "sDigit", "edIdentityL", "p2Id", "affO"];
+skip_none <- step "the skip, i = -1" (do {
+    tab <- goal_intro "tab"; bn <- goal_intro "bn"; kn <- goal_intro "kn"; sn <- goal_intro "sn";
+    a <- goal_intro "a"; b <- goal_intro "b"; c <- goal_intro "c";
+    goal_insert_and_specialize (nth hzs 0) [c, kn];
+    goal_insert_and_specialize (nth hzs 0) [{{ 1 : Integer }}, sn];
+    goal_insert_and_specialize lin_zero [a, b];
+    goal_insert id_at;
+    unfolding ["skipAt", "hornZero", "zAbove"];
+    simplify (cryptol_ss ());
+    unfolding ["skipFrom", "topNZ"];
+    w4_unint_z3 sk_un;
+  }) (norm {{ \tab bn kn sn a b c -> skipAt tab bn kn sn (0 - 1) a b c }});
+rec sk_chain ps prev = if null ps then return prev else do {
+    let p = eval_int (head ps);
+    rule <- skip_rule p;
+    th <- prove_print (do {
+        tab <- goal_intro "tab"; bn <- goal_intro "bn"; kn <- goal_intro "kn"; sn <- goal_intro "sn";
+        a <- goal_intro "a"; b <- goal_intro "b"; c <- goal_intro "c";
+        goal_insert_and_specialize prev [tab, bn, kn, sn, a, b, c];
+        goal_insert_and_specialize (nth sas p) [tab, bn, kn, sn, {{ p2Id }}, a, b, c];
+        goal_insert_and_specialize (nth hzs (eval_int {{ `p + 1 : [16] }})) [c, kn];
+        goal_insert_and_specialize (nth hzs (eval_int {{ `p + 1 : [16] }})) [{{ 1 : Integer }}, sn];
+        goal_insert_and_specialize lin_zero [a, b];
+        goal_insert p2_id;
+        unfolding ["skipAt"];
+        simplify (cryptol_ss ());
+        simplify (addsimps [rule] empty_ss);
+        unfolding ["strausAt", "hornZero", "zAbove"];
+        w4_unint_z3 sk_un;
+      }) (norm {{ \tab bn kn sn a b c -> skipAt tab bn kn sn `p a b c }});
+    sk_chain (tail ps) th;
+};
+print "-- the skip from each position";
+skip_top <- time (sk_chain (eval_list {{ [0 .. 255] : [256][16] }}) skip_none);
+
+/* -- the whole ---------------------------------------------------------------------------- */
+
+straus_ok <- step "skipFrom from 255 stands for [c n] a + [m] b" (do {
+    tab <- goal_intro "tab"; bn <- goal_intro "bn"; kn <- goal_intro "kn"; sn <- goal_intro "sn";
+    a <- goal_intro "a"; b <- goal_intro "b"; c <- goal_intro "c";
+    goal_insert_and_specialize skip_top [tab, bn, kn, sn, a, b, c];
+    goal_insert_and_specialize horn_ok [c, kn];
+    goal_insert_and_specialize horn_ok [{{ 1 : Integer }}, sn];
+    unfolding ["strausOK", "skipAt"];
+    simplify (cryptol_ss ());
+    unfolding ["kDigit", "sDigit"];
+    w4_unint_z3 ["horn", "lin", "accAt", "skipFrom", "tabAt", "bnAt", "onCurve"];
+  }) {{ \tab bn kn sn a b c -> strausOK tab bn kn sn a b c }};
+
+print "Proved: Ed25519Straus.cry's skipFrom from 255, over digit strings kn (each 0, or odd in -15 .. 15) and sn (0, or odd in -127 .. 127), a table of [c (2 j + 1)] a and one of [2 j + 1] b, stands for [c n] a + [m] b, n and m the strings' values below 2^255 (strausOK); given fieldInv, complete, groupHom and groupLaw (ADMITTED), and proofs/ed25519_point.saw's theorems (cited)";

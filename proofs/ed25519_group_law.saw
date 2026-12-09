@@ -1,0 +1,225 @@
+// The affine group law and the formulas' steps (the first part of
+// proofs/ed25519_group.saw, which includes this, as does
+// proofs/ed25519_straus_group.saw): goose-crypto's point formulas, in Z p,
+// stand for the affine law; [0] a and [1] a; and the steps of the scalar
+// loops in limbs, from proofs/ed25519_point.saw's theorems (cited). What
+// is admitted: fieldInv, complete and groupHom, as
+// proofs/ed25519_group.saw says.
+
+enable_experimental;
+import "../specs/X25519Proof.cry" (P, zmul);
+import "../specs/Ed25519Point.cry";
+import "../specs/Ed25519Group.cry";
+let step name tac goal = do { print (str_concat "-- " name); time (prove_print tac goal); };
+let poly names = do { unfolding names; w4_unint_z3 ["dRfc", "inv"]; };
+let law = ["nxOf", "nyOf", "dpOf", "dmOf"];
+add_poly <- step "addPoly" (poly (concat ["addPoly", "pointAdd", "scale", "addW", "sOf", "zmul"] law)) {{ \a b z1 z2 -> addPoly a b z1 z2 }};
+add_inv <- step "addInvPoly" (do { unfolding ["addInvPoly", "scale", "affAdd", "addW", "mulInv", "zmul"]; w4_unint_z3 ["dRfc", "inv", "nxOf", "nyOf", "dpOf", "dmOf"]; }) {{ \a b s -> addInvPoly a b s }};
+s_poly <- step "sPoly" (poly ["sPoly", "sOf", "zmul"]) {{ \z1 z2 -> sPoly z1 z2 }};
+addz_poly <- step "addZPoly" (do { unfolding ["addZPoly", "addW", "zmul"]; w4_unint_z3 ["dRfc", "nxOf", "nyOf", "dpOf", "dmOf"]; }) {{ \a b s -> addZPoly a b s }};
+nzp <- step "nzMulPoly" (poly ["nzMulPoly", "mulInv", "zmul"]) {{ \x y -> nzMulPoly x y }};
+z01 <- step "zmul01" (poly ["zmul01", "zmul"]) {{ \x -> zmul01 x }};
+field_inv <- prove_print (admit "fieldInv: ADMITTED") {{ \x -> fieldInv x }};
+complete_ax <- prove_print (admit "complete: ADMITTED") {{ \a b -> complete a b }};
+nz_mul <- step "nzMul" (do {
+    x <- goal_intro "x"; y <- goal_intro "y";
+    goal_insert_and_specialize field_inv [x]; goal_insert_and_specialize field_inv [y];
+    goal_insert_and_specialize nzp [x, y];
+    goal_insert_and_specialize z01 [{{ zmul (inv x) (inv y) }}];
+    goal_insert_and_specialize z01 [{{ 1 : Z P }}];
+    unfolding ["nzMul", "fieldInv", "nzMulPoly", "zmul01"];
+    w4_unint_z3 ["inv", "mulInv", "zmul"];
+  }) {{ \x y -> nzMul x y }};
+let opaque = ["inv", "mulInv", "zmul", "pointAdd", "pointDouble", "pointMadd", "pointCadd", "scale", "scale2", "affAdd", "addW", "dblW", "sOf", "qOf", "nxOf", "nyOf", "dpOf", "dmOf", "curveDefect", "dbl3", "dRfc"];
+add_rep <- step "addRep" (do {
+    p <- goal_intro "p"; q <- goal_intro "q"; a <- goal_intro "a"; b <- goal_intro "b";
+    let z1 = {{ p.2 }}; let z2 = {{ q.2 }};
+    let s = {{ sOf p.2 q.2 }};
+    goal_insert_and_specialize add_poly [a, b, z1, z2];
+    goal_insert_and_specialize add_inv [a, b, s];
+    goal_insert_and_specialize complete_ax [a, b];
+    goal_insert_and_specialize field_inv [{{ dpOf a b }}];
+    goal_insert_and_specialize field_inv [{{ dmOf a b }}];
+    goal_insert_and_specialize s_poly [z1, z2];
+    goal_insert_and_specialize nz_mul [z1, z1];
+    goal_insert_and_specialize nz_mul [z2, z2];
+    goal_insert_and_specialize nz_mul [{{ zmul p.2 p.2 }}, {{ zmul q.2 q.2 }}];
+    goal_insert_and_specialize nz_mul [{{ 4 : Z P }}, {{ zmul (zmul p.2 p.2) (zmul q.2 q.2) }}];
+    goal_insert_and_specialize addz_poly [a, b, s];
+    goal_insert_and_specialize nz_mul [{{ dmOf a b }}, {{ dpOf a b }}];
+    goal_insert_and_specialize nz_mul [s, {{ zmul (dmOf a b) (dpOf a b) }}];
+    unfolding ["addRep", "rep", "fieldInv", "nzMul", "addPoly", "addInvPoly", "complete", "onCurve", "sPoly", "addZPoly"];
+    w4_unint_z3 opaque;
+  }) {{ \p q a b -> addRep p q a b }};
+dbl_poly <- step "dblPoly" (poly (concat ["dblPoly", "dbl3", "pointDouble", "scale2", "dblW", "curveDefect", "zmul"] law)) {{ \a z -> dblPoly a z }};
+dblon_poly <- step "dblOnPoly" (poly (concat ["dblOnPoly", "dblW", "addW", "qOf"] law)) {{ \a z -> dblOnPoly a z }};
+q_poly <- step "qPoly" (poly ["qPoly", "qOf", "zmul"]) {{ \z -> qPoly z }};
+dbl3_rep <- step "dbl3Rep" (do {
+    p <- goal_intro "p"; a <- goal_intro "a";
+    let z = {{ p.2 }};
+    let s = {{ qOf p.2 }};
+    goal_insert_and_specialize dbl_poly [a, z];
+    goal_insert_and_specialize dblon_poly [a, z];
+    goal_insert_and_specialize add_inv [a, a, s];
+    goal_insert_and_specialize complete_ax [a, a];
+    goal_insert_and_specialize field_inv [{{ dpOf a a }}];
+    goal_insert_and_specialize field_inv [{{ dmOf a a }}];
+    goal_insert_and_specialize q_poly [z];
+    goal_insert_and_specialize nz_mul [z, z];
+    goal_insert_and_specialize nz_mul [{{ zmul p.2 p.2 }}, {{ zmul p.2 p.2 }}];
+    goal_insert_and_specialize addz_poly [a, a, s];
+    goal_insert_and_specialize nz_mul [{{ dmOf a a }}, {{ dpOf a a }}];
+    goal_insert_and_specialize nz_mul [s, {{ zmul (dmOf a a) (dpOf a a) }}];
+    unfolding ["dbl3Rep", "rep", "rep2", "fieldInv", "nzMul", "dblPoly", "dblOnPoly", "addInvPoly", "complete", "onCurve", "qPoly", "addZPoly"];
+    w4_unint_z3 opaque;
+  }) {{ \p a -> dbl3Rep p a }};
+rep_32 <- step "rep32" (do { unfolding ["rep32", "rep", "rep2", "p3to2", "scale", "scale2"]; w4_unint_z3 ["zmul"]; }) {{ \p a -> rep32 p a }};
+p32d <- step "p3to2Dbl" (poly ["p3to2Dbl", "dbl2", "p3to2"]) {{ \p -> p3to2Dbl p }};
+dbl2_rep <- step "dbl2Rep" (do {
+    p <- goal_intro "p"; a <- goal_intro "a";
+    goal_insert_and_specialize dbl3_rep [p, a];
+    goal_insert_and_specialize rep_32 [{{ dbl3 p }}, {{ affAdd a a }}];
+    goal_insert_and_specialize p32d [p]; unfolding ["dbl2Rep", "dbl3Rep", "rep32", "p3to2Dbl"];
+    w4_unint_z3 (concat ["rep", "rep2", "p3to2", "onCurve", "dbl2"] opaque);
+  }) {{ \p a -> dbl2Rep p a }};
+dbl_is3 <- step "dblIsDbl3" (poly ["dblIsDbl3", "dbl3", "pointDouble", "p3to2"]) {{ \p -> dblIsDbl3 p }};
+madd_poly <- step "maddPoly" (poly ["maddPoly", "pointMadd", "pointAdd", "niels", "ext"]) {{ \p b -> maddPoly p b }};
+cadd_poly <- step "caddPoly" (poly ["caddPoly", "pointCadd", "pointAdd", "cachedZ", "zadd", "zsub", "zmul"]) {{ \p q -> caddPoly p q }};
+ext_rep <- step "extRep" (poly ["extRep", "rep", "ext", "scale", "zmul"]) {{ \b -> extRep b }};
+nneg <- step "nielsNegOK" (poly ["nielsNegOK", "nielsNeg", "niels", "affNeg", "onCurve", "curveDefect"]) {{ \b -> nielsNegOK b }};
+cneg <- step "cachedNegOK" (poly ["cachedNegOK", "cachedNeg", "cachedZ", "negExt", "zadd", "zsub", "zmul"]) {{ \q -> cachedNegOK q }};
+neg_rep <- step "negRep" (poly ["negRep", "rep", "negExt", "scale", "affNeg", "zmul"]) {{ \q b -> negRep q b }};
+
+/* -- the multiples ------------------------------------------------------------------------ */
+
+group_hom <- prove_print (admit "groupHom: ADMITTED") {{ \a m n -> groupHom a m n }};
+z_one <- step "zmulOne" (poly ["zmulOne", "zmul"]) {{ \x -> zmulOne x }};
+aff_poly <- step "affOfPoly" (poly ["affOfPoly", "affOf", "scale", "mulInv", "zmul"]) {{ \b z -> affOfPoly b z }};
+aff_rep <- step "affOfRep" (do {
+    p <- goal_intro "p"; b <- goal_intro "b";
+    goal_insert_and_specialize aff_poly [b, {{ p.2 }}];
+    goal_insert_and_specialize field_inv [{{ p.2 }}];
+    goal_insert_and_specialize z_one [{{ b.0 }}];
+    goal_insert_and_specialize z_one [{{ b.1 }}];
+    unfolding ["affOfRep", "rep", "affOfPoly", "fieldInv", "zmulOne"];
+    w4_unint_z3 (concat ["affOf"] opaque);
+  }) {{ \p b -> affOfRep p b }};
+o_rep <- step "pointO stands for (0, 1); (0, 1) and B are on the curve" (do { unfolding ["pointORep", "rep", "pointO", "affO", "scale", "zmul", "onCurve", "curveDefect", "bAff", "dRfc"]; w4_unint_z3 []; }) {{ pointORep }};
+inv_one <- step "inv 1 is 1" (do {
+    goal_insert_and_specialize field_inv [{{ 1 : Z P }}];
+    goal_insert_and_specialize z01 [{{ inv 1 }}];
+    w4_unint_z3 ["inv", "zmul"];
+  }) {{ inv 1 == 1 }};
+mul_zero <- step "[0] a is (0, 1)" (do {
+    a <- goal_intro "a";
+    goal_insert inv_one;
+    goal_insert_and_specialize z01 [{{ inv 1 }}];
+    unfolding ["mulZero", "mulAff", "mulNat", "pointMul", "pointO", "affOf", "affO"];
+    w4_unint_z3 ["inv", "zmul", "pointAdd", "ext"];
+  }) {{ \a -> mulZero a }};
+mul_one_poly <- step "[1] a is O + a" (do {
+    unfolding ["mulOnePoly", "mulAff", "mulNat", "pointMul"];
+    w4_unint_z3 ["inv", "zmul", "pointAdd", "ext", "affOf"];
+  }) {{ \a -> mulOnePoly a }};
+o_add <- step "O + a, affine" (poly (concat ["affOAdd", "affAdd", "affO"] law)) {{ \a -> affOAdd a }};
+mul_one <- step "[1] a is a" (do {
+    a <- goal_intro "a";
+    goal_insert_and_specialize mul_one_poly [a];
+    goal_insert o_rep;
+    goal_insert_and_specialize ext_rep [a];
+    goal_insert_and_specialize add_rep [{{ pointO }}, {{ ext a }}, {{ affO }}, a];
+    goal_insert_and_specialize aff_rep [{{ pointAdd pointO (ext a) }}, {{ affAdd affO a }}];
+    goal_insert_and_specialize o_add [a];
+    goal_insert inv_one;
+    goal_insert_and_specialize z_one [{{ a.0 }}];
+    goal_insert_and_specialize z_one [{{ a.1 }}];
+    unfolding ["mulOne"];
+    w4_unint_z3 (concat ["affOf", "ext", "rep", "onCurve", "mulAff", "pointO", "affO"] opaque);
+  }) {{ \a -> mulOne a }};
+
+/* -- the steps of the loops ------------------------------------------------------------- */
+
+import "../specs/X25519Limbs.cry";
+import "../specs/X25519Proof.cry" (fz, reduced, b53, b54);
+import "../specs/Ed25519Mul.cry";
+import "../specs/Ed25519MulProof.cry";
+
+let cite file goal = prove_print (admit file) goal;
+mix_ok <- cite "proofs/ed25519_point.saw: ed_madd is RFC 8032's point_add (edMixOK False)" {{ \p q -> edMixOK False p q }};
+cadd_ok <- cite "proofs/ed25519_point.saw: ed_add_p1p1 is RFC 8032's point_add of a cached point (edCaddOK False)" {{ \p q -> edCaddOK False p q }};
+cached_ok <- cite "proofs/ed25519_point.saw: ed_cached (edCachedOK)" {{ \p -> edCachedOK p }};
+dbl_p2_ok <- cite "proofs/ed25519_point.saw: ed_to_p3 and ed_to_p2 of ed_dbl_p1p1 (edDbl3OK, edDbl2OK)" {{ \p -> edDbl3OK p /\ edDbl2OK p }};
+
+let fe_un = ["fz", "reduced", "edToP3", "edToP2", "edDblP1P1", "edP3ToP2", "edMaddP1P1", "edAddP1P1", "edCached", "feAdd", "feSub", "feSubLazy", "feMul", "feSq"];
+let grp_un = ["rep", "rep2", "mulAff", "affAdd", "onCurve", "pointAdd", "pointMadd", "pointCadd", "niels", "ext", "cachedZ", "dbl2", "dbl3", "dRfc"];
+let step_tac = unint_z3 (concat fe_un grp_un);
+
+madd_step <- step "a mixed addition's step" (do {
+    a <- goal_intro "a"; acc <- goal_intro "acc"; q <- goal_intro "q"; n <- goal_intro "n"; m <- goal_intro "m";
+    let b = {{ mulAff m a }};
+    goal_insert_and_specialize mix_ok [acc, q];
+    goal_insert_and_specialize madd_poly [{{ fzExt acc }}, b];
+    goal_insert_and_specialize ext_rep [b];
+    goal_insert_and_specialize add_rep [{{ fzExt acc }}, {{ ext (mulAff m a) }}, {{ mulAff n a }}, b];
+    goal_insert_and_specialize group_hom [a, n, m];
+    goal_insert_and_specialize group_hom [a, m, n];
+    unfolding ["maddStep", "accOK"];
+    step_tac;
+  }) {{ \a acc q n m -> maddStep a acc q n m }};
+scale_rep <- step "a scaled point stands for its point" (do { unfolding ["rep", "scale"]; w4_unint_z3 ["zmul"]; }) {{ \b z -> z != 0 ==> rep (scale b z) b }};
+cached_step <- step "ed_cached's step" (do {
+    a <- goal_intro "a"; q <- goal_intro "q"; m <- goal_intro "m";
+    goal_insert_and_specialize cached_ok [q];
+    unfolding ["cachedStep", "cachedOK", "accOK", "rep", "cachedZ"];
+    w4_unint_z3 (concat ["zadd", "zsub", "zmul"] (concat fe_un ["scale", "mulAff", "cachedBnd", "dRfc"]));
+  }) {{ \a q m -> cachedStep a q m }};
+cadd_step <- step "a cached addition's step" (do {
+    a <- goal_intro "a"; acc <- goal_intro "acc"; cq <- goal_intro "cq"; n <- goal_intro "n"; m <- goal_intro "m";
+    let z = {{ (fzExt cq).2 }};
+    let q = {{ scale (mulAff m a) (fzExt cq).2 }};
+    goal_insert_and_specialize cadd_ok [acc, cq];
+    goal_insert_and_specialize cadd_poly [{{ fzExt acc }}, q];
+    goal_insert_and_specialize scale_rep [{{ mulAff m a }}, z];
+    goal_insert_and_specialize add_rep [{{ fzExt acc }}, q, {{ mulAff n a }}, {{ mulAff m a }}];
+    goal_insert_and_specialize group_hom [a, n, m];
+    goal_insert_and_specialize group_hom [a, m, n];
+    unfolding ["caddStep", "accOK", "cachedOK"];
+    unint_z3 (concat ["scale", "cachedBnd"] (concat fe_un grp_un));
+  }) {{ \a acc cq n m -> caddStep a acc cq n m }};
+p32_step <- step "extended to projective" (do {
+    a <- goal_intro "a"; acc <- goal_intro "acc"; n <- goal_intro "n";
+    goal_insert_and_specialize rep_32 [{{ fzExt acc }}, {{ mulAff n a }}];
+    unfolding ["p32Step", "accOK", "acc2OK", "edP3ToP2"];
+    step_tac;
+  }) {{ \a acc n -> p32Step a acc n }};
+dbl2_step <- step "a doubling, projective" (do {
+    a <- goal_intro "a"; r <- goal_intro "r"; n <- goal_intro "n";
+    goal_insert_and_specialize dbl_p2_ok [r];
+    goal_insert_and_specialize dbl2_rep [{{ (fz r.0, fz r.1, fz r.2) }}, {{ mulAff n a }}];
+    goal_insert_and_specialize group_hom [a, n, n];
+    unfolding ["dbl2Step", "acc2OK"];
+    step_tac;
+  }) {{ \a r n -> dbl2Step a r n }};
+dbl3_step <- step "a doubling, to extended" (do {
+    a <- goal_intro "a"; r <- goal_intro "r"; n <- goal_intro "n";
+    goal_insert_and_specialize dbl_p2_ok [r];
+    goal_insert_and_specialize dbl3_rep [{{ (fz r.0, fz r.1, fz r.2) }}, {{ mulAff n a }}];
+    goal_insert_and_specialize group_hom [a, n, n];
+    unfolding ["dbl3Step", "acc2OK", "accOK"];
+    step_tac;
+  }) {{ \a r n -> dbl3Step a r n }};
+dbl4_step <- step "four doublings" (do {
+    a <- goal_intro "a"; acc <- goal_intro "acc"; n <- goal_intro "n";
+    let r0 = {{ edP3ToP2 acc }};
+    let r1 = {{ edToP2 (edDblP1P1 (edP3ToP2 acc)) }};
+    let r2 = {{ edToP2 (edDblP1P1 (edToP2 (edDblP1P1 (edP3ToP2 acc)))) }};
+    let r3 = {{ edToP2 (edDblP1P1 (edToP2 (edDblP1P1 (edToP2 (edDblP1P1 (edP3ToP2 acc)))))) }};
+    goal_insert_and_specialize p32_step [a, acc, n];
+    goal_insert_and_specialize dbl2_step [a, r0, n];
+    goal_insert_and_specialize dbl2_step [a, r1, {{ n + n }}];
+    goal_insert_and_specialize dbl2_step [a, r2, {{ (n + n) + (n + n) }}];
+    goal_insert_and_specialize dbl3_step [a, r3, {{ ((n + n) + (n + n)) + ((n + n) + (n + n)) }}];
+    unfolding ["dbl4Step", "dbl4L"];
+    unint_z3 (concat ["accOK", "acc2OK"] (concat fe_un grp_un));
+  }) {{ \a acc n -> dbl4Step a acc n }};
+

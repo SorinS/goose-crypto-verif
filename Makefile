@@ -26,7 +26,7 @@ endif
 SAW ?= saw
 
 QUICK := chacha20 sha256 sha256_hash sha256_hash_fips sha512 sha512_hash sha512_hash_fips sha1 sha1_hash sha1_hash_fips poly1305_fips keccak mlkem mlkem_cbd mlkem_rej x25519_field p256_field p256_point p256_pow p256_scalar p256_mul x25519_inv ed25519_point p256_prime p256_ecdh_fips mont mont_exp_pub mont_modexp mul_int ed25519_codec ed25519_codec_rfc ed25519_scalar p256_ninv p256_curve p256_ecdsa_sign_fips hmac_sha512_3 sha224_hash sha224_hash_fips sha256_blocks4 sha512_blocks4 chacha20_aead chacha20_aead_tls hkdf256 hkdf256_fips hkdf384 hkdf384_fips pbkdf2 pbkdf2_fips pbkdf2_sha1 pbkdf2_sha1_fips p384_field p384_point p384_pow p384_prime p384_curve p384_ninv p521_field aes p384_ecdsa_sign_fips p521_proof p521_pow p521_prime p521_point p521_curve
-SLOW := sha512_hash_lengths sha3 mlkem_hash mlkem_ntt mlkem_basemul mlkem_kpke mlkem_kpke_fips mlkem_kem mlkem_kem_fips x25519 ed25519_mul ed25519_group p256_smul p256_ecdh mont_rsa mont_exp mont_exp_rsa mont_exp_rsa_c mont_r2 rsa_public ffdh mont32 rsa_crt rsa_pkcs1 mont_rsa4k ed25519_sign_rfc ed25519_sign_rfc2 ed25519_sign_rfc3 ed25519_sign_rfc4 ed25519_sign ed25519_verify p256_wnaf p256_mul2 p256_ecdsa p256_wnaf_value p256_ecdsa_fips rsa_private ffdh_full rsa_sign rsa_pss rsa_pss_sign rsa_oaep p256_ecdsa_sign p384_mul p384_smul p384_ecdh p384_ecdh_fips aes_fips gcm gcm_fips aes_ctr aes_cbc gcm_nonce gcm_seal p384_mul2 p384_wnaf p384_wnaf_value p384_ecdsa p384_ecdsa_fips p384_ecdsa_sign p521_mul p521_scalar p521_mul2 p521_ecdh rsa_oaep_dec mont_exp_pub4k rsa_public4k
+SLOW := sha512_hash_lengths sha3 mlkem_hash mlkem_ntt mlkem_basemul mlkem_kpke mlkem_kpke_fips mlkem_kem mlkem_kem_fips x25519 ed25519_mul ed25519_group p256_smul p256_ecdh mont_rsa mont_exp mont_exp_rsa mont_exp_rsa_c mont_r2 rsa_public ffdh mont32 rsa_crt rsa_pkcs1 mont_rsa4k ed25519_sign_rfc ed25519_sign_rfc2 ed25519_sign_rfc3 ed25519_sign_rfc4 ed25519_sign ed25519_verify p256_wnaf p256_mul2 p256_ecdsa p256_wnaf_value p256_ecdsa_fips rsa_private ffdh_full rsa_sign rsa_pss rsa_pss_sign rsa_oaep p256_ecdsa_sign p384_mul p384_smul p384_ecdh p384_ecdh_fips aes_fips gcm gcm_fips aes_ctr aes_cbc gcm_nonce gcm_seal p384_mul2 p384_wnaf p384_wnaf_value p384_ecdsa p384_ecdsa_fips p384_ecdsa_sign p521_mul p521_scalar p521_mul2 p521_ecdh rsa_oaep_dec mont_exp_pub4k rsa_public4k chacha20_aead ed25519_sign0 ed25519_naf ed25519_naf_value ed25519_straus ed25519_straus_skip ed25519_straus_group ed25519_vstrict ed25519_vstrict_rfc ed25519_vfull
 PROOFS := $(QUICK) $(SLOW)
 
 # The harnesses whose proofs need every function kept a function: built at
@@ -138,7 +138,7 @@ list:
 	row x25519           $(call group,x25519)           "7 min"    "X25519 (C) against RFC 7748 and cryptol-specs, given mulInt"; \
 	row ed25519_point    $(call group,ed25519_point)    "5 min"    "Ed25519's point formulas (C): addition, mixed addition and subtraction, doubling, against RFC 8032, given mulInt"; \
 	row ed25519_mul      $(call group,ed25519_mul)      "9 min"    "Ed25519's scalar multiplications ed_mul_base, ed_mul (C) against their limb forms, given mulInt and ct_barrier_u32"; \
-	row ed25519_group    $(call group,ed25519_group)    "35 min"   "Ed25519's scalar multiplications (Cryptol) are [k] B and [k] p, given fieldInv, complete and groupHom"; \
+	row ed25519_group    $(call group,ed25519_group)    "17 min"   "Ed25519's scalar multiplications (Cryptol) are [k] B and [k] p, given fieldInv, complete and groupHom"; \
 	row ed25519_codec    $(call group,ed25519_codec)    "7 min"    "Ed25519's ed_encode, ed_decode, fe_pow22523 (C) against their limb forms, given mulInt and memcmp"; \
 	row ed25519_codec_rfc $(call group,ed25519_codec_rfc) "1 min"   "Ed25519's encoding and decoding (Cryptol) against RFC 8032 §5.1.2-5.1.3, refusals included"; \
 	row ed25519_scalar   $(call group,ed25519_scalar)   "5 min"    "Ed25519's scalars mod L: sc_mont_mul, sc_add, ed_reduce, ed_muladd, the check S < L (C), mod L, given mulInt"; \
@@ -148,6 +148,15 @@ list:
 	row ed25519_sign_rfc3 $(call group,ed25519_sign_rfc3) "1 h 25 min" "The same, messages of 224 to 335 bytes"; \
 	row ed25519_sign_rfc4 $(call group,ed25519_sign_rfc4) "1 h 25 min" "The same, messages of 336 to 447 bytes"; \
 	row ed25519_verify   $(call group,ed25519_verify)   "8 min"    "Ed25519's ed25519_public_key (C) against its form, and ed25519_verify's refusals (C), RFC 8032 §5.1.7's, given mulInt and memcmp"; \
+	row ed25519_sign0    $(call group,ed25519_sign0)    "13 min"     "Ed25519's ed25519_sign (C) with the empty message, as ed25519_sign at the others"; \
+	row ed25519_straus_skip $(call group,ed25519_straus_skip) "1 h 55 min"  "Ed25519's ed_double_mul_tab_vartime (C): its skip of the leading zero digits and the whole function, from ed25519_straus's main loop (cited), given mulInt"; \
+	row ed25519_straus_group $(call group,ed25519_straus_group) "1 h 35 min" "Ed25519's double multiplication (Cryptol) stands for [c n] a + [m] b, given fieldInv, complete, groupHom and groupLaw"; \
+	row ed25519_naf      $(call group,ed25519_naf)      "49 min"   "Ed25519's ed_naf_vartime (C), widths 5 and 8, against its scan's states, its loop a position at a time"; \
+	row ed25519_naf_value $(call group,ed25519_naf_value) "3 h 20 min"      "Ed25519's NAF digits (Cryptol): in range, and their value is the scalar"; \
+	row ed25519_straus   $(call group,ed25519_straus)   "5 h 40 min"     "Ed25519's ed_double_mul_tab_vartime (C): its main loop against its Straus form, a pass at a time, given mulInt"; \
+	row ed25519_vfull    $(call group,ed25519_vfull)    "9 min"    "Ed25519's ed_check_full_vartime (C), the cofactored verification's full-size check, against its Cryptol form, given mulInt, memcmp and the double multiplication as proved"; \
+	row ed25519_vstrict_rfc $(call group,ed25519_vstrict_rfc) "7 min" "Ed25519's strict verification (Cryptol): strictL with ED_BNAF is RFC 8032's strict check at 22 message lengths, given fieldInv, complete, groupHom, groupLaw"; \
+	row ed25519_vstrict  $(call group,ed25519_vstrict)  "11 min"        "Ed25519's ed25519_verify_strict (C) against strictL at 22 message lengths, given mulInt, memcmp, ed_hram and the double multiplication as proved"; \
 	row mont             $(call group,mont)             "2 min"    "Montgomery multiplication on 4, 6 and 9 64-bit limbs, squaring on 6 and 9 (C) against a b / R mod m, given mulInt"; \
 	row mont_rsa         $(call group,mont_rsa)         "30 min"   "Montgomery multiplication and squaring on 8, 16 and 32 64-bit limbs (C) against a b / R mod m, given mulInt"; \
 	row mont_exp         $(call group,mont_exp)         "11 min"   "Modular exponentiation, 512-bit modulus, 32- and 512-bit exponents, and e = 65537 (C) against x^e mod m"; \

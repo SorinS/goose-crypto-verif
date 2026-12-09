@@ -14,8 +14,11 @@ import X25519Limbs
 import Ed25519Point (Ext, edCached, edAddP1P1, edToP3, edDbl)
 import Ed25519Mul (feNeg, feOneL, feZeroL)
 import Ed25519Rfc
-import Ed25519Codec (edDecodeL, feEq)
-import Ed25519Scalar (leLimbs, ctLt, edL)
+import Ed25519Codec (edDecodeL, feEq, edEncodeL)
+import Ed25519Scalar (leLimbs, ctLt, edL, edReduceL)
+import SHA512Hash (hash512I)
+import Ed25519Naf (nafL)
+import Ed25519Straus (skipFrom)
 
 // ed_neg: (-x, y, z, -t).
 edNegL : Ext -> Ext
@@ -58,3 +61,20 @@ refusedStrictL : [32][8] -> [64][8] -> Bit
 refusedStrictL pk sig = refusedL pk sig \/
     ((edDecodeL pk).0 /\ smallOrderL (edDecodeL pk).1) \/
     ((edDecodeL (take`{32} sig)).0 /\ smallOrderL (edDecodeL (take`{32} sig)).1)
+
+/* -- the strict verification, whole ---------------------------------------------------------- */
+
+// ed25519_verify_strict(pk, msg, sig) for a 32-byte key and a 64-byte
+// signature: the key decodes and is not of small order, R decodes and is
+// not, S is below L, and [S] B - [k] A (ed_double_mul_tab_vartime of the
+// key's odd multiples of -A, ED_BNAF bn) encodes to R's bytes; k the
+// reduced SHA-512 of R || A || M.
+strictL : {n} (fin n, 61 >= width (64 + n)) => [960][64] -> [32][8] -> [n][8] -> [64][8] -> Bit
+strictL bn pk msg sig = key.2 /\ ~ key.3 /\ dR.0 /\ ~ smallOrderL dR.1 /\ ctLt (leLimbs s) edL != 0 /\ edEncodeL q == r
+  where
+    key = publicKeyL pk
+    r = take`{32} sig
+    s = drop`{32} sig
+    dR = edDecodeL r
+    k = edReduceL (hash512I (r # key.0 # msg))
+    q = skipFrom key.1 bn (nafL k 5) (nafL s 8) 255

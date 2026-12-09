@@ -1,0 +1,63 @@
+/*
+ * goose-crypto's ed_double_mul_tab_vartime (bignum/ed25519.goose), k p +
+ * s B by Straus's method over k's width-5 NAF (the odd multiples of p in
+ * tab) and s's width-8 NAF (B's odd multiples in ED_BNAF), as its two
+ * loops compute it: the skip of the leading zero digits (skipFrom), then
+ * a pass per position, from the first nonzero digit down to 0
+ * (strausFrom): a doubling, then the digits' additions. proofs/
+ * ed25519_straus.saw proves the C a pass at a time against these forms.
+ */
+module Ed25519Straus where
+
+import X25519Limbs
+import Ed25519Point
+import Ed25519Mul (feOneL, feZeroL, edIdentityL)
+
+// A projective point (X : Y : Z), the loop's accumulator.
+type P2 = (Fe, Fe, Fe)
+
+p2Id : P2
+p2Id = (feZeroL, feOneL, feOneL)
+
+// ed_bnaf(j): (2 j + 1) B from ED_BNAF, as EdNiels.
+bnafEntry : [960][64] -> [64] -> Niels
+bnafEntry bn j = (w 0, w 5, w 10)
+  where w off = [ bn @ (15 * j + off + l) | l <- [0 .. 4 : [64]] ]
+
+// One pass at position i: the accumulator doubled (completed
+// coordinates), then k's digit's multiple of p added or subtracted, then
+// s's digit's multiple of B.
+strausPass : [8]Ext -> [960][64] -> [256][8] -> [256][8] -> P2 -> [64] -> Ext
+strausPass tab bn kn sn r i = t2
+  where
+    t0 = edDblP1P1 r
+    kd = sext (kn @ i) : [64]
+    sd = sext (sn @ i) : [64]
+    t1 = if kd >$ 0 then edAddP1P1 (edToP3 t0) (tab @ (kd / 2))
+         else if kd <$ 0 then edSubP1P1 (edToP3 t0) (tab @ ((0 - kd) / 2))
+         else t0
+    t2 = if sd >$ 0 then edMaddP1P1 (edToP3 t1) (bnafEntry bn (sd / 2))
+         else if sd <$ 0 then edMsubP1P1 (edToP3 t1) (bnafEntry bn ((0 - sd) / 2))
+         else t1
+
+// The main loop from position p with accumulator r: passes p, ..., 1, each
+// taken back to projective coordinates, then pass 0, to extended.
+strausFrom : [8]Ext -> [960][64] -> [256][8] -> [256][8] -> [64] -> P2 -> Ext
+strausFrom tab bn kn sn p r = edToP3 (strausPass tab bn kn sn (foldl step r [255, 254 .. 1 : [64]]) 0)
+  where step acc j = if j <= p then edToP2 (strausPass tab bn kn sn acc j) else acc
+
+// The highest position at or below p (signed; -1 for none) with a
+// nonzero digit.
+topNZ : [256][8] -> [256][8] -> [64] -> [64]
+topNZ kn sn p = foldl (\acc j -> if j <=$ p /\ (kn @ j != 0 \/ sn @ j != 0) then j else acc) (-1) [0 .. 255 : [64]]
+
+// The skip from position p (i in the C, signed): the neutral element if
+// no digit at or below p is nonzero, else the main loop from the highest
+// that is, with the accumulator (0 : 1 : 1).
+skipFrom : [8]Ext -> [960][64] -> [256][8] -> [256][8] -> [64] -> Ext
+skipFrom tab bn kn sn p = if t == -1 then edIdentityL else strausFrom tab bn kn sn t p2Id
+  where t = topNZ kn sn p
+
+// The digits index the tables in range: k's in [-15, 15], s's above -128.
+digitsOK : [256][8] -> [256][8] -> Bit
+digitsOK kn sn = all (\d -> d <=$ 15 /\ d >=$ -15) kn /\ all (\d -> d >=$ -127) sn

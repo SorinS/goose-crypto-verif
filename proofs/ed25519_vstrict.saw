@@ -1,0 +1,139 @@
+// Ed25519's strict verification in C, whole: goose-crypto's
+// ed25519_verify_strict (bignum/ed25519.goose: ed25519_public_key,
+// ed_verify_strict_key_dom) returns specs/Ed25519Verify.cry's strictL at
+// the message lengths below, for a 32-byte key and a 64-byte signature:
+// the key decodes and is not of small order, R decodes and is not, S is
+// below L, and ed_double_mul_tab_vartime's [k](-A) + [S]B over the key's
+// odd multiples of -A and ED_BNAF encodes to R's bytes, k the reduced
+// SHA-512 of R || A || M. On harness/ed25519d.goose's bitcode, with:
+//
+//   - ed25519_public_key, ed_decode, ed_small_order, le_limbs, ct_lt
+//     (proofs/ed25519_verify.saw, included);
+//   - ed_encode (proofs/ed25519_codec.saw, included);
+//   - ed_hram at R || A || M, ASSUMED here as proofs/ed25519_sign.saw
+//     proves it at each of these lengths (cited, with its postcondition
+//     that the result's top byte is below 128);
+//   - ed_double_mul_tab_vartime, ASSUMED here as proofs/ed25519_straus.saw
+//     proves it (cited);
+//
+// and the 32-byte compare (gs_memeq, which below 257 bytes does not call
+// memcmp) executed. Every specification with goose's struct of globals
+// states proofs/ed25519_frame.saw's frame. Admits only mulInt (through
+// the included field proofs) besides the two citations.
+//
+// Build: GOOSE_FLAGS="--no-inline-fns -O0" scripts/bitcode.sh ed25519d
+// (with harness/ed25519d.cuts)
+
+include "ed25519_verify.saw";
+import "../specs/SHA512Hash.cry" (hash512I);
+import "../specs/Ed25519Scalar.cry" (edReduceL);
+import "../specs/Ed25519SignC.cry" (redTop);
+import "../specs/Ed25519Naf.cry" (nafL);
+import "../specs/Ed25519Straus.cry" (skipFrom);
+
+let ptr_t = llvm_pointer byte;
+let s1 t = llvm_alloc_aligned 1 t;
+let cite_ov file thing = do { print (str_concat "-- ASSUMED, as proved in " file); thing; };
+
+/* -- the cited specifications ------------------------------------------------------- */
+
+// goose's data stacks (as proofs/ed25519_sign_common.saw).
+let stacks n size = do {
+    llvm_alloc_global "gs_stks";
+    stks <- llvm_alloc (llvm_array n (llvm_alias "struct.gs_stack"));
+    llvm_points_to (llvm_global "gs_stks") stks;
+    bufs <- for (eval_list {{ [0 .. n - 1] : [n][8] }}) (\i -> do {
+        buf <- llvm_alloc (llvm_array size byte);
+        llvm_points_to (llvm_elem (llvm_elem stks (eval_int i)) 0) (llvm_elem buf 0);
+        return buf;
+    });
+    return (stks, bufs);
+};
+let stacks_post n stks bufs = do {
+    llvm_points_to (llvm_global "gs_stks") stks;
+    for (eval_list {{ [0 .. n - 1] : [n][8] }}) (\i ->
+        llvm_points_to (llvm_elem (llvm_elem stks (eval_int i)) 0) (llvm_elem (nth bufs (eval_int i)) 0));
+    return ();
+};
+let slice_in name n = if eval_bool {{ `n == (0 : [16]) }} then (do { p <- llvm_fresh_pointer byte; return ({{ zero : [n][8] }}, p); }) else bytes_in name n;
+
+// ed_hram(dom = "", a, b, c, gs_sp = 0), proofs/ed25519_sign_common.saw's
+// hram_spec, at (32, 32, n).
+let hram_spec na nb nc = do {
+    (soft, tab, bn, bn128) <- frame_pre;
+    (stks, bufs) <- stacks 4 4096;
+    dp <- llvm_fresh_pointer byte;
+    (a, ap) <- slice_in "a" na;
+    (b, bp) <- slice_in "b" nb;
+    (c, cp) <- slice_in "c" nc;
+    out <- llvm_alloc_aligned 1 (llvm_alias "struct.a32_u8");
+    llvm_execute_func [out, dp, llvm_term {{ 0 : [64] }}, ap, llvm_term {{ `na : [64] }}, bp, llvm_term {{ `nb : [64] }},
+                       cp, llvm_term {{ `nc : [64] }}, llvm_term {{ 0 : [64] }}];
+    frame_post soft tab bn bn128;
+    stacks_post 4 stks bufs;
+    let r = if eval_bool {{ `nc == (0 : [16]) }} then {{ edReduceL (hash512I (a # b)) }} else {{ edReduceL (hash512I (a # b # c)) }};
+    llvm_points_to (llvm_field out "e") (llvm_term r);
+    llvm_postcond (if eval_bool {{ `nc == (0 : [16]) }} then {{ redTop (hash512I (a # b)) }} else {{ redTop (hash512I (a # b # c)) }});
+};
+
+// ed_double_mul_tab_vartime, proofs/ed25519_straus.saw's dm_spec.
+let tab_in = do {
+    es <- for (eval_list {{ [0 .. 7] : [8][8] }}) (\_ -> do {
+        a <- llvm_fresh_var "t0" (llvm_array 5 i64);
+        b <- llvm_fresh_var "t1" (llvm_array 5 i64);
+        c <- llvm_fresh_var "t2" (llvm_array 5 i64);
+        d <- llvm_fresh_var "t3" (llvm_array 5 i64);
+        return ({{ (a, b, c, d) }}, llvm_struct_value [fe_val a, fe_val b, fe_val c, fe_val d]);
+    });
+    let t = term_apply {{ \(e0 : Ext) e1 e2 e3 e4 e5 e6 e7 -> [e0, e1, e2, e3, e4, e5, e6, e7] }} (map (\(tm, sv) -> tm) es);
+    p <- llvm_alloc_readonly_aligned 1 (llvm_alias "struct.a8_bignum_EdCached_g6");
+    llvm_points_to p (llvm_struct_value [llvm_array_value (map (\(tm, sv) -> sv) es)]);
+    return (t, p);
+};
+let dm_spec = do {
+    (soft, tab, bn, bn128) <- frame_pre;
+    (k, kp) <- bytes_in "k" 32;
+    (s, sp) <- bytes_in "s" 32;
+    llvm_precond {{ k @ 31 < 128 /\ s @ 31 < 128 }};
+    (t, tp) <- tab_in;
+    gsp <- llvm_fresh_var "gs_sp" i64;
+    out <- s1 (ext_t pt);
+    llvm_execute_func [out, kp, llvm_term {{ 32 : [64] }}, tp, sp, llvm_term {{ 32 : [64] }}, llvm_term gsp];
+    frame_post soft tab bn bn128;
+    llvm_points_to out (ext_val {{ skipFrom t bn (nafL k 5) (nafL s 8) 255 }});
+};
+sdm <- cite_ov "proofs/ed25519_straus.saw: ed_double_mul_tab_vartime" (llvm_unsafe_assume_spec md "bignum_ed_double_mul_tab_vartime_g6" dm_spec);
+
+// le_limbs, with S's bound: below L, its top byte is below 128.
+let le_limbs_b_spec = do {
+    (b, bp) <- bytes_in "b" 32;
+    out <- llvm_alloc_aligned 1 (llvm_alias "struct.a8_u32");
+    llvm_execute_func [out, bp, llvm_term {{ 32 : [64] }}];
+    llvm_points_to (llvm_field out "e") (llvm_term {{ leLimbs b }});
+    llvm_postcond {{ ctLt (leLimbs b) edL != 0 ==> b @ 31 < 128 }};
+};
+vlelb <- cstep "le_limbs, with S's bound" (llvm_verify md "bignum_le_limbs_g6" [] true le_limbs_b_spec (w4_unint_z3 []));
+
+/* -- ed25519_verify_strict ------------------------------------------------------------ */
+
+let strict_spec n = do {
+    (soft, tab, bn, bn128) <- frame_pre;
+    (stks, bufs) <- stacks 4 4096;
+    (pk, pkp) <- bytes_in "pk" 32;
+    (msg, mp) <- slice_in "msg" n;
+    (sig, sp) <- bytes_in "sig" 64;
+    llvm_execute_func [pkp, llvm_term {{ 32 : [64] }}, mp, llvm_term {{ `n : [64] }}, sp, llvm_term {{ 64 : [64] }}, llvm_term {{ 0 : [64] }}];
+    frame_post soft tab bn bn128;
+    stacks_post 4 stks bufs;
+    llvm_return (llvm_term {{ if strictL bn pk msg sig then 1 else 0 : [8] }});
+};
+let s_un = ["edDecodeL", "oddMultiplesL", "smallOrderL", "edNegL", "leLimbs", "ctLt", "publicKeyL", "hash512I", "edReduceL", "skipFrom", "nafL", "edEncodeL"];
+let strict_at n = do {
+    h <- cite_ov (str_concat "proofs/ed25519_sign.saw: ed_hram, bytes 32 + 32 + " (show n))
+        (llvm_unsafe_assume_spec md "bignum_ed_hram_g6_104" (hram_spec 32 32 n));
+    cstep (str_concat "ed25519_verify_strict, message bytes: " (show n))
+        (llvm_verify md "bignum_ed25519_verify_strict_g6" [vpk, vdec, vlelb, vctlt, vsmall, h, sdm, denc] true (strict_spec n)
+            (do { goal_eval_unint s_un; w4_unint_z3 s_un; }));
+};
+for [0, 1, 2, 31, 32, 33, 63, 64, 65, 100, 111, 112, 127, 128, 129, 200, 255, 256, 300, 383, 384, 447] strict_at;
+print "Proved: the C of ed25519_verify_strict returns strictL at each of these message lengths (given mulInt, ed_hram as proofs/ed25519_sign.saw proves it and ed_double_mul_tab_vartime as proofs/ed25519_straus.saw proves it)";
