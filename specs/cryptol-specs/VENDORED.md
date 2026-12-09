@@ -32,9 +32,9 @@ Copyright Galois Inc., BSD 3-Clause (LICENSE, beside this file).
   its AES-128 and AES-256 instantiations, with the block-cipher interface
   `Primitive/Symmetric/Cipher/Block/CipherInterface.cry` it imports) were
   added for `proofs/aes_fips.saw` and `proofs/gcm_fips.saw`, and SP
-  800-38A's CTR (`Primitive/Symmetric/Cipher/Block/Modes/CTR.cry` and its
-  AES-128 and AES-256 instantiations) for `proofs/aes_ctr.saw`, from the
-  same source.
+  800-38A's CTR and CBC (`Primitive/Symmetric/Cipher/Block/Modes/CTR.cry`,
+  `CBC.cry` and their AES-128 and AES-256 instantiations) for
+  `proofs/aes_ctr.saw` and `proofs/aes_cbc.saw`, from the same source.
 - To update: copy the same paths from a newer cryptol-specs, rerun the
   proofs, and refresh the hashes below (`shasum -a 256`).
 
@@ -88,4 +88,7 @@ c8d4868256952a8052785b15bc484cc8004fcf7d7590cbb5bac1e55d0c74eb36  Primitive/Symm
 29dc2785d7bba56892fd74055caee3c6e40697eaef7f0ce3decdc840997efcac  Primitive/Symmetric/Cipher/Block/Modes/CTR.cry
 1f29bc5b7e536adb6a6d471ef3cd726ef2b020cb3cf49f2cbdc3bf4663408f5b  Primitive/Symmetric/Cipher/Block/Modes/Instantiations/AES128_CTR.cry
 b734fe1a9822c8204a8bfeb7559dae59db8fdab2b18d776b73f9859aa62e1dfa  Primitive/Symmetric/Cipher/Block/Modes/Instantiations/AES256_CTR.cry
+1dd994bac1ebf00d551293e750448f308a25abf76449e6de7eb0ae03f61cf849  Primitive/Symmetric/Cipher/Block/Modes/CBC.cry
+fb7cd53bbed27399f91997022ce9d4eabe5d356f3152caaa355940e792697f43  Primitive/Symmetric/Cipher/Block/Modes/Instantiations/AES128_CBC.cry
+1d7de3c44962e9dc87df1df67022f6e5a3d6cf82a6978f18e38390d22469b5b0  Primitive/Symmetric/Cipher/Block/Modes/Instantiations/AES256_CBC.cry
 ```
