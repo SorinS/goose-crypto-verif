@@ -8,19 +8,18 @@
  *     2^521 - 1 (E-521's field) and checked here, every condition by
  *     evaluation (factors below 2^32 by trial division);
  *   - G is on the curve y^2 = x^3 - 3x + b (FIPS 186-5's P-521, as
- *     ec_build_p521 writes it), in Z p;
+ *     ec_build_p521 writes it) and n G = inf, for the group law of
+ *     P521Ec.cry (by mulA, evaluated);
  *   - Hasse's window holds only one multiple of n: 2n > p + 1 + 2 sqrt p.
  *
  * Not yet: that n is prime (SafeCurves publishes no chain for P-521's n,
- * and n - 1 is not factored here) and n G = inf (it needs P-521's group
- * law, after its point formulas).
+ * and n - 1 is not factored here; an ECPP certificate is to be added).
  */
 module P521Prime where
 
 import P521Proof (P)
+import P521Ec
 import Pocklington
-
-type N = 0x01fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffa51868783bf2f966b7fcc0148f709a5d03bb5c9b8899c47aebb6fb71e91386409
 
 /* -- a Pocklington certificate -------------------------------------------------------- */
 
@@ -39,19 +38,13 @@ pCert = [
 pPrime : Bit
 pPrime = certOK pCert /\ (last pCert).0 == `P
 
-/* -- G on the curve, and Hasse's window ---------------------------------------------- */
-
-bC : Z P
-bC = fromInteger (toInteger 0x0051953eb9618e1c9a1f929a21a0b68540eea2da725b99b315f3b8b489918ef109e156193951ec7e937b1652c0bd3bb1bf073573df883d2c34f1ef451fd46b503f00)
-
-gx : Z P
-gx = fromInteger (toInteger 0x00c6858e06b70404e9cd9e3ecb662395b4429c648139053fb521f828af606b4d3dbaa14b5e77efe75928fe1dc127a2ffa8de3348b3c1856a429bf97e7e31c2e5bd66)
-
-gy : Z P
-gy = fromInteger (toInteger 0x011839296a789a3bc0045c8a5fb42c7d1bd998f54449579b446817afbd17273e662c97ee72995ef42640c550b9013fad0761353c7086a272c24088be94769fd16650)
+/* -- G on the curve, n G = inf, and Hasse's window ---------------------------------- */
 
 gOnCurve : Bit
-gOnCurve = gy * gy == gx * gx * gx - 3 * gx + bC
+gOnCurve = onCurveA gA
+
+nG : Bit
+nG = mulA `N gA == inf
 
 // 2n > p + 1 + 2 sqrt p: 2n - p - 1 > 0 and its square > 4p.
 hasse : Bit

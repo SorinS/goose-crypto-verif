@@ -302,4 +302,14 @@ canon_z <- step "a canonical value (canonZ)" (do { f <- goal_intro "f";
     unfolding ["canonZ", "canon", "fz", "zFrom", "valRange"];
     w4_unint_z3 ["valN"]; }) {{ \f -> canonZ f }};
 
+// On the elements the limbs stand for (mv = fz: R = 1), as the point
+// formulas' proofs take them.
+let mv_tac = do { unfolding ["mulMv", "sqrMv", "addMv", "subMv", "negMv", "mulZp", "sqrZp", "addZp", "subZp", "negZp", "mv", "zr"];
+                  w4_unint_z3 ["fz", "canon", "p521Mul", "p521Sqr", "fxAdd", "fxSub"]; };
+mul_mv <- step "p521_mul on elements" (do { a <- goal_intro "a"; b <- goal_intro "b"; goal_insert_and_specialize mul_zp [a, b]; mv_tac; }) {{ \a b -> mulMv a b }};
+sqr_mv <- step "p521_sqr on elements" (do { a <- goal_intro "a"; goal_insert_and_specialize sqr_zp [a]; mv_tac; }) {{ \a -> sqrMv a }};
+add_mv <- step "fx_add_mod on elements" (do { a <- goal_intro "a"; b <- goal_intro "b"; goal_insert_and_specialize add_zp [a, b]; mv_tac; }) {{ \a b -> addMv a b }};
+sub_mv <- step "fx_sub_mod on elements" (do { a <- goal_intro "a"; b <- goal_intro "b"; goal_insert_and_specialize sub_zp [a, b]; mv_tac; }) {{ \a b -> subMv a b }};
+neg_mv <- step "fx_sub_mod from 0 on elements" (do { b <- goal_intro "b"; goal_insert_and_specialize neg_zp [b]; mv_tac; }) {{ \b -> negMv b }};
+
 print "Proved: p521_fold's form is t mod p for every t below 2^1042; p521_mul's, p521_sqr's, fx_add_mod's and fx_sub_mod's at u64[9] are the field's product, square, sum, difference and negation in Z p on canonical inputs, with canonical results (P-521's plain form: R = 1); mulInt admitted (mont_common.saw), mont.saw's rows and square cited";

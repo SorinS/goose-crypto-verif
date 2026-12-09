@@ -1,0 +1,112 @@
+// P-521 ECDH (goose-crypto's bignum/ec.goose, ecdh_shared_into on P-521's
+// curve): the C against specs/P521Ecdh.cry's ecdhC, the C's steps over
+// the proved field operations, fx_mul_jac's limb form and fx_pow's.
+// proofs/p256_ecdh.saw's proof at P-521's sizes.
+//
+// ecdh_shared_into(c, sk, peer, out) is proved for P-521's curve
+// structure, a 66-byte private key, a 133-byte peer key (the uncompressed
+// encoding's length; any other length is refused by its first test) and
+// a 66-byte out: it returns ecdhC's verdict and writes ecdhC's out (out
+// unchanged when it refuses). The functions it calls run in the proof,
+// but for the overrides: fmul and fadd (proved here over fx_mont, load64
+// and store64), ct_lt, ct_eq and ct_is_zero on eighteen limbs (proved here),
+// fx_mul_jac at u64[9] (the instance ec_mul calls, which is the
+// harness's that proofs/p521_mul.saw proves), fx_pow at p - 2, limbs_from_be and
+// be_from_limbs (proofs/p521_field.saw, through p521_mul.saw, included).
+// specs/P521Ecdh.cry states the primitive ecdhC is meant to be (SEC 1's
+// ECDH and SP 800-56A's ECC CDH with the key checks); proofs/
+// p521_ecdh_fips.saw proves that it is.
+//
+// ASSUMED, as in p521_point.saw: ct_barrier_u32 returns its input.
+//
+// Build: GOOSE_FLAGS="--no-inline-fns -O0" scripts/bitcode.sh p521
+
+include "p521_mul.saw";
+import "../specs/P521Ecdh.cry";
+
+/* -- the curve ---------------------------------------------------------------------- */
+
+// P-521's curve structure, the fields the ECDH path reads: 18 limbs, 66
+// bytes, 521 bits; p, n, r2p = 1 (plain form: R = 1), p - 2, a, b, 3b,
+// each 18 limbs; a = -3.
+let l18_t = llvm_alias "struct.l18_u32";
+let l18_val x = llvm_packed_struct_value [llvm_term {{ 18 : [8] }}, llvm_term x];
+let ec_curve_t = llvm_alias "struct.bignum_Curve_g6";
+let p521_curve = do {
+    c <- llvm_alloc_readonly_aligned 1 ec_curve_t;
+    llvm_points_to (llvm_field c "nl_g") (llvm_term {{ 18 : [64] }});
+    llvm_points_to (llvm_field c "len_g") (llvm_term {{ 66 : [64] }});
+    llvm_points_to (llvm_field c "bits_g") (llvm_term {{ 521 : [64] }});
+    llvm_points_to (llvm_field c "p_g") (l18_val {{ pC }});
+    llvm_points_to (llvm_field c "r2p_g") (l18_val {{ r2pC }});
+    llvm_points_to (llvm_field c "pm2_g") (l18_val {{ pm2C }});
+    llvm_points_to (llvm_field c "n_g") (l18_val {{ nC }});
+    llvm_points_to (llvm_field c "a_g") (l18_val {{ aC }});
+    llvm_points_to (llvm_field c "b_g") (l18_val {{ bC }});
+    llvm_points_to (llvm_field c "b3_g") (l18_val {{ b3C }});
+    llvm_points_to (llvm_field c "a_is_minus3_g") (llvm_term {{ 1 : [8] }});
+    return c;
+};
+let limbs8_in name = do {
+    x <- llvm_fresh_var name (llvm_array 18 i32);
+    p <- llvm_alloc_readonly_aligned 1 (llvm_array 18 i32);
+    llvm_points_to p (llvm_term x);
+    return (x, p);
+};
+
+/* -- the leaves --------------------------------------------------------------------- */
+
+// The u64[9] load64 and store64 of fmul_at, as p521_field.saw proves the
+// harness's.
+ld97 <- cstep "load64 (fmul_at's)" (llvm_verify m521 "bignum_load64_g6_106" [] true load_spec (w4_unint_z3 []));
+st101 <- cstep "store64 (fmul_at's)" (llvm_verify m521 "bignum_store64_g6_113" [] true store_spec (w4_unint_z3 []));
+
+// ct_lt, ct_eq, ct_is_zero on eighteen limbs.
+let ct2_spec name f = do {
+    (a, ap) <- limbs8_in "a";
+    (b, bp) <- limbs8_in "b";
+    llvm_execute_func [ap, llvm_term {{ 18 : [64] }}, bp, llvm_term {{ 18 : [64] }}];
+    llvm_return (llvm_term {{ f a b }});
+};
+let ct1_spec f = do {
+    (a, ap) <- limbs8_in "a";
+    llvm_execute_func [ap, llvm_term {{ 18 : [64] }}];
+    llvm_return (llvm_term {{ f a }});
+};
+ctlt <- cstep "ct_lt" (llvm_verify m521 "bignum_ct_lt_g6" [barrier] true (ct2_spec "lt" {{ ltC }}) (w4_unint_bitwuzla []));
+cteq8 <- cstep "ct_eq" (llvm_verify m521 "bignum_ct_eq_g6_373" [iszero] true (ct2_spec "eq" {{ eqC }}) (w4_unint_bitwuzla []));
+ctzero8 <- cstep "ct_is_zero" (llvm_verify m521 "bignum_ct_is_zero_g6" [iszero] true (ct1_spec {{ isZeroC }}) (w4_unint_bitwuzla []));
+
+// fmul(c, a, b) and fadd(c, a, b) on P-521's curve: eighteen limbs.
+let fop_spec f = do {
+    out <- llvm_alloc_aligned 1 l18_t;
+    c <- p521_curve;
+    (a, ap) <- limbs8_in "a";
+    (b, bp) <- limbs8_in "b";
+    llvm_execute_func [out, c, ap, llvm_term {{ 18 : [64] }}, bp, llvm_term {{ 18 : [64] }}];
+    llvm_points_to out (l18_val {{ f a b }});
+};
+fmul <- cstep "fmul" (llvm_verify m521 "bignum_fmul_g6_83" [fxmont, ld97, st101] true (fop_spec {{ fmulC }}) (do { unfolding ["fmulC"]; w4_unint_z3 ["p521Mul", "store64"]; }));
+fadd8 <- cstep "fadd" (llvm_verify m521 "bignum_fadd_g6_117" [barrier] true (fop_spec {{ faddC }}) (w4_unint_bitwuzla []));
+
+/* -- ecdh_shared_into --------------------------------------------------------------- */
+
+let ecdh_spec = do {
+    c <- p521_curve;
+    sk <- llvm_fresh_var "sk" (llvm_array 66 i8);
+    skp <- llvm_alloc_readonly_aligned 1 (llvm_array 66 i8);
+    llvm_points_to skp (llvm_term sk);
+    peer <- llvm_fresh_var "peer" (llvm_array 133 i8);
+    peerp <- llvm_alloc_readonly_aligned 1 (llvm_array 133 i8);
+    llvm_points_to peerp (llvm_term peer);
+    out0 <- llvm_fresh_var "out" (llvm_array 66 i8);
+    outp <- llvm_alloc_aligned 1 (llvm_array 66 i8);
+    llvm_points_to outp (llvm_term out0);
+    llvm_execute_func [c, skp, llvm_term {{ 66 : [64] }}, peerp, llvm_term {{ 133 : [64] }}, outp, llvm_term {{ 66 : [64] }}];
+    llvm_points_to outp (llvm_term {{ (ecdhC sk peer out0).1 }});
+    llvm_return (llvm_term {{ if (ecdhC sk peer out0).0 then 1 else 0 : [8] }});
+};
+let ecdh_unint = ["fmulC", "faddC", "mulJacL", "powWin521", "p521Mul"];
+ecdh <- cstep "ecdh_shared_into" (llvm_verify m521 "bignum_ecdh_shared_into_g6" [fmul, fadd8, ctlt, cteq8, ctzero8, fbe, tbe, muljac, fpow_inv, ld97, st101, barrier] true ecdh_spec (w4_unint_z3 ecdh_unint));
+
+print "Proved: on P-521's curve, ecdh_shared_into with a 66-byte key, a 133-byte peer key and a 66-byte out computes P521Ecdh.cry's ecdhC, over fmul, fadd, ct_lt, ct_eq, ct_is_zero, fx_mul_jac and fx_pow; given mulInt and ct_barrier_u32";

@@ -38,3 +38,64 @@ export "verif_store64" fn store(a: const u64[9]&, x: u32[18]&) { bignum::store64
 export "verif_p521_pow" fn pow(x: const u64[9]&, e: const u32[18]&, m: const u64[9]&, m0i: u64, r2: const u64[9]&, r: u64[9]&) {
     r = bignum::fx_pow(x, e[..], m, m0i, r2, true);
 }
+
+// The point formulas the engine uses on P-521 (a = -3): Jacobian doubling
+// (fx_jdbl), addition (fx_jadd, made complete for the one addition that
+// needs it by fx_jadd_complete), mixed addition of an affine point
+// (fx_jmadd), and the conversions from and to the projective coordinates
+// of EcPoint (fx_to_jac, fx_from_jac). k is the curve at u64[9].
+export "verif_jdbl" fn jdbl(k: const bignum::FCurve<u64[9]>&, p: const bignum::FPoint<u64[9]>&, r: bignum::FPoint<u64[9]>&) {
+    r = bignum::fx_jdbl(k, p);
+}
+export "verif_jadd" fn jadd(k: const bignum::FCurve<u64[9]>&, p: const bignum::FPoint<u64[9]>&, q: const bignum::FPoint<u64[9]>&, r: bignum::FPoint<u64[9]>&) {
+    r = bignum::fx_jadd(k, p, q);
+}
+export "verif_jadd_complete" fn jadd_complete(k: const bignum::FCurve<u64[9]>&, p: const bignum::FPoint<u64[9]>&, q: const bignum::FPoint<u64[9]>&, r: bignum::FPoint<u64[9]>&) {
+    r = bignum::fx_jadd_complete(k, p, q);
+}
+export "verif_jmadd" fn jmadd(k: const bignum::FCurve<u64[9]>&, p: const bignum::FPoint<u64[9]>&, q: const bignum::FPoint<u64[9]>&, r: bignum::FPoint<u64[9]>&) {
+    r = bignum::fx_jmadd(k, p, q);
+}
+export "verif_to_jac" fn to_jac(k: const bignum::FCurve<u64[9]>&, p: const bignum::FPoint<u64[9]>&, r: bignum::FPoint<u64[9]>&) {
+    r = bignum::fx_to_jac(k, p);
+}
+export "verif_from_jac" fn from_jac(k: const bignum::FCurve<u64[9]>&, p: const bignum::FPoint<u64[9]>&, r: bignum::FPoint<u64[9]>&) {
+    r = bignum::fx_from_jac(k, p);
+}
+
+// The scalar multiplications on P-521's path (k with a = -3 and bits =
+// 521, scalars as eighteen 32-bit limbs): k p in constant time by signed
+// 5-bit windows (fx_mul_jac, over fx_jdbl, fx_jadd and fx_jadd_complete);
+// k G by the comb with four teeth over the curve's 15 affine entries
+// (fx_mul_base_jac over fx_jdbl and fx_jmadd; P-521 has no table of its
+// own, so fx_mul_base_table declines); and u1 G + u2 q in variable time
+// for ECDSA verification (fx_mul2_jac_vartime, over fx_jdbl,
+// fx_jadd_vartime and fx_jmadd_vartime, tab the comb's table).
+export "verif_mul_jac" fn mul_jac(k: const bignum::FCurve<u64[9]>&, s: const u32[18]&, p: const bignum::FPoint<u64[9]>&, r: bignum::FPoint<u64[9]>&) {
+    r = bignum::fx_mul_jac(k, s[..], p);
+}
+export "verif_mul_base" fn mul_base(k: const bignum::FCurve<u64[9]>&, tab: const bignum::FPoint<u64[9]>[16]&, s: const u32[18]&, r: bignum::FPoint<u64[9]>&) {
+    r = bignum::fx_mul_base_jac(k, tab, s[..]);
+}
+export "verif_mul2" fn mul2(k: const bignum::FCurve<u64[9]>&, tab: const bignum::FPoint<u64[9]>[16]&, u1: const u32[18]&,
+                            q: const bignum::FPoint<u64[9]>&, u2: const u32[18]&, r: bignum::FPoint<u64[9]>&) {
+    r = bignum::fx_mul2_jac_vartime(k, tab, u1[..], q, u2[..]);
+}
+
+// ECDH (SEC 1 §3.3.1, NIST SP 800-56A §5.7.1.2) on a curve c: the peer's
+// public key decoded and validated (ec_decode), the private key checked
+// (ec_scalar: 1 <= k < n), the shared point's x-coordinate into out.
+export "verif_ecdh" fn ecdh(c: const bignum::Curve&, sk: const u8[:], peer: const u8[:], out: u8[:]) -> bool {
+    return bignum::ecdh_shared_into(c, sk, peer, out);
+}
+
+// ECDSA (FIPS 186-5 §6.4) on a curve c with RFC 6979's deterministic
+// nonces: signing a digest h made by the hash hash_id into out (r || s),
+// and verifying an r || s signature on a digest with a public key.
+export "verif_ecdsa_sign" fn ecdsa_sign(c: const bignum::Curve&, sk: const u8[:], h: const u8[:], hash_id: i64, out: u8[:]) -> bool {
+    return bignum::ecdsa_sign_digest_into(c, sk, h, hash_id, out);
+}
+export "verif_ecdsa_verify" fn ecdsa_verify(c: const bignum::Curve&, pk: const u8[:], digest: const u8[:], sig: const u8[:]) -> bool {
+    return bignum::ecdsa_verify_digest(c, pk, digest, sig);
+}
+

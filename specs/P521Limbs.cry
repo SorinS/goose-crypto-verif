@@ -20,6 +20,11 @@ type Fe = [9][64]
 pLimbs : Fe
 pLimbs = repeat`{8} 0xffffffffffffffff # [0x00000000000001ff]
 
+// -1/p mod 2^64, which the engine's curve holds (p = -1 mod 2^64);
+// p521_mul and p521_sqr do not read it.
+p0i : [64]
+p0i = 1
+
 // p521_mul's product: row i adds a b[i] at limbs i .. i + 8 (mont_mul64's
 // row, MontLimbs.cry's mulRow) and writes its carry to limb i + 9, still 0.
 mulT : Fe -> Fe -> [18][64]

@@ -1,0 +1,216 @@
+/*
+ * P-521 ECDH: goose-crypto's ecdh_shared_into (bignum/ec.goose) on
+ * P-521, as its C computes it (ecdhL, over the proved field operations,
+ * fx_mul_jac's limb form and fx_pow's), and the primitive it is meant to
+ * be (ecdhSpec): SEC 1 v2 §3.3.1's Elliptic Curve Diffie-Hellman
+ * Primitive, NIST SP 800-56A rev. 3 §5.7.1.2's ECC CDH primitive (P-521's
+ * cofactor is 1), on a peer key that passes SP 800-56A §5.6.2.3.4's
+ * partial public-key validation, which for a prime-order curve is all
+ * the validation there is: the octet string is SEC 1 §2.3.4's
+ * uncompressed encoding 04 || X || Y of a point with coordinates below p
+ * on the curve (infinity has no such encoding); the private key is an
+ * integer in [1, n - 1] (SP 800-56A §5.6.1.2.1), 66 bytes big-endian;
+ * the shared secret Z is the x-coordinate of [d]Q, 66 bytes big-endian
+ * (SEC 1 §2.3.5's field-element-to-octet-string), and an error when [d]Q
+ * is the point at infinity.
+ *
+ * The curve structure the C reads is P-521's (FIPS 186-5), as
+ * ec_build_p521 makes it: 18 limbs, 66 bytes, 521 bits; p, n, r2p = 1
+ * (P-521's field elements are in plain form: the engine's R is 1, its
+ * "Montgomery form" the element itself), p - 2, and a = -3, b, 3b, each
+ * 18 limbs of 32 bits, least significant first; a_is_minus3 set.
+ * P256Ecdh.cry's forms and statements at P-521's sizes, over P-521's field
+ * (fmul is fx_mont with the special flag, p521_mul at u64[9]); 66 bytes
+ * are 528 bits in 576 bits of limbs (P521Limbs.cry's fromBe66, toBe66).
+ *
+ * The lemmas P-256's and P-384's ecdhOK is proved through are still to be
+ * stated here at these sizes (proofs/p521_ecdh_fips.saw, not written).
+ */
+module P521Ecdh where
+
+import P521Limbs
+import EcLimbs (load64, store64, fxAdd)
+import MontProof (valN)
+import P521Proof (P, mv, canon, fz)
+import P521Point (Pt, fAdd, zmul, zadd)
+import P521Pow (invE, powBits, expBits, powWin521, KInv)
+import P521Mul
+import P521Ec
+import P521Group (bP, proj, onCurve)
+import Poly1305Proof (ti)
+
+type L8 = [18][32]
+
+/* -- the curve as the C has it ------------------------------------------------------ */
+
+// A number below 2^576 as eighteen 32-bit limbs.
+limbs32 : Integer -> L8
+limbs32 v = reverse (split (fromInteger v : [576]))
+
+// Eighteen limbs' value.
+val32 : L8 -> [576]
+val32 x = join (reverse x)
+
+// The engine's form of a field element: itself (R = 1).
+montI : Integer -> Integer
+montI v = v % `P
+
+pC : L8
+pC = limbs32 `P
+
+nC : L8
+nC = limbs32 `N
+
+r2pC : L8
+r2pC = limbs32 1
+
+pm2C : L8
+pm2C = limbs32 (`P - 2)
+
+aC : L8
+aC = limbs32 (montI (`P - 3))
+
+bC : L8
+bC = limbs32 (montI (fromZ bP))
+
+b3C : L8
+b3C = limbs32 (montI ((3 * fromZ bP) % `P))
+
+oneC : L8
+oneC = limbs32 1
+
+// 1 in the engine's form: 1 (R = 1).
+oneM : L8
+oneM = limbs32 (montI 1)
+
+/* -- the C's computation, a function at a time ------------------------------------ */
+
+// fmul (fmul_at at u64[9]): fx_mont with the special flag, p521_mul, on
+// the paired limbs.
+fmulC : L8 -> L8 -> L8
+fmulC a b = store64 (p521Mul (load64 a) (load64 b))
+
+toMontC : L8 -> L8
+toMontC a = fmulC a r2pC
+
+fromMontC : L8 -> L8
+fromMontC a = fmulC a oneC
+
+// fadd (ct_mod_add): a + b, less p when that is at least p.
+faddC : L8 -> L8 -> L8
+faddC a b = reverse (split (drop`{1} r))
+  where
+    s = zext (val32 a) + zext (val32 b) : [577]
+    r = if s >= zext (val32 pC) then s - zext (val32 pC) else s
+
+// ct_lt, ct_eq, ct_is_zero on eighteen limbs.
+ltC : L8 -> L8 -> [32]
+ltC a b = if val32 a < val32 b then 1 else 0
+
+eqC : L8 -> L8 -> [32]
+eqC a b = if a == b then 1 else 0
+
+isZeroC : L8 -> [32]
+isZeroC a = if a == zero then 1 else 0
+
+// ec_rhs: x^3 + a x + b in Montgomery form.
+rhsC : L8 -> L8
+rhsC xm = faddC (faddC x3 ax) bC
+  where
+    x2 = fmulC xm xm
+    x3 = fmulC x2 xm
+    ax = fmulC aC xm
+
+type PtC = (L8, L8, L8)
+
+// ec_infinity: (0 : 1 : 0), 1 in Montgomery form.
+infC : PtC
+infC = (zero, oneM, zero)
+
+// ec_decode on a 133-byte string: the point and whether it is one.
+decodeC : [133][8] -> (PtC, Bit)
+decodeC s =
+    if s @ 0 != 4 then (infC, False)
+    else if ltC x pC == 0 \/ ltC y pC == 0 then (infC, False)
+    else if eqC (fmulC ym ym) (rhsC xm) == 0 then (infC, False)
+    else ((xm, ym, oneM), True)
+  where
+    x = fromBe66 (take`{66} (drop`{1} s))
+    y = fromBe66 (drop`{67} s)
+    xm = toMontC x
+    ym = toMontC y
+
+// ec_scalar on 66 bytes: the limbs, and whether 1 <= k < n.
+scalarC : [66][8] -> (L8, Bit)
+scalarC sk = (k, (ltC k nC && (isZeroC k ^ 1)) == 1)
+  where k = fromBe66 sk
+
+// ec_mul on P-521 (ec_mul_at at u64[9], fx_mul's fx_mul_jac): k q.
+mulC : L8 -> PtC -> PtC
+mulC k (x, y, z) = (store64 r.0, store64 r.1, store64 r.2)
+  where
+    r = mulJacL (load64 oneM) k (load64 x, load64 y, load64 z)
+
+// finv (fx_inv_at at u64[9]): x^(p - 2) by fx_pow with the special flag
+// (from the exponent's top nonzero window: 131 windows).
+finvC : L8 -> L8
+finvC a = store64 (powWin521`{KInv} (load64 a) pm2C (load64 r2pC))
+
+// ec_affine: x and y in normal form, and false at infinity.
+affineC : PtC -> (L8, L8, Bit)
+affineC (px, py, pz) = (x, y, isZeroC z == 0)
+  where
+    z = fromMontC pz
+    zi = toMontC (finvC z)
+    x = fromMontC (fmulC px zi)
+    y = fromMontC (fmulC py zi)
+
+// ecdh_shared_into with a 66-byte key, a 133-byte peer key and a 66-byte
+// out: whether it succeeds, and out after (unchanged when it fails).
+ecdhC : [66][8] -> [133][8] -> [66][8] -> (Bit, [66][8])
+ecdhC sk peer out0 =
+    if ~ okq \/ ~ okk then (False, out0)
+    else if ~ oka then (False, out0)
+    else (True, toBe66 x)
+  where
+    (q, okq) = decodeC peer
+    (k, okk) = scalarC sk
+    (x, _, oka) = affineC (mulC k q)
+
+/* -- the primitive -------------------------------------------------------------------- */
+
+// SEC 1 §2.3.8 octet string to integer, §2.3.7 integer to octet string
+// (66 bytes), big-endian.
+os2i : {n} (fin n) => [n][8] -> Integer
+os2i s = toInteger (join s)
+
+i2os : Integer -> [66][8]
+i2os v = split (fromInteger v : [528])
+
+// SEC 1 §2.3.4 for P-521's uncompressed points (04 || X || Y): the point
+// when X, Y < p and it is on the curve.
+decodePoint : [133][8] -> (Bit, Aff)
+decodePoint s = (s @ 0 == 4 /\ x < `P /\ y < `P /\ onCurveA q, q)
+  where
+    x = os2i (take`{66} (drop`{1} s))
+    y = os2i (drop`{67} s)
+    q = (False, fromInteger x, fromInteger y)
+
+// SP 800-56A §5.7.1.2 (SEC 1 §3.3.1) with the key checks: Z, the
+// x-coordinate of [d]Q, or an error (False).
+ecdhSpec : [66][8] -> [133][8] -> (Bit, [66][8])
+ecdhSpec sk peer = if okq /\ okd /\ ~ r.0 then (True, i2os (fromZ r.1)) else (False, zero)
+  where
+    (okq, q) = decodePoint peer
+    d = os2i sk
+    okd = 1 <= d /\ d < `N
+    r = mulA d q
+
+// What the C does, said by the primitive: it succeeds exactly when the
+// primitive does, with the primitive's Z in out; out is left as it was
+// when it fails.
+ecdhOK : [66][8] -> [133][8] -> [66][8] -> Bit
+ecdhOK sk peer out0 = c.0 == s.0 /\ (if s.0 then c.1 == s.1 else c.1 == out0)
+  where
+    c = ecdhC sk peer out0
+    s = ecdhSpec sk peer

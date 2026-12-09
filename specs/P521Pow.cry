@@ -21,6 +21,7 @@ import MontProof (valN)
 import EcLimbs (expWindow)
 import P521Limbs
 import P521Proof (P, canon, fz)
+import P521Point (zmul, zsq)
 
 /* -- the C's form ---------------------------------------------------------------------- */
 
@@ -50,13 +51,6 @@ powWin521 : {kw} (fin kw, kw >= 1, 32 >= width kw) => Fe -> [18][32] -> Fe -> Fe
 powWin521 x e r2 = p521Mul (powAccs521`{kw} x e r2 ! 0) oneL
 
 /* -- the power, by e's bits ----------------------------------------------------------- */
-
-// The products in Z p, named so that proofs can keep them opaque.
-zmul : Z P -> Z P -> Z P
-zmul a b = a * b
-
-zsq : Z P -> Z P
-zsq a = a * a
 
 // One bit of square-and-multiply.
 binStep : Z P -> Z P -> Bit -> Z P

@@ -40,6 +40,19 @@ canon f = valN f < `P
 fz : Fe -> Z P
 fz f = fromInteger (valN f)
 
+// The element a canonical f stands for. P-521's limbs are in plain form:
+// the engine's "Montgomery form" has R = 1 here, so that mv is fz. zr
+// (times R^-1) and cR (R) are named as in P384Proof.cry, the identity and
+// 1, so that the point formulas' files are P-384's.
+zr : Z P -> Z P
+zr x = x
+
+cR : Z P
+cR = 1
+
+mv : Fe -> Z P
+mv f = zr (fz f)
+
 /* -- p521_fold ---------------------------------------------------------------------- */
 
 // The fold on t's 1152 bits w: lo + hi, then s's bit 521 folded in, then
@@ -185,3 +198,20 @@ negZp b = canon b ==> (fz (fxSub zero b pLimbs) == - fz b /\ canon (fxSub zero b
 // A canonical element's value is fromZ of fz.
 canonZ : Fe -> Bit
 canonZ f = canon f ==> fromZ (fz f) == valN f
+
+// The same on the elements the limbs stand for (mv, which is fz), as
+// P384Proof.cry states them.
+mulMv : Fe -> Fe -> Bit
+mulMv a b = (canon a /\ canon b) ==> (mv (p521Mul a b) == mv a * mv b /\ canon (p521Mul a b))
+
+sqrMv : Fe -> Bit
+sqrMv a = canon a ==> (mv (p521Sqr a) == mv a * mv a /\ canon (p521Sqr a))
+
+addMv : Fe -> Fe -> Bit
+addMv a b = (canon a /\ canon b) ==> (mv (fxAdd a b pLimbs) == mv a + mv b /\ canon (fxAdd a b pLimbs))
+
+subMv : Fe -> Fe -> Bit
+subMv a b = (canon a /\ canon b) ==> (mv (fxSub a b pLimbs) == mv a - mv b /\ canon (fxSub a b pLimbs))
+
+negMv : Fe -> Bit
+negMv b = canon b ==> (mv (fxSub zero b pLimbs) == - mv b /\ canon (fxSub zero b pLimbs))
