@@ -1,0 +1,59 @@
+// SHA-224 and HMAC-SHA-224 whole, in C: goose-crypto's sha224 (sha224_init,
+// SHA-256's sha256_update and sha256_pad, sha224_final) and
+// hmac(224, key, msg), at the lengths below, compute specs/SHA224Hash.cry's
+// hash224I and hmac224I (SHA-256's padding and SHA256Impl.cry's
+// compression from SHA-224's initial value, the digest cut to 28 bytes),
+// which proofs/sha224_hash_fips.saw proves to be cryptol-specs' SHA-224 and
+// HMAC over it at the same lengths.
+//
+// The compression is SHA-256's, as proofs/sha256.saw proves it (FIPS
+// 180-4's, for any state: SHA-224 differs only in the initial value and the
+// digest's length). Under these proofs, as in proofs/sha256_hash.saw, the
+// dispatcher sha256_blocks and its software path are proved again on this
+// bitcode (proofs/sha256_c_common.saw, included), with the CPU queries
+// ASSUMED to answer as on a CPU with neither SHA-256 instructions nor AVX2
+// and the FMA test ASSUMED to return a boolean.
+//
+// Build: GOOSE_FLAGS="--no-inline-fns -O0" scripts/bitcode.sh sha224h
+
+enable_experimental;
+import "../specs/SHA256Compress.cry";
+import "../specs/SHA256Impl.cry";
+import "../specs/SHA224Hash.cry";
+
+m <- llvm_load_module "../build/sha224h.bc";
+include "sha256_c_common.saw";
+
+// sha224(data) for an n-byte message, into out.
+let hash_spec n = do {
+    soft <- globals_pre;
+    (data, pd) <- array_in "data" n i8;
+    out <- llvm_alloc_aligned 1 (llvm_array 28 i8);
+    llvm_execute_func [pd, llvm_term {{ `n : [64] }}, out];
+    llvm_points_to out (llvm_term {{ hash224I`{n} data }});
+    globals_post soft;
+};
+// hmac(224, key, msg), its results through the data stacks.
+let hmac_spec k n long = do {
+    soft <- globals_pre;
+    (stks, bufs) <- stacks 4 4096;
+    (key, pk) <- array_in "key" k i8;
+    (msg, pm) <- array_in "msg" n i8;
+    out <- llvm_alloc_aligned 1 (llvm_array 28 i8);
+    llvm_execute_func [pk, llvm_term {{ `k : [64] }}, pm, llvm_term {{ `n : [64] }}, out, llvm_term {{ 0 : [64] }}];
+    llvm_points_to out (llvm_term (if long then {{ hmac224LongI key msg }} else {{ hmac224I key msg }}));
+    stacks_post 4 stks bufs;
+    globals_post soft;
+};
+
+let un = ["compressImpl"];
+blocks_ovs <- sha256_blocks_ovs "bignum_sha256_blocks1_g6_16" "cpu_sha256_blocks_avx2_g3_12" "bignum_sha256_blocks_g6_5" [1, 2];
+// SHA-256's lengths (both padding cases, one to three blocks). The empty
+// message is a constant: SAW evaluates its compression, so the goal does
+// too.
+step "sha224, bytes: 0" (llvm_verify m "sha224_g" blocks_ovs true (hash_spec 0) (w4_unint_z3 []));
+for [1, 55, 56, 63, 64, 65, 119, 120, 128, 191] (\n ->
+    step (str_concat "sha224, bytes: " (show n)) (llvm_verify m "sha224_g" blocks_ovs true (hash_spec n) (w4_unint_z3 un)));
+for [(28, 0, false), (28, 50, false), (64, 100, false), (20, 64, false), (100, 32, true)] (\(k, n, long) ->
+    step (str_concat "hmac(224), key and message bytes: " (show (eval_int {{ `k * 1000 + `n : [32] }}))) (llvm_verify m "hmac_sha224_g" blocks_ovs true (hmac_spec k n long) (w4_unint_z3 un)));
+print "Proved: sha224 and hmac(224, ...) compute hash224I and hmac224I at the lengths above";

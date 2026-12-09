@@ -1,0 +1,24 @@
+/*
+ * The rest of P-384's curve structure as ec_build_p384 makes it (the
+ * fields P384Ecdh.cry does not name): R^2 mod n and n - 2, for the
+ * arithmetic mod n, and the comb's fifteen points (P384CombCheck.cry's,
+ * which that file checks against the group) in Montgomery form, each 12
+ * limbs of 32 bits, least significant first.
+ */
+module P384Curve where
+
+import P384Ecdh (L8, limbs32, montI)
+import P384Ec (N)
+import P384CombCheck (combPts)
+
+r2nC : L8
+r2nC = limbs32 ((2 ^^ 768) % `N)
+
+nm2C : L8
+nm2C = limbs32 (`N - 2)
+
+txC : [15]L8
+txC = [ limbs32 (montI (toInteger x)) | (x, _) <- combPts ]
+
+tyC : [15]L8
+tyC = [ limbs32 (montI (toInteger y)) | (_, y) <- combPts ]

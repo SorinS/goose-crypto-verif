@@ -1,0 +1,35 @@
+/*
+ * Pocklington's test, by evaluation: certificates that numbers are prime
+ * (Ed25519GroupCheck.cry's, for any list). A certificate (n, a, qs) says
+ * n is prime when F = the product of qs divides n - 1, F^2 > n, a^(n - 1)
+ * = 1 mod n and, for every prime q dividing F, gcd(a^((n - 1)/q) - 1, n)
+ * = 1 (each prime factor of n is then 1 mod F, so above sqrt n). The
+ * factors are listed with their multiplicity, padded with 1, and each is
+ * below 2^32 (checked by trial division) or certified earlier in the list.
+ */
+module Pocklington where
+
+modExp : Integer -> Integer -> Integer -> Integer
+modExp a e n = if e == 0 then 1 % n
+               else if e % 2 == 0 then (h * h) % n
+               else (a * h * h) % n
+  where h = modExp a (e / 2) n
+
+gcdI : Integer -> Integer -> Integer
+gcdI a b = if b == 0 then a else gcdI b (a % b)
+
+// A number below 2^32 is prime when no number from 2 to its square root
+// divides it.
+smallPrime : Integer -> Bit
+smallPrime q = q >= 2 /\ go 2
+  where go d = if d * d > q then True else if q % d == 0 then False else go (d + 1)
+
+pockOK : {k, m} (fin k, fin m) => [k]Integer -> (Integer, Integer, [m]Integer) -> Bit
+pockOK known (n, a, qs) = (n - 1) % f == 0 /\ f * f > n /\ modExp a (n - 1) n == 1 /\
+                          and [ q == 1 \/ (gcdI (modExp a ((n - 1) / q) n - 1) n == 1 /\ (elem q known \/ (q < 2 ^^ 32 /\ smallPrime q))) | q <- qs ]
+  where f = product qs
+
+// Each certificate's factors are small or certified earlier in its list.
+certOK : {k, m} (fin k, fin m, k >= 1) => [k](Integer, Integer, [m]Integer) -> Bit
+certOK cs = and [ pockOK (before i) c | c <- cs | i <- [0 .. k - 1 : Integer] ]
+  where before i = [ if j < i then (cs @ j).0 else 0 | j <- [0 .. k - 1 : Integer] ] : [k]Integer

@@ -1,0 +1,105 @@
+/*
+ * SHA-224 (FIPS 180-4: SHA-256's padding and compression from §5.3.2's
+ * initial value, the digest cut to 224 bits, §6.3) and HMAC-SHA-224
+ * (RFC 2104) on it: the forms goose-crypto's sha224 (sha224_init, SHA-256's
+ * sha256_update and sha256_pad, sha224_final) and hmac(224, ...) are
+ * proved to compute (proofs/sha224_hash.saw), on SHA256Impl.cry's
+ * compression, each proved equal to cryptol-specs' SHA224 hashBytes and
+ * to cryptol-specs' HMAC over it (HMAC_SHA224.cry) at the lengths proved
+ * (proofs/sha224_hash_fips.saw), through SHA256Copy.cry's copy of
+ * cryptol-specs' SHA-2 block, here from SHA-224's initial value.
+ */
+module SHA224Hash where
+
+import SHA256Compress (State)
+import SHA256Impl (compressBlocksImpl)
+import SHA256Hash (padMsg)
+import SHA256Copy as C
+import Primitive::Keyless::Hash::SHA2::Instantiations::SHA224 as Spec
+import HMAC_SHA224 as HMAC
+
+// SHA-224's initial value (FIPS 180-4 §5.3.2).
+H0_224 : State
+H0_224 = [ 0xc1059ed8, 0x367cd507, 0x3070dd17, 0xf70e5939, 0xffc00b31, 0x68581511, 0x64f98fa7, 0xbefa4fa4 ]
+
+/* -- As the C proofs conclude: on SHA256Impl.cry's compression ----------------- */
+
+// The state after every block from H0_224, big-endian, its first 28 bytes.
+hash224I : {l} (fin l, 61 >= width l) => [l][8] -> [28][8]
+hash224I m = take`{28} (split (join (compressBlocksImpl H0_224 (padMsg m))))
+
+// HMAC-SHA-224 for a key of at most 64 bytes (a longer key is hashed
+// first): H((K ^ opad) || H((K ^ ipad) || m)), K zero-padded to 64 bytes.
+hmac224I : {k, n} (fin k, 64 >= k, fin n, 60 >= width n) => [k][8] -> [n][8] -> [28][8]
+hmac224I key msg = hash224I ((kp ^ (repeat 0x5c : [64][8])) # hash224I ((kp ^ (repeat 0x36 : [64][8])) # msg))
+  where kp = key # (zero : [64 - k][8])
+
+hmac224LongI : {k, n} (fin k, k > 64, 61 >= width k, fin n, 60 >= width n) => [k][8] -> [n][8] -> [28][8]
+hmac224LongI key msg = hmac224I (hash224I key) msg
+
+/* -- The copy of cryptol-specs' SHA-2 from SHA-224's initial value ------------- */
+
+// SHA256Copy.cry's hash (cryptol-specs' SHA-2 at w = 32) with SHA-224's
+// initial value and digest size, as cryptol-specs' SHA224 instantiation
+// has them; its definitions otherwise as they are there.
+hash224Copy : {l} (C::ValidMessageLength l) => [l] -> [224]
+hash224Copy M = take (join (digest ! 0)) where
+    digest = [H0_224] # [Hi'
+        where
+            Ws = C::messageSchedule (split Mi)
+            letters = [(Hi0, Hi1, Hi2, Hi3, Hi4, Hi5, Hi6, Hi7)] # [
+                C::variableUpdate l Kt Wt
+                | l <- letters
+                | Wt <- Ws
+                | Kt <- C::K
+            ]
+            (a, b, c, d, e, f, g, h) = letters ! 0
+            Hi' = [a + Hi0, b + Hi1, c + Hi2, d + Hi3, e + Hi4, f + Hi5, g + Hi6, h + Hi7]
+        | Mi <- C::parse (C::pad M)
+        | [Hi0, Hi1, Hi2, Hi3, Hi4, Hi5, Hi6, Hi7] <- digest
+    ]
+
+hashBytes224 : {l} (C::ValidMessageLength (8 * l)) => [l][8] -> [28][8]
+hashBytes224 M = groupBy`{8} (hash224Copy (join M))
+
+// The same with the block step named (SHA256Copy.cry's blockCopy).
+hashBlocks224 : {l} (C::ValidMessageLength l) => [l] -> [224]
+hashBlocks224 M = take (join (foldl C::blockCopy H0_224 (C::parse (C::pad M))))
+
+/* -- Statements about cryptol-specs, kept here (one import of each) ------------ */
+
+// cryptol-specs' SHA-224, named here so that proofs can name it.
+specHash224 : {l} (fin l, 61 >= width l) => [l][8] -> [28][8]
+specHash224 m = Spec::hashBytes m
+
+// SHA-224 as goose-crypto computes it is cryptol-specs'.
+hash224IsSpec : {l} (fin l, 61 >= width l) => [l][8] -> Bit
+hash224IsSpec m = hash224I m == specHash224 m
+
+// cryptol-specs' HMAC over its SHA-224, named here, and the same written
+// over specHash224 (compared by evaluation).
+specHmac224 : {k, n} (fin k, 64 >= k, fin n, 60 >= width n) => [k][8] -> [n][8] -> [28][8]
+specHmac224 key msg = HMAC::hmac key msg
+
+specHmac224Long : {k, n} (fin k, k > 64, 61 >= width k, fin n, 60 >= width n) => [k][8] -> [n][8] -> [28][8]
+specHmac224Long key msg = HMAC::hmac key msg
+
+hmac224ByHash : {k, n} (fin k, 64 >= k, fin n, 60 >= width n) => [k][8] -> [n][8] -> [28][8]
+hmac224ByHash key msg = specHash224 ((kp ^ (repeat 0x5c : [64][8])) # specHash224 ((kp ^ (repeat 0x36 : [64][8])) # msg))
+  where kp = key # (zero : [64 - k][8])
+
+hmac224ByHashLong : {k, n} (fin k, k > 64, 61 >= width k, fin n, 60 >= width n) => [k][8] -> [n][8] -> [28][8]
+hmac224ByHashLong key msg = hmac224ByHash (specHash224 key) msg
+
+hmac224IsSpec : {k, n} (fin k, 64 >= k, fin n, 60 >= width n) => [k][8] -> [n][8] -> Bit
+hmac224IsSpec key msg = hmac224I key msg == specHmac224 key msg
+
+hmac224LongIsSpec : {k, n} (fin k, k > 64, 61 >= width k, fin n, 60 >= width n) => [k][8] -> [n][8] -> Bit
+hmac224LongIsSpec key msg = hmac224LongI key msg == specHmac224Long key msg
+
+// FIPS 180-4's example (its SHA-224 example "abc", from NIST's examples
+// page) and RFC 4231's test case 2 (HMAC-SHA-224, key "Jefe").
+property sha224Abc = specHash224 "abc" == split 0x23097d223405d8228642a477bda255b32aadbce4bda0b3f7e36c9da7
+                     /\ hash224I "abc" == split 0x23097d223405d8228642a477bda255b32aadbce4bda0b3f7e36c9da7
+property hmac224Rfc4231 = specHmac224 "Jefe" "what do ya want for nothing?" == split 0xa30e01098bc6dbbf45690f3a7e9e6d0f8bbea2a39e6148008fd05e44
+                          /\ hmac224I "Jefe" "what do ya want for nothing?" == split 0xa30e01098bc6dbbf45690f3a7e9e6d0f8bbea2a39e6148008fd05e44

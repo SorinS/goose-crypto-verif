@@ -1,0 +1,9 @@
+:l HKDFCheck.cry
+:set base=16
+a1
+a2
+a3
+secrets
+keys
+labels
+allOK

@@ -35,6 +35,13 @@ Copyright Galois Inc., BSD 3-Clause (LICENSE, beside this file).
   800-38A's CTR and CBC (`Primitive/Symmetric/Cipher/Block/Modes/CTR.cry`,
   `CBC.cry` and their AES-128 and AES-256 instantiations) for
   `proofs/aes_ctr.saw` and `proofs/aes_cbc.saw`, from the same source.
+- `Primitive/Keyless/Hash/SHA2/Instantiations/SHA224.cry` was added for
+  `specs/SHA224Hash.cry` (and `specs/HMAC_SHA224.cry`, which instantiates
+  the HMAC specification with it), and
+  `Primitive/Symmetric/Cipher/Authenticated/ChaChaPolyCryptolIETF.md` (the
+  literate RFC 7539, its AEAD decryption among it) with the
+  `Common/OptionUtils.cry` it imports for `specs/ChaCha20AeadCheck.cry`,
+  which checks RFC 8439's decryption against it, from the same source.
 - To update: copy the same paths from a newer cryptol-specs, rerun the
   proofs, and refresh the hashes below (`shasum -a 256`).
 
@@ -91,4 +98,7 @@ b734fe1a9822c8204a8bfeb7559dae59db8fdab2b18d776b73f9859aa62e1dfa  Primitive/Symm
 1dd994bac1ebf00d551293e750448f308a25abf76449e6de7eb0ae03f61cf849  Primitive/Symmetric/Cipher/Block/Modes/CBC.cry
 fb7cd53bbed27399f91997022ce9d4eabe5d356f3152caaa355940e792697f43  Primitive/Symmetric/Cipher/Block/Modes/Instantiations/AES128_CBC.cry
 1d7de3c44962e9dc87df1df67022f6e5a3d6cf82a6978f18e38390d22469b5b0  Primitive/Symmetric/Cipher/Block/Modes/Instantiations/AES256_CBC.cry
+53cccc7ab55b1fd7dc12e6667d68f84052bb1fbcb5036b8a9004f7dfa03fb4c4  Primitive/Keyless/Hash/SHA2/Instantiations/SHA224.cry
+0fc6011b29bc5be3862812196b71441a78b9a3c49719b744658fe06aab50e7be  Primitive/Symmetric/Cipher/Authenticated/ChaChaPolyCryptolIETF.md
+0d0aa8f6467f71555c11dd719b15da7591534e79558a1620de5eab8035991f79  Common/OptionUtils.cry
 ```
