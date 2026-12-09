@@ -343,8 +343,8 @@ tabAll : Fe -> [16]Pt -> Bit
 tabAll one tab = and [ tabEnt one tab c | c <- [1 .. 15] ]
 
 // The comb's column has four bits.
-combRange : [12][32] -> [64] -> Bit
-combRange u1 i = combL u1 i < 16
+combBits : [12][32] -> [64] -> Bit
+combBits u1 i = combL u1 i < 16
 
 // A pass: [S]G to [2 S + c + w d]G.
 stepG : Fe -> [16]Pt -> [12][32] -> [8]Pt -> [577][8] -> Pt -> [64] -> Integer -> Integer -> Bit

@@ -94,7 +94,8 @@ else in the IR differs from clang's.
 | P-384 double multiplication and its NAF (C): `ec_wnaf_vartime` (390 positions of its scan) and `fx_mul2_jac_vartime` (385 passes), each loop a pass at a time by SAW cutpoints (`harness/p384.cuts`: the same loop heads as P-256's) | `p384_mul2` | `P384Mul2.cry`'s `wnafSt` and `mul2P`, as `p256_mul2` | **assumes** `ct_barrier_u32`; **admits** `mulInt` | MUL2_RUN |
 | P-384's NAF (Cryptol level) | `p384_wnaf` | digits 0 or odd in [−15, 15], 0 from position 385, weighted sum the scalar | | WNAF_RUN |
 | P-384's NAF as an integer (Cryptol level) | `p384_wnaf_value` | the digits weighted are the scalar, in Integer | | WNAFV_RUN |
-| P-384 ECDSA verification (C): `ecdsa_verify_digest`, with `fx_pow` at n − 2 (u64[6], flag clear) and `ct_cond_sub` on 12 limbs proved here | `p384_ecdsa` | `P384Ecdsa.cry`'s `verifyC`; `verifyC` and `verifySpec` (FIPS 186-5 §6.4.2) evaluated on RFC 6979 A.2.6's P-384 / SHA-384 signatures and on refusals (`P384EcdsaCheck.cry`) | 97-byte key, 48-byte digest, 96-byte r ‖ s, P-384's curve structure as `p384_curve` proves it; **assumes** `ct_barrier_u32`; **admits** `mulInt`; cites `p384_mul2` (`fx_mul2_jac_vartime`) | 2026-12-09, macOS arm64, 7 min 22 s |
+| P-384 ECDSA verification (C): `ecdsa_verify_digest`, with `fx_pow` at n − 2 (u64[6], flag clear) and `ct_cond_sub` on 12 limbs proved here | `p384_ecdsa` | `P384Ecdsa.cry`'s `verifyC`; `verifyC` and `verifySpec` (FIPS 186-5 §6.4.2) evaluated on RFC 6979 A.2.6's P-384 / SHA-384 signatures and on refusals (`P384EcdsaCheck.cry`, both True, 25 min) | 97-byte key, 48-byte digest, 96-byte r ‖ s, P-384's curve structure as `p384_curve` proves it; **assumes** `ct_barrier_u32`; **admits** `mulInt`; cites `p384_mul2` (`fx_mul2_jac_vartime`) | 2026-12-09, macOS arm64, 7 min 22 s |
+| P-384 ECDSA verification (Cryptol level): `verifyC` | `p384_ecdsa_fips` | FIPS 186-5 §6.4.2's verification (`verifySpec`) for every 97-byte key, 48-byte digest and 96-byte r ‖ s, as `p256_ecdsa_fips` (385 passes; the comb's 15 entries [combV c]G by evaluation in SAW) | **admits** P-384's **`cyclic`** (every curve point is [dlog Q]G; `P384Ec.cry`), `multiples`, `orderN`; cites `p384_point`, `p384_smul`, `p384_wnaf`, `p384_wnaf_value`, `p384_ecdh_fips` (`fermat` through it), `p384_ninv` (`mulInt`) | 2026-12-09, macOS arm64, 22 min 59 s |
 | P-521 field arithmetic down to its limb forms: `p521_mul`, `p521_sqr`, `p521_fold` (plain form, p = 2^521 − 1), `fx_mont` and `fx_sqr` at u64[9] with the special flag set, `fx_add_mod`, `fx_sub_mod`, `cond_sub64` at u64[9], bytes to and from limbs (66 bytes, 18 limbs), `load64`, `store64` | `p521_field` | their Cryptol forms (`P521Limbs.cry`, `EcLimbs.cry`; `p521_sqr`'s square is `mont_sqr64`'s, `MontLimbs.cry`'s `sqrWide`); not yet their values mod p (evaluated on samples only) | | 2026-12-08, macOS arm64, 29 s |
 | Montgomery multiplication on 64-bit limbs (`mont_mul64`, `cond_sub64`) at 4, 6, 9 limbs, squaring (`mont_sqr64`) at 6, 9 | `mont` | `montMulMod`: r < m and r·R ≡ a·b (mod m), R = 2^(64n); `montSqrMod`: r·R ≡ a² (`MontProof.cry`) | m0i·m₀ = −1 mod 2⁶⁴; a or b < m (square: a < m); **admits** `mulInt` | 2026-12-07, macOS arm64, 1 min 9 s |
 | The same at 8, 16, 32 limbs (RSA's and finite-field DH's moduli and primes, 512 to 2048 bits) | `mont_rsa` | as above | as above | 2026-12-07, Linux x86-64, 10 min 40 s |
@@ -131,14 +132,14 @@ Linux x86-64 (2026-12-07).
 A **citation** states a theorem proved in another file, named in the
 admit (`cite "proofs/sha3.saw: …"`), so that a proof can use it without
 proving it again: those rest on the cited proof, which is in this table. A
-real **admit** is a fact no proof here establishes; there are sixteen, in
+real **admit** is a fact no proof here establishes; there are seventeen, in
 bold in the Assumes column: `mulInt`, `recip 128 == 3303`, Ed25519's
 `fieldInv`, `complete` and `groupHom` (each stated in
 `specs/Ed25519Group.cry`, the concrete facts they rest on checked by
 `Ed25519GroupCheck.cry`), P-256's group facts `fermat`, `multiples`,
 `orderN` and **`cyclic`** (`P256Ec.cry` says why each holds; `p256_prime`
-checks the numbers they rest on), P-384's `fermat`, `multiples` and
-`orderN` (the same facts of P-384's field and group, `P384Ec.cry`;
+checks the numbers they rest on), P-384's `fermat`, `multiples`,
+`orderN` and **`cyclic`** (the same facts of P-384's field and group, `P384Ec.cry`;
 `p384_prime` checks its numbers, p and n prime by Pocklington
 certificates), RSA's CRT's `fermatPow`, `crtUnique`
 and `powDiv` (`RSACrt.cry`; that p and q are prime is the theorem's
