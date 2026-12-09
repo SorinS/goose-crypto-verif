@@ -138,7 +138,7 @@ list:
 	row x25519           $(call group,x25519)           "7 min"    "X25519 (C) against RFC 7748 and cryptol-specs, given mulInt"; \
 	row ed25519_point    $(call group,ed25519_point)    "5 min"    "Ed25519's point formulas (C): addition, mixed addition and subtraction, doubling, against RFC 8032, given mulInt"; \
 	row ed25519_mul      $(call group,ed25519_mul)      "9 min"    "Ed25519's scalar multiplications ed_mul_base, ed_mul (C) against their limb forms, given mulInt and ct_barrier_u32"; \
-	row ed25519_group    $(call group,ed25519_group)    "35 min"   "Ed25519's scalar multiplications (Cryptol) are [k] B and [k] p, given fieldInv, complete and groupHom"; \
+	row ed25519_group    $(call group,ed25519_group)    "17 min"   "Ed25519's scalar multiplications (Cryptol) are [k] B and [k] p, given fieldInv, complete and groupHom"; \
 	row ed25519_codec    $(call group,ed25519_codec)    "7 min"    "Ed25519's ed_encode, ed_decode, fe_pow22523 (C) against their limb forms, given mulInt and memcmp"; \
 	row ed25519_codec_rfc $(call group,ed25519_codec_rfc) "1 min"   "Ed25519's encoding and decoding (Cryptol) against RFC 8032 §5.1.2-5.1.3, refusals included"; \
 	row ed25519_scalar   $(call group,ed25519_scalar)   "5 min"    "Ed25519's scalars mod L: sc_mont_mul, sc_add, ed_reduce, ed_muladd, the check S < L (C), mod L, given mulInt"; \
