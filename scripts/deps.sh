@@ -39,7 +39,7 @@ inputs() {
         *.cry)
             # Imports, and the modules instantiations name (module X = Y,
             # submodule K = Y), which may be on the next line.
-            for m in $(sed -n 's/^import  *\([A-Za-z0-9_:]*\).*/\1/p' "$f"; grep -oE '[A-Z][A-Za-z0-9_]*(::[A-Za-z0-9_]+)+' "$f" || true); do
+            for m in $(sed -n 's/^import  *\([A-Za-z0-9_:]*\).*/\1/p' "$f"; sed -n 's/^module .*= *\([A-Za-z0-9_:]*\).*/\1/p' "$f"; grep -oE '[A-Z][A-Za-z0-9_]*(::[A-Za-z0-9_]+)+' "$f" || true); do
                 g=$(module_file "$m")
                 [ -n "$g" ] && todo="$todo $g"
             done

@@ -25,13 +25,13 @@ export PATH := $(abspath $(SAW_HOME))/bin:$(PATH)
 endif
 SAW ?= saw
 
-QUICK := chacha20 sha256 sha256_hash sha256_hash_fips sha512 sha512_hash sha512_hash_fips sha1 sha1_hash sha1_hash_fips poly1305_fips keccak mlkem mlkem_cbd mlkem_rej x25519_field p256_field p256_point p256_pow p256_scalar p256_mul x25519_inv ed25519_point p256_prime p256_ecdh_fips mont mont_exp_pub mont_modexp mul_int ed25519_codec ed25519_codec_rfc ed25519_scalar p256_ninv p256_curve p256_ecdsa_sign_fips hmac_sha512_3 sha224_hash sha224_hash_fips sha256_blocks4 sha512_blocks4 chacha20_aead chacha20_aead_tls
+QUICK := chacha20 sha256 sha256_hash sha256_hash_fips sha512 sha512_hash sha512_hash_fips sha1 sha1_hash sha1_hash_fips poly1305_fips keccak mlkem mlkem_cbd mlkem_rej x25519_field p256_field p256_point p256_pow p256_scalar p256_mul x25519_inv ed25519_point p256_prime p256_ecdh_fips mont mont_exp_pub mont_modexp mul_int ed25519_codec ed25519_codec_rfc ed25519_scalar p256_ninv p256_curve p256_ecdsa_sign_fips hmac_sha512_3 sha224_hash sha224_hash_fips sha256_blocks4 sha512_blocks4 chacha20_aead chacha20_aead_tls hkdf256 hkdf256_fips hkdf384 hkdf384_fips pbkdf2 pbkdf2_fips pbkdf2_sha1 pbkdf2_sha1_fips
 SLOW := sha512_hash_lengths sha3 mlkem_hash mlkem_ntt mlkem_basemul mlkem_kpke mlkem_kpke_fips mlkem_kem mlkem_kem_fips x25519 ed25519_mul ed25519_group p256_smul p256_ecdh mont_rsa mont_exp mont_exp_rsa mont_exp_rsa_c mont_r2 rsa_public ffdh mont32 rsa_crt rsa_pkcs1 mont_rsa4k ed25519_sign_rfc ed25519_sign_rfc2 ed25519_sign_rfc3 ed25519_sign_rfc4 ed25519_sign ed25519_verify p256_wnaf p256_mul2 p256_ecdsa p256_wnaf_value p256_ecdsa_fips rsa_private ffdh_full rsa_sign rsa_pss rsa_pss_sign rsa_oaep p256_ecdsa_sign
 PROOFS := $(QUICK) $(SLOW)
 
 # The harnesses whose proofs need every function kept a function: built at
 # goose's -O0 as well as with --no-inline-fns.
-O0_HARNESSES := chacha20h ed25519 ed25519d kem0 p256 sha1h sha256h sha512h x25519 mont rsa hmac3h sha224h
+O0_HARNESSES := chacha20h ed25519 ed25519d kem0 p256 sha1h sha256h sha512h x25519 mont rsa hmac3h sha224h kdf kdf1
 
 .PHONY: help quick all list status bitcode clean $(PROOFS)
 
@@ -104,6 +104,14 @@ list:
 	row sha1             $(call group,sha1)             "4 s"      "SHA-1's compression (C) against FIPS 180-4"; \
 	row sha1_hash        $(call group,sha1_hash)        "11 s"     "SHA-1 and HMAC-SHA-1 whole (C) against their Cryptol forms"; \
 	row sha1_hash_fips   $(call group,sha1_hash_fips)   "30 s"     "SHA-1 and HMAC-SHA-1 (Cryptol) against cryptol-specs"; \
+	row hkdf256          $(call group,hkdf256)          "2 min"    "HKDF-SHA256, TLS 1.3's HKDF-Expand-Label and Derive-Secret (C) against their Cryptol forms"; \
+	row hkdf256_fips     $(call group,hkdf256_fips)     "2 min"    "HKDF-SHA256, HKDF-Expand-Label, Derive-Secret (Cryptol) against RFC 5869 and RFC 8446 over cryptol-specs"; \
+	row hkdf384          $(call group,hkdf384)          "2 min"    "HKDF-SHA384/512, TLS 1.3's HKDF-Expand-Label and Derive-Secret with SHA-384 (C) against their Cryptol forms"; \
+	row hkdf384_fips     $(call group,hkdf384_fips)     "2 min"    "HKDF-SHA384/512, HKDF-Expand-Label, Derive-Secret (Cryptol) against RFC 5869 and RFC 8446 over cryptol-specs"; \
+	row pbkdf2           $(call group,pbkdf2)           "1 min"    "PBKDF2-HMAC-SHA256 (C), every iteration count (its loop by induction), against its Cryptol form"; \
+	row pbkdf2_fips      $(call group,pbkdf2_fips)      "1 min"    "PBKDF2-HMAC-SHA256 (Cryptol), every iteration count, against RFC 8018 over cryptol-specs"; \
+	row pbkdf2_sha1      $(call group,pbkdf2_sha1)      "1 min"    "PBKDF2-HMAC-SHA1 (C), every iteration count (its loop by induction), against its Cryptol form"; \
+	row pbkdf2_sha1_fips $(call group,pbkdf2_sha1_fips) "1 min"    "PBKDF2-HMAC-SHA1 (Cryptol), every iteration count, against RFC 8018 over cryptol-specs"; \
 	row keccak           $(call group,keccak)           "1 min"    "Keccak-f[1600] (C) against FIPS 202"; \
 	row sha3             $(call group,sha3)             "10 min"   "ML-KEM's SHA3-256/512 and SHAKE256 (Cryptol) against cryptol-specs"; \
 	row mlkem_hash       $(call group,mlkem_hash)       "14 min"   "ML-KEM's SHA3-256/512 and SHAKE256 (C) against their Cryptol forms"; \

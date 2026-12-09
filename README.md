@@ -12,7 +12,10 @@ far it proves ML-KEM (ML-KEM-512, -768 and -1024: key generation from a
 seed, encapsulation and decapsulation, in C, equal to FIPS 203's internal
 algorithms, given its matrix sampling and three runtime primitives SAW
 cannot execute), and SHA-256, SHA-512, SHA-384, SHA-512/224, SHA-512/256,
-SHA-1 and their HMACs, ChaCha20 encryption, Poly1305 and ChaCha20-Poly1305
+SHA-1 and their HMACs, HKDF with SHA-256, SHA-384 and SHA-512 and TLS
+1.3's HKDF-Expand-Label and Derive-Secret (RFC 5869, RFC 8446, at TLS
+1.3's lengths), PBKDF2 with HMAC-SHA-256 and HMAC-SHA-1 (RFC 8018, for
+every iteration count at the lengths proved, if it returns), ChaCha20 encryption, Poly1305 and ChaCha20-Poly1305
 encryption at the lengths proved, X25519 whole (RFC 7748's, for every
 scalar and u-coordinate), Ed25519's point formulas and scalar
 multiplications (in the group, given three admitted facts about it), its
@@ -71,6 +74,33 @@ exponents: [Status](#status) lists what is proved and what is assumed.
     value and digest size as arguments.
   - `SHA1Compress.cry`, `SHA1Impl.cry`, `SHA1Hash.cry`, `SHA1Copy.cry`:
     the same for SHA-1.
+  - `HKDF.cry`: RFC 5869's HKDF-Extract and HKDF-Expand and RFC 8446
+    §7.1's HkdfLabel, HKDF-Expand-Label and Derive-Secret, written from
+    the RFCs over a hash and its HMAC (a parameterized module; T(1)'s
+    message, with T(0) empty, a type of its own, so that outputs of one
+    block, TLS 1.3's, are allowed, which cryptol-specs' HKDF does not
+    allow). `HKDF_SHA256.cry`, `HKDF_SHA384.cry`, `HKDF_SHA512.cry`: it
+    over cryptol-specs' SHA-2 and HMAC (the standards');
+    `HKDFImpl256.cry`, `HKDFImpl384.cry`, `HKDFImpl512.cry`: it over
+    goose-crypto's forms (`SHA256Hash.cry`'s and `SHA512Hash.cry`'s).
+    `HMACAny.cry`: HMAC for a key of any length (hashed first past the
+    block), by the key's length, goose-crypto's form and cryptol-specs'.
+    `HKDFCheck.cry` evaluates `HKDF_SHA256.cry` on RFC 5869's A.1 to A.3
+    and on every key schedule value of RFC 8448 §3's TLS 1.3 handshake
+    (`cryptol -b HKDFCheck.icry`, a few seconds).
+  - `PBKDF2Loop.cry`: PBKDF2's iterations (U_(j+1) ^ ... ^ U_c from U_j,
+    for any PRF: a higher-order fixpoint). `PBKDF2_SHA256.cry`: RFC 8018
+    §5.2's PBKDF2 with cryptol-specs' HMAC-SHA-256, the iterations over
+    HMAC with the password's K_0 (FIPS 198-1's padded key), with
+    `prfIsHmac`, HMAC(K_0, x) = HMAC(P, x). `PBKDF2Impl256.cry`:
+    goose-crypto's pbkdf2(256, ...): U_1 by HMAC, the iterations by one
+    compression from each of HMAC's keyed states (`prfS`), as
+    `pbkdf2_iter_sha256` computes them. `PBKDF2Check.cry` evaluates
+    `PBKDF2_SHA256.cry` on RFC 7914 §11's first vector (the second, 80000
+    iterations, is written out; the interpreter takes long).
+    `PBKDF2_SHA1.cry`, `PBKDF2Impl160.cry`, `PBKDF2Check1.cry`: the same
+    with HMAC-SHA-1 (its iterations `loop20`), checked on RFC 6070's
+    vectors (all but the 16777216-iteration one).
   - `KeccakF.cry`: FIPS 202's Keccak-f[1600] and sponge (cryptol-specs'
     step mappings and Keccak, copied for b = 1600), and goose-crypto's
     round on 25 lanes and sponge on lanes.
@@ -301,6 +331,14 @@ an override:
 | SHA-1 | `sha1_ch`, `sha1_par`, `sha1_maj`, `sha1_sched`, `sha1_blocks` (1 and 2 blocks; it is the dispatcher too, with all 80 rounds written out) | `SHA1Impl.cry`, itself proved equal to FIPS 180-4's SHA-1 compression (`SHA1Compress.cry`) round by round, on a CPU with neither SHA-1 instructions nor AVX2; on the bitcode built at goose's -O0 (`sha1h.bc`, as the hash proofs'), so it trusts goose's inliner as they do (`proofs/sha1.saw`) | 4 s |
 | SHA-1, HMAC-SHA-1 (C) | `sha1` (`sha1_init`, `_update`, `_final`) at 0 to 191 bytes (12 lengths) and in two updates (5 shapes), `hmac(160, ...)` with 16- to 64-byte keys and a 100-byte key | `SHA1Hash.cry`'s `sha1I` and `hmac1I` (`proofs/sha1_hash.saw`) | 11 s |
 | SHA-1, HMAC-SHA-1 (Cryptol level) | `sha1I` at 19 lengths, `hmac1I` at those 5 key and message lengths | cryptol-specs' SHA1 `hashBytes` and HMAC_SHA1 `hmac`, through `SHA1Copy.cry` (cryptol-specs' SHA-1 copied, its compression private there; FIPS 180-4's compression and the copy's `sha1Block` evaluate to the same terms) (`proofs/sha1_hash_fips.saw`) | 30 s |
+| HKDF-SHA256, TLS 1.3's HKDF-Expand-Label and Derive-Secret (C) | `hkdf_extract` (salt 32 bytes or none; keying material of 32, 48, 64, 66 bytes; RFC 5869 A.1 to A.3's shapes, an 80-byte salt hashed first), `hkdf_expand` (A.1 to A.3: two and three blocks), tls's `hkdf_expand_label` ("key" 16 and 32 bytes, "iv" 12, "finished", "traffic upd", "resumption" with nonces of 0, 1, 2, 8, 32 bytes: any label of those lengths) and `derive_secret` (labels of 7, 10, 11, 12 bytes, a 32-byte transcript hash), over `hmac(256, ...)`, `hash2`, the streaming hasher and the dispatcher; the label, context, salt, keying material, PRK and info symbolic | `HKDFImpl256.cry`: `HKDF.cry` (RFC 5869, RFC 8446 §7.1) over `hashI` and `hmac256AnyI`. ASSUMES the CPU queries and the FMA test (as `sha256_hash`) (`proofs/hkdf256.saw`, over `proofs/kdf_sha256.saw`) | 1 min 50 s (macOS arm64) |
+| HKDF-SHA256, HKDF-Expand-Label, Derive-Secret (Cryptol level) | `HKDFImpl256.cry` at those shapes | `HKDF_SHA256.cry`: RFC 5869 and RFC 8446 §7.1 over cryptol-specs' SHA-256 and HMAC-SHA-256 (checked on RFC 5869 A.1 to A.3 and RFC 8448's key schedule, `HKDFCheck.cry`): SHA-256 at 23 lengths and HMAC at the 23 key and message lengths HKDF uses proved cryptol-specs' (as `sha256_hash_fips`, citing its compression theorems), then each shape with its HMAC equalities as premises (evaluated, the HMACs opaque), the premises discharged by the HMAC theorems (`proofs/hkdf256_fips.saw`) | 2 min 16 s (macOS arm64) |
+| HKDF-SHA384, HKDF-SHA512, TLS 1.3's HKDF-Expand-Label and Derive-Secret with SHA-384 (C) | `hkdf_extract` with SHA-384 (48-byte salt; 32, 48, 64, 66 bytes) and SHA-512 (64-byte salt; 32, 64 bytes), `hkdf_expand` (one and two blocks), `hkdf_expand_label` and `derive_secret` with SHA-384 (TLS_AES_256_GCM_SHA384's shapes: "key" 32, "iv" 12, "finished", "traffic upd", "resumption" with nonces of 0 to 48 bytes; labels of 7 to 12 bytes, a 48-byte transcript hash), over `hmac(384 or 512, ...)` and SHA-512's dispatcher (1 to 3 blocks: never `sha512_blocks4`) | `HKDFImpl384.cry`, `HKDFImpl512.cry`. ASSUMES the CPU queries (as `sha512_hash`) (`proofs/hkdf384.saw`, over `proofs/kdf_sha512.saw`) | 1 min 45 s (macOS arm64) |
+| HKDF-SHA384/512, HKDF-Expand-Label, Derive-Secret (Cryptol level) | those forms at those shapes | `HKDF_SHA384.cry`, `HKDF_SHA512.cry` (over cryptol-specs'), as for SHA-256, citing `sha512_hash_fips`'s compression theorems (`proofs/hkdf384_fips.saw`) | 2 min 0 s (macOS arm64) |
+| PBKDF2-HMAC-SHA256 (C) | `pbkdf2(256, ...)` (`pbkdf2_with`, `kdf_update`, `kdf_final`, `pbkdf2_rest`, `pbkdf2_iter_sha256`) for every iteration count iter >= 1, passwords of 6, 8, 24, 32 and 80 bytes (hashed first), salts of 4 to 36 bytes, 25 to 64 bytes out (one and two blocks): `pbkdf2_iter_sha256`'s loop cut at its head (`harness/kdf.cuts`) and proved by induction, the cut's specification assumed for the recursive call, loopU's unfolding (from SAWCore's `fix_unfold`) a precondition discharged where the cut is applied | `PBKDF2Impl256.cry`'s `pbkdf2I`: U_1 by HMAC, the iterations from HMAC's keyed states. Partial correctness (the loop's end not proved). ASSUMES the CPU queries (as `sha256_hash`) (`proofs/pbkdf2.saw`) | 53 s (macOS arm64) |
+| PBKDF2-HMAC-SHA256 (Cryptol level) | `pbkdf2I` at those lengths, for every iteration count | `PBKDF2_SHA256.cry`: RFC 8018 §5.2 over cryptol-specs' HMAC-SHA-256 (its iterations over HMAC with the password's K_0, `prfIsHmac` proved at each password length; checked on RFC 7914 §11's first vector, `PBKDF2Check.cry`): the C's PRF from the keyed states is HMAC with K_0, rewritten under the iterations' function argument (no induction: both sides iterate `PBKDF2Loop.cry`'s loop32), F and PBKDF2 from it with premises; cites `sha256_hash_fips`'s compression theorems (`proofs/pbkdf2_fips.saw`) | 1 min 6 s (macOS arm64) |
+| PBKDF2-HMAC-SHA1 (C) | `pbkdf2(160, ...)` with `pbkdf2_iter_sha1` (a harness of its own, `harness/kdf1.goose`, its loop cut by `harness/kdf1.cuts`) for every iteration count iter >= 1, at RFC 6070's password, salt and output lengths (8, 4, 20; 24, 36, 25; 9, 5, 16) and an 80-byte password (hashed first), over `sha1_blocks` (as `sha1_hash`), as for SHA-256 | `PBKDF2Impl160.cry`'s `pbkdf2I`. Partial correctness. ASSUMES the CPU queries (as `sha1_hash`) (`proofs/pbkdf2_sha1.saw`) | 22 s (macOS arm64) |
+| PBKDF2-HMAC-SHA1 (Cryptol level) | `pbkdf2I` at those lengths, every iteration count | `PBKDF2_SHA1.cry`: RFC 8018 §5.2 over cryptol-specs' HMAC-SHA-1 (checked on RFC 6070's vectors, `PBKDF2Check1.cry`), as for SHA-256; cites `sha1_hash_fips`'s compression theorems (`proofs/pbkdf2_sha1_fips.saw`) | 20 s (macOS arm64) |
 | Keccak-f[1600] | `keccak_round`, `keccak_xor_f` with nothing absorbed (which is `keccak_f`), `keccak_f2` | `KeccakF.cry`'s lane form, proved equal to FIPS 202's Keccak-f round by round (`proofs/keccak.saw`) | 1 min |
 | SHA-3, SHAKE256 (Cryptol level) | goose-crypto's sponge on lanes (absorb a block with `keccak_xor_f`, pad, squeeze) at ML-KEM's lengths: SHA3-512 of 33 and 64 bytes, SHA3-256 of 800, 1184 and 1568, SHAKE256 to 32 bytes of 800, 1120 and 1600 | cryptol-specs' `hashBytes` and `xofBytes`, through a copy of its sponge (`proofs/sha3.saw`) | 10 min |
 | SHA-3, SHAKE256 (C) | `sha3` (SHA3-512 of 33 and 64 bytes, SHA3-256 of 800, 1184 and 1568) and `shake` (SHAKE256 to 32 bytes of 800, 1120 and 1600), with `sha3_init`, `sha3_update`, `keccak_pad`, `shake_read`, `sha3_final` executed and `keccak_f`, `keccak_xor_f` as overrides | `KeccakF.cry`'s lane sponges, which the row above takes to cryptol-specs, for any data-stack index they are passed (`proofs/mlkem_hash.saw`) | 14 min |
@@ -751,10 +789,25 @@ pieces of ChaCha20, SHA-256, the SHA-512 family and SHA-1, and X25519's field ar
   to be redone for three lines each.
 - **SHA-3 and SHAKE at any length but ML-KEM's:** the C of absorbing,
   padding and squeezing is proved at ML-KEM's lengths only.
+- **HKDF and PBKDF2 beyond the lengths proved:** HKDF with SHA-256,
+  SHA-384 and SHA-512 and TLS 1.3's HKDF-Expand-Label and Derive-Secret
+  are proved at TLS 1.3's and RFC 5869's lengths (above), not at all
+  lengths; HKDF-Extract with no salt only with SHA-256 (with SHA-384 and
+  SHA-512 not diagnosed: with the compression opaque the solver returns
+  a counterexample, interpreted it does not finish; TLS 1.3 always passes
+  a salt); Derive-Secret given the transcript hash (`empty_hash` and the
+  running transcript are not proved); the zero-allocation paths
+  `hkdf_extract_into` and `hkdf_expand_into` (over `hmac_sha256_3` and
+  `hmac_sha512_3`, and `ct_zeroize`, an inline asm SAW does not execute,
+  which a proof would assume; `hmac_sha512_3` itself is proved, by
+  `hmac_sha512_3`); PBKDF2 with HMAC-SHA-256 and HMAC-SHA-1 is proved for
+  every iteration count at the password, salt and output lengths listed,
+  and if it returns (its loop by induction); PBKDF2 over SHA-512 and the
+  other hashes, and HKDF over SHA-1, not proved.
 - **Every other algorithm:**
   BLAKE2, HMAC over other hashes, `hmac_sha512_3` and its fixed-size
   callers (`hmac_sha384_48`, `hmac_sha512_64`) but at the lengths proved, HKDF's `_into` paths, CMAC, Poly1305; AES, GCM, Camellia, AES Key Wrap and the
-  legacy ciphers; HKDF, PBKDF2, scrypt, Argon2, bcrypt; X25519's
+  legacy ciphers; scrypt, Argon2, bcrypt; X25519's
   convenience wrappers (`x25519_base`, `x25519_keypair`, `x25519_shared`:
   each calls the proved `x25519`),
   Ed25519's signing at message lengths other than those proved in C,

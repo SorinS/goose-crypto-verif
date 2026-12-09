@@ -1,0 +1,193 @@
+// PBKDF2 with HMAC-SHA-256 (RFC 8018 §5.2) in C: goose-crypto's
+// pbkdf2(256, password, salt, iter, len) computes
+// specs/PBKDF2Impl256.cry's pbkdf2I for every iteration count iter >= 1
+// (partial correctness: if it returns), at the password, salt and output
+// lengths below; proofs/pbkdf2_fips.saw proves pbkdf2I to be
+// PBKDF2_SHA256.cry's RFC 8018 PBKDF2 over cryptol-specs' HMAC-SHA-256.
+//
+// The iterations: pbkdf2_iter_sha256's loop (for it in 1..iter) is cut at
+// its head (harness/kdf.cuts, a SAW cutpoint: the rest of the function
+// from there a function of its own, the loop a recursion through it) and
+// proved by induction, as proofs/p256_ecdsa_sign.saw proves its retry
+// loop: the cut's specification (from the loop's state at it, with the
+// block holding U, the result is T ^ U_(it+1) ^ ... ^ U_iter: loopU) is
+// assumed for the recursive call and one pass proved from it. loopU's
+// unfolding at the state (loopUnfold, from SAWCore's fix_unfold) is a
+// precondition of the cut, discharged where the cut is applied (the
+// loop's entry, at it = 1, and its own recursive call, at 1 + it) by the
+// theorem, as a rewrite to True at those counts; the pass takes it as a
+// hypothesis about its own state. Nothing about the loop's end is proved.
+//
+// Executed down to the compression's dispatcher (proofs/kdf_sha256.saw:
+// the CPU queries ASSUMED, as in proofs/sha256_hash.saw).
+//
+// Build: GOOSE_FLAGS="--no-inline-fns -O0" scripts/bitcode.sh kdf
+// (with harness/kdf.cuts)
+
+include "kdf_sha256.saw";
+import "../specs/PBKDF2Loop.cry";
+import "../specs/PBKDF2Impl256.cry";
+
+/* -- loopU unfolded once -------------------------------------------------------------- */
+
+// loop32 = fix T (\x -> loopStep32 x): fix_unfold gives fix T F = F (fix T
+// F); its symmetric form, loopStep32 loop32 = loop32, folds.
+let loop_t = parse_core "(seq (TCNum 32) (seq (TCNum 8) Bool) -> seq (TCNum 32) (seq (TCNum 8) Bool)) -> seq (TCNum 32) (seq (TCNum 8) Bool) -> seq (TCNum 64) Bool -> seq (TCNum 64) Bool -> seq (TCNum 32) (seq (TCNum 8) Bool)";
+let loop_f = {{ \(x : ([32][8] -> [32][8]) -> [32][8] -> [64] -> [64] -> [32][8]) -> loopStep32 x }};
+print "-- loopStep32 loop32 = loop32 (fix_unfold)";
+loop_fold <- prove_print (do {
+        goal_apply (core_thm "sym");
+        unfolding ["loop32"];
+        goal_exact (term_apply (parse_core "fix_unfold") [loop_t, loop_f]);
+    }) (term_apply (parse_core "Eq") [loop_t, term_apply {{ loopStep32 }} [{{ loop32 }}], {{ loop32 }}]);
+// x == x, as a rewrite (the sides below are the same term, with a function
+// in it that the solvers do not take).
+refl <- prove_print z3 (rewrite (cryptol_ss ()) {{ \(a : [32][8]) -> (a == a) == True }});
+let same = do { simplify (cryptol_ss ()); simplify (addsimps [refl] empty_ss); trivial; };
+u1 <- step "loopU is loop32's step at it" (do { unfolding ["loopU"]; simplify (addsimp loop_fold empty_ss); same; })
+    {{ \i o u j c -> loopU i o u j c == loopStep32 loop32 (\v -> prfS i o v) u j c }};
+u2 <- step "loop32's step, unfolded" (do { unfolding ["loopStep32", "loopU2"]; beta_reduce_goal; same; })
+    {{ \i o u j c -> loopStep32 loop32 (\v -> prfS i o v) u j c == (if j <$ c then prfS i o u ^ loopU2 i o (prfS i o u) (j + 1) c else zero) }};
+u3 <- step "loopU2 is loopU" (do { unfolding ["loopU", "loopU2"]; same; })
+    {{ \i o u j c -> loopU2 i o u j c == loopU i o u j c }};
+u12 <- step "loopU unfolded once, the recursion as loopU2" (do { simplify (addsimps [u1] empty_ss); simplify (addsimps [u2] empty_ss); same; })
+    {{ \i o u j c -> loopU i o u j c == (if j <$ c then prfS i o u ^ loopU2 i o (prfS i o u) (j + 1) c else zero) }};
+unfold <- step "loopU unfolded once (loopUnfold)" (do {
+        i <- goal_intro "i"; o <- goal_intro "o"; u <- goal_intro "u"; j <- goal_intro "j"; c <- goal_intro "c";
+        goal_insert_and_specialize u12 [i, o, u, j, c];
+        goal_insert_and_specialize u3 [i, o, {{ prfS i o u }}, {{ j + 1 }}, c];
+        unfolding ["loopUnfold"];
+        w4_unint_z3 ["loopU", "loopU2", "prfS"];
+    }) {{ \i o u j c -> loopUnfold i o u j c }};
+// As rewrites to True where the cut is applied: at the entry (it = 1) and
+// at the recursive call (it + 1).
+let norm t = rewrite (cryptol_ss ()) t;
+unfold_1 <- step "loopUnfold at 1, as a rewrite" (do {
+        i <- goal_intro "i"; o <- goal_intro "o"; u <- goal_intro "u"; c <- goal_intro "c";
+        goal_insert_and_specialize unfold [i, o, u, {{ 1 : [64] }}, c];
+        w4_unint_z3 ["loopUnfold"];
+    }) (norm {{ \i o u c -> loopUnfold i o u 1 c == True }});
+unfold_s <- step "loopUnfold at 1 + it, as a rewrite" (do {
+        i <- goal_intro "i"; o <- goal_intro "o"; u <- goal_intro "u"; j <- goal_intro "j"; c <- goal_intro "c";
+        goal_insert_and_specialize unfold [i, o, u, {{ 1 + j }}, c];
+        w4_unint_z3 ["loopUnfold"];
+    }) (norm {{ \i o u j c -> loopUnfold i o u (1 + j) c == True }});
+
+/* -- pbkdf2_iter_sha256's loop, cut at its head ------------------------------------ */
+
+let ptr_t = llvm_pointer i8;
+let sl8_t = llvm_alias "struct.sl_u8";
+let a64_t = llvm_alias "struct.a64_u8";
+let w8_t = llvm_alias "struct.a8_u32";
+rec concats xs = if null xs then [] else concat (head xs) (concats (tail xs));
+// Scratch: allocas the loop writes before it reads (those clang aligns to
+// 8 allocated so).
+let scratches ts = for ts (\(t, a8) -> if a8 then llvm_alloc t else llvm_alloc_aligned 1 t);
+let cell t v = do { p <- llvm_alloc_aligned 1 t; llvm_points_to p v; return p; };
+// HMAC's keyed states (goose's u32[8], by pointer).
+let state_in name = do {
+    x <- llvm_fresh_var name (llvm_array 8 i32);
+    p <- llvm_alloc_readonly_aligned 1 w8_t;
+    llvm_points_to (llvm_elem p 0) (llvm_term x);
+    return (x, p);
+};
+// The padding of the block after U: 0x80, zeros, 768 (bits) big-endian.
+let pad_tail = {{ [0x80] # (zero : [27][8]) # split (768 : [32]) : [32][8] }};
+
+// The cut at the loop's head (build/kdf.cut-iter256.txt: the function's
+// allocas, %9 .. %47). The state the loop carries: the keyed states (by
+// their pointers, %9 and %10), t (%18: 64 bytes, T written into its first
+// 32 at the end), nw = 8 (%19), the block (%21: U, then the padding), the
+// accumulated T as words (%26), the bound iter (%30, a copy of the
+// argument) and the count it (%44). From there, the loop (if it ends)
+// leaves T ^ U_(it+1) ^ ... ^ U_iter in t (loopU), t's last 32 bytes as
+// they were.
+let iter_cut_spec = do {
+    soft <- globals_pre;
+    (ist, ip) <- state_in "inner";
+    (ost, op) <- state_in "outer";
+    t0 <- llvm_fresh_var "t" (llvm_array 64 i8);
+    tp <- llvm_alloc_aligned 1 (llvm_array 64 i8);
+    llvm_points_to tp (llvm_term t0);
+    u <- llvm_fresh_var "u" (llvm_array 32 i8);
+    blk <- llvm_alloc_aligned 1 a64_t;
+    llvm_points_to_at_type (llvm_elem (llvm_elem blk 0) 0) (llvm_array 32 i8) (llvm_term u);
+    llvm_points_to_at_type (llvm_elem (llvm_elem blk 0) 32) (llvm_array 32 i8) (llvm_term pad_tail);
+    acc <- llvm_fresh_var "acc" (llvm_array 8 i32);
+    accp <- llvm_alloc_aligned 1 w8_t;
+    llvm_points_to (llvm_elem accp 0) (llvm_term acc);
+    it <- llvm_fresh_var "it" i64;
+    iter <- llvm_fresh_var "iter" i64;
+    llvm_precond {{ loopUnfold ist ost u it iter }};
+    p9 <- cell ptr_t ip;                                                      // %9 inner
+    p10 <- cell ptr_t op;                                                     // %10 outer
+    s1 <- scratches [(ptr_t, true), (i64, true), (ptr_t, true), (i64, true), (i64, false), (i64, false), (sl8_t, false)];   // %11 .. %17
+    p18 <- cell sl8_t (llvm_packed_struct_value [tp, llvm_term {{ 64 : [64] }}]);   // %18 t
+    p19 <- cell i64 (llvm_term {{ 8 : [64] }});                               // %19 nw
+    s2 <- scratches [(a64_t, false)];                                         // %20
+    s3 <- scratches [(i64, false), (i64, false), (sl8_t, false), (w8_t, false)];   // %22 .. %25
+    s4 <- scratches [(i64, false), (i32, false), (i64, false)];               // %27 .. %29
+    p30 <- cell i64 (llvm_term iter);                                         // %30 iter
+    s5 <- scratches [(w8_t, false), (sl8_t, false), (i64, false), (sl8_t, false), (sl8_t, false), (i64, false), (sl8_t, false),
+        (i64, false), (i64, false), (i64, false), (ptr_t, true), (i64, false), (ptr_t, true)];   // %31 .. %43
+    p44 <- cell i64 (llvm_term it);                                           // %44 it
+    s6 <- scratches [(i64, false), (i64, false), (i64, false)];               // %45 .. %47
+    llvm_execute_func (concats [[p9, p10], s1, [p18, p19], s2, [blk], s3, [accp], s4, [p30], s5, [p44], s6]);
+    llvm_points_to tp (llvm_term {{ (split (join acc) ^ loopU ist ost u it iter) # drop`{32} t0 }});
+    globals_post soft;
+};
+let iter_cut = "__cutpoint__iter256#bignum_pbkdf2_iter_sha256_g6";
+// The induction hypothesis: the cut's specification, assumed for the
+// loop's recursive call while a pass is proved (partial correctness).
+iter_ih <- llvm_unsafe_assume_spec m iter_cut iter_cut_spec;
+let iter_tac = do {
+    simplify (addsimps [unfold_1, unfold_s] empty_ss);
+    w4_unint_z3 ["compressImpl", "loopU"];
+};
+cut <- cstep "pbkdf2_iter_sha256's loop: a pass, the cut's specification assumed for the recursive call"
+    (llvm_verify m iter_cut (concat sha_blocks [iter_ih]) true iter_cut_spec iter_tac);
+
+// pbkdf2_iter_sha256(inner, outer, u, t, 32, iter): u and t 64-byte
+// buffers (pbkdf2_with's), U_1 and T in their first 32 bytes; t's first 32
+// become T ^ U_2 ^ ... ^ U_iter (none for iter <= 1).
+let iter_spec = do {
+    soft <- globals_pre;
+    (ist, ip) <- state_in "inner";
+    (ost, op) <- state_in "outer";
+    (u0, up) <- slice_in 64 i8 "u";
+    t0 <- llvm_fresh_var "t" (llvm_array 64 i8);
+    tp <- llvm_alloc_aligned 1 (llvm_array 64 i8);
+    llvm_points_to tp (llvm_term t0);
+    iter <- llvm_fresh_var "iter" i64;
+    llvm_execute_func [ip, op, up, len 64, tp, len 64, llvm_term {{ 32 : [64] }}, llvm_term iter];
+    llvm_points_to tp (llvm_term {{ (take`{32} t0 ^ loopU ist ost (take`{32} u0) 1 iter) # drop`{32} t0 }});
+    globals_post soft;
+};
+iter256 <- cstep "pbkdf2_iter_sha256" (llvm_verify m "bignum_pbkdf2_iter_sha256_g6" (concat sha_blocks [cut]) true iter_spec iter_tac);
+
+/* -- pbkdf2(256, ...) ---------------------------------------------------------------- */
+
+// goose's data stacks (pbkdf2's result, the key's hash for a long
+// password), from 0 up.
+let NS = 8;
+let SZ = 4096;
+// pbkdf2(256, password, salt, iter, l) into an l-byte out, for any
+// iteration count iter >= 1 (pbkdf2 asserts it), its result at stack 0.
+let pbkdf2_spec p s l = do {
+    soft <- globals_pre;
+    (stks, bufs) <- stacks NS SZ;
+    (pw, pp) <- slice_in p i8 "password";
+    (salt, sp) <- slice_in s i8 "salt";
+    iter <- llvm_fresh_var "iter" i64;
+    llvm_precond {{ iter >$ 0 }};
+    out <- llvm_alloc_aligned 1 (llvm_array l i8);
+    llvm_execute_func [llvm_term {{ 256 : [64] }}, pp, len p, sp, len s, llvm_term iter, out, len l, llvm_term {{ 0 : [64] }}];
+    llvm_points_to out (llvm_term {{ pbkdf2I`{l} pw salt iter }});
+    stacks_post NS stks bufs;
+    globals_post soft;
+};
+let show3 a b c = str_concat (show a) (str_concat ", " (str_concat (show b) (str_concat ", " (show c))));
+for [(6, 4, 64), (8, 4, 64), (8, 4, 32), (24, 36, 25), (32, 16, 32), (80, 16, 32)] (\(p, s, l) ->
+    cstep (str_concat "pbkdf2(256), password, salt and output bytes: " (show3 p s l))
+        (llvm_verify m "pbkdf2_g" (concat sha_blocks [iter256]) true (pbkdf2_spec p s l) (w4_unint_z3 ["compressImpl", "loopU"])));
+print "Proved: pbkdf2(256, password, salt, iter, len) computes PBKDF2Impl256.cry's pbkdf2I for every iteration count iter >= 1 (partial correctness: pbkdf2_iter_sha256's loop by induction) at the lengths above, given the CPU queries (ASSUMED)";

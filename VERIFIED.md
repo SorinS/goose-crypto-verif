@@ -15,7 +15,9 @@ loops (`fx_mul2_jac_vartime`'s, `ec_wnaf_vartime`'s and
 `ecdsa_sign_digest_into`'s retry loop) carry a call to an undefined
 `__cutpoint__` function (`scripts/cutpoint.py`, `harness/p256.cuts`):
 SAW takes the call out again when it cuts the function there, and nothing
-else in the IR differs from clang's.
+else in the IR differs from clang's. `build/kdf.bc` and `build/kdf1.bc`
+have one each, at `pbkdf2_iter_sha256`'s and `pbkdf2_iter_sha1`'s
+iteration loops (`harness/kdf.cuts`, `harness/kdf1.cuts`).
 
 ## Proved
 
@@ -40,6 +42,14 @@ else in the IR differs from clang's.
 | SHA-1 compression | `sha1` | FIPS 180-4 | CPU without SHA-1 instructions or AVX2; proved on goose's -O0 bitcode (`sha1h.bc`), trusting goose's inliner | 2026-12-06, macOS arm64, 4 s |
 | SHA-1, HMAC-SHA-1 (C) | `sha1_hash` | their Cryptol forms | as above | 2026-12-06, macOS arm64, 11 s |
 | SHA-1, HMAC-SHA-1 (Cryptol level) | `sha1_hash_fips` | cryptol-specs | | 2026-12-06, macOS arm64, 27 s |
+| HKDF-SHA256, TLS 1.3's HKDF-Expand-Label and Derive-Secret (C): `hkdf_extract`, `hkdf_expand` (over `hmac`: the path TLS 1.3's key schedule takes), tls's `hkdf_expand_label`, `derive_secret` | `hkdf256` | their Cryptol forms (`HKDFImpl256.cry`) | TLS 1.3's and RFC 5869's lengths (README); the CPU queries as `sha256_hash` | 2026-12-09, macOS arm64, 5 min 1 s (under load; alone 1 min 50 s) |
+| HKDF-SHA256, HKDF-Expand-Label, Derive-Secret (Cryptol level) | `hkdf256_fips` | RFC 5869 and RFC 8446 §7.1 (`HKDF.cry`, written from the RFCs) over cryptol-specs' SHA-256 and HMAC; checked on RFC 5869 A.1–A.3 and RFC 8448 §3's key schedule (`HKDFCheck.cry`) | cites `sha256_hash_fips` (`impl_is_fips`, `fips_is_copy`); no new admit | 2026-12-09, macOS arm64, 3 min 45 s (under load; alone 2 min 16 s) |
+| HKDF-SHA384 and -SHA512, HKDF-Expand-Label and Derive-Secret with SHA-384 (C) | `hkdf384` | their Cryptol forms (`HKDFImpl384.cry`, `HKDFImpl512.cry`) | TLS_AES_256_GCM_SHA384's lengths (README); a salt given (the no-salt branch only with SHA-256); the CPU queries as `sha512_hash` | 2026-12-09, macOS arm64, 1 min 30 s |
+| HKDF-SHA384/512, HKDF-Expand-Label, Derive-Secret (Cryptol level) | `hkdf384_fips` | RFC 5869 and RFC 8446 §7.1 over cryptol-specs' SHA-384, SHA-512 and their HMACs | cites `sha512_hash_fips` (`impl_is_fips`, `fips_is_copy`); no new admit | 2026-12-09, macOS arm64, 5 min 15 s (under load; alone 2 min 0 s) |
+| PBKDF2-HMAC-SHA256 (C): `pbkdf2(256, ...)` with `pbkdf2_iter_sha256` | `pbkdf2` | its Cryptol form (`PBKDF2Impl256.cry`'s `pbkdf2I`) for every iteration count ≥ 1 | six password, salt and output lengths (README); **partial correctness**: the iteration loop is proved by induction through a SAW cutpoint at its head (`harness/kdf.cuts`), the cut's specification assumed for the recursive call, as `p256_ecdsa_sign`'s retry loop; that it ends is not proved; the CPU queries as `sha256_hash` | 2026-12-09, macOS arm64, 1 min 46 s (under load; alone 53 s) |
+| PBKDF2-HMAC-SHA256 (Cryptol level) | `pbkdf2_fips` | RFC 8018 §5.2 over cryptol-specs' HMAC-SHA-256 (`PBKDF2_SHA256.cry`, the iterations over HMAC with the password's K_0, HMAC(K_0, x) = HMAC(P, x) proved at each length), for every iteration count; checked on RFC 7914 §11's first vector (`PBKDF2Check.cry`) | cites `sha256_hash_fips` (`impl_is_fips`, `fips_is_copy`); no new admit | 2026-12-09, macOS arm64, 1 min 32 s (under load; alone 1 min 6 s) |
+| PBKDF2-HMAC-SHA1 (C): `pbkdf2(160, ...)` with `pbkdf2_iter_sha1` | `pbkdf2_sha1` | its Cryptol form (`PBKDF2Impl160.cry`) for every iteration count ≥ 1 | RFC 6070's lengths and an 80-byte password; **partial correctness**, the loop by induction (`harness/kdf1.cuts`), as `pbkdf2`; the CPU queries as `sha1_hash` | 2026-12-08, macOS arm64, 22 s |
+| PBKDF2-HMAC-SHA1 (Cryptol level) | `pbkdf2_sha1_fips` | RFC 8018 §5.2 over cryptol-specs' HMAC-SHA-1 (`PBKDF2_SHA1.cry`), every iteration count; checked on RFC 6070 (`PBKDF2Check1.cry`) | cites `sha1_hash_fips` (`impl_is_fips`, `fips_is_copy`); no new admit | 2026-12-08, macOS arm64, 20 s |
 | Keccak-f[1600] | `keccak` | FIPS 202 | | 2026-12-05, macOS arm64, 52 s |
 | SHA3-256/512, SHAKE256 at ML-KEM's lengths (Cryptol level) | `sha3` | cryptol-specs | | 2026-12-06, Linux x86-64, 19 min |
 | SHA3-256/512, SHAKE256 at ML-KEM's lengths (C) | `mlkem_hash` | their Cryptol forms | | 2026-12-06, Linux x86-64, 8 min |
@@ -161,6 +171,18 @@ always). The specification's own loop, `signFrom`, is a recursive Cryptol
 function; its one-step unfolding is SAWCore's `fix_unfold` (the
 definition of `fix`), not an admit.
 
+`pbkdf2` proves PBKDF2's iteration loop the same way, for every iteration
+count: the cut's specification (from the loop's state at count it, the
+result is T ^ U_(it+1) ^ ... ^ U_iter) is the induction hypothesis, and
+the iterations' Cryptol form (`PBKDF2Loop.cry`'s `loop32`, a fixpoint) is
+unfolded once by `fix_unfold`; the unfolding is a precondition of the cut,
+discharged by that theorem where the cut is applied (at count 1, and at
+`1 + it`, the form clang's IR gives the count; `pbkdf2_sha1` the same for
+SHA-1, in `build/kdf1.bc`). `pbkdf2_fips` then relates
+the C's iterations to RFC 8018's without induction: both are `loop32` of a
+PRF, and the C's PRF (HMAC from the keyed states) is rewritten into
+cryptol-specs' HMAC under the loop's function argument.
+
 ## Partly verified
 
 - **X25519's wrappers** `x25519_base`, `x25519_keypair` and
@@ -176,6 +198,19 @@ definition of `fix`), not an admit.
   `hmac_sha512_3`, `hmac_sha384_48` and `hmac_sha512_64` at TLS 1.3's HKDF
   lengths with keys of at most 128 bytes (a longer key, hashed first by
   `sha384_48` or `sha512_64`, is not proved).
+- **HKDF and PBKDF2**: proved at the lengths the README lists (TLS 1.3's
+  key schedule with SHA-256 and SHA-384, RFC 5869's shapes; PBKDF2 with
+  HMAC-SHA-256 and HMAC-SHA-1 at the length triples listed, every
+  iteration count, partial correctness), not at all lengths. Not yet: the zero-allocation
+  `hkdf_extract_into` and `hkdf_expand_into` (over `hmac_sha256_3`, not
+  proved, and `hmac_sha512_3`, proved by `hmac_sha512_3`; and
+  `ct_zeroize`'s inline asm, which SAW does not execute and a proof would
+  assume), HKDF-Extract with no salt over
+  SHA-384 and SHA-512 (not diagnosed: with the compression opaque the
+  solver returns a counterexample, interpreted it does not finish), the
+  transcript hash under Derive-Secret
+  (`empty_hash`, `transcript_hash`), PBKDF2 over SHA-512 and the other
+  hashes, scrypt.
 - **The Montgomery kernels' CPU steps**: `cpu::mul_wide`, `cpu::add_carry`
   and `cpu::sub_borrow` are C (goose-crypto's `bignum/src/cpu.h`, compiled
   into each program). The Montgomery proofs cover them as clang compiles
@@ -220,7 +255,7 @@ the Linux box as they are written):
 | AES, AES-GCM, CTR, CBC | `aes`, `gcm`, `modes` | cryptol-specs has AES; GCM to write |
 | SHA-3 and SHAKE at every length | `sha3` | proved today at ML-KEM's lengths only |
 | ML-DSA, SLH-DSA | `mldsa`, `slhdsa` | after ML-KEM |
-| HKDF, PBKDF2, scrypt, Argon2, bcrypt | `kdf`, `argon2`, `bcrypt` | over the proved hashes |
+| HKDF and PBKDF2 beyond the above, scrypt, Argon2, bcrypt | `hmac`, `kdf`, `argon2`, `bcrypt` | HKDF (SHA-256/384/512, TLS 1.3's functions) and PBKDF2-HMAC-SHA256 and -SHA1 are proved (above); next the `_into` paths (over `hmac_sha256_3`, and `hmac_sha512_3`, proved), PBKDF2 over SHA-512 (`pbkdf2_iter_sha512`, a loop cut as SHA-256's), scrypt's Salsa20/8 and BlockMix |
 | BLAKE2, HPKE, NaCl, KMAC, CMAC, CCM, key wrap | `blake2`, `hpke`, `nacl`, `kmac`, `cmac`, `ccm`, `keywrap` | |
 | Legacy: MD4, MD5, RIPEMD-160, DES, RC2, RC4, Blowfish, CAST5, Camellia, Twofish, TEA, Salsa20, DSA, Shamir | | as needed |
 
