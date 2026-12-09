@@ -208,7 +208,12 @@ combEndsI s = combAccI s 96 == 0 /\ combAccI s 0 == toInteger (scalarBits s)
 // and 2 A's 96-bit parts are even where E's are bits.
 combRange : [12][32] -> [64] -> Bit
 combRange s j = and [ 0 <= combPart s t (j + 1) /\ 2 * combPart s t (j + 1) < 2 ^^ 96 | t <- [0 .. 3 : [64]] ]
-             /\ combAccI s j <= toInteger (scalarBits s)
+
+// A_j <= s: from A_0 = s down the columns, A_(j + 1) <= 2 A_(j + 1) + E =
+// A_j (a chain of integer steps; z3 does not bound the shifted parts' sum
+// by s directly).
+combLe : [12][32] -> [64] -> Bit
+combLe s j = combAccI s j <= toInteger (scalarBits s)
 
 noPQComb : Integer -> Integer -> Integer -> Integer -> [32] -> Integer -> Bit
 noPQComb a0 a1 a2 a3 c sv =
@@ -256,3 +261,7 @@ combLt s j = j <= 95 ==> combL s j < 16
 // One column of the chain.
 combStepReach : [16]Pt -> Fe -> [12][32] -> [7] -> Bit
 combStepReach tab one s k = combReach tab one s k ==> combReach tab one s (k + 1)
+
+// fx_mul_jac's chain with its precondition, a window at a time.
+jacReach : Fe -> [12][32] -> Pt -> Aff -> [7] -> Bit
+jacReach one s pp p k = (canon one /\ repLP pp p /\ onCurveA p /\ ~ p.0) ==> accAt one s pp p k
