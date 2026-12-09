@@ -160,7 +160,7 @@ list:
 	row p256_wnaf_value  $(call group,p256_wnaf_value)  "35 min"     "P-256's width-5 NAF (Cryptol): the digits weighted are the scalar, in Integer"; \
 	row p256_ecdsa_fips  $(call group,p256_ecdsa_fips)  "13 min"      "P-256 ECDSA verification (Cryptol) against FIPS 186-5, given multiples, orderN and cyclic (the group cyclic of order n)"; \
 	row rsa_private      $(call group,rsa_private)      "2 min"    "RSA-2048's checked private operation with blinding (C) against c^d mod n and its check, given the draws and fermatInverse"; \
-	row ffdh_full        $(call group,ffdh_full)        "9 h"      "FFDH's base^x mod p on bytes, 2048-bit p, 2048-bit x (C), against x's power mod p"; \
+	row ffdh_full        $(call group,ffdh_full)        "12 h"     "FFDH's base^x mod p on bytes, 2048-bit p, 2048-bit x (C), against x's power mod p"; \
 	row rsa_sign         $(call group,rsa_sign)         "4 min"    "RSA-2048 PKCS #1 v1.5 signing over a SHA-256 digest (C) against RSASSA-PKCS1-V1_5-SIGN, given the draws"; \
 	row rsa_pss          $(call group,rsa_pss)          "15 min"   "RSA-2048 PSS verification, SHA-256, salt 32 (C) against RSASSA-PSS-VERIFY with MGF1 over cryptol-specs' SHA-256"; \
 	row rsa_pss_sign     $(call group,rsa_pss_sign)     "5 min"    "RSA-2048 PSS signing, SHA-256, salt given (C) against RSASSA-PSS-SIGN with MGF1 over cryptol-specs' SHA-256, given the draws"; \
