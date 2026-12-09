@@ -191,7 +191,7 @@ list:
 	row p384_curve       $(call group,p384_curve)       "1 min"     "P-384's ec_build_p384 (C) makes the curve structure the ECDH proofs take, given ct_barrier_u32"; \
 	row p384_ninv        $(call group,p384_ninv)        "2 min"     "P-384's arithmetic mod n for ECDSA (Cryptol): fx_pow at n - 2 is x^(n - 2) mod n, nmul a b mod n"; \
 	row p521_field       $(call group,p521_field)       "30 s"     "P-521's field arithmetic (p521_mul, p521_sqr, p521_fold, fx_add_mod, fx_sub_mod at u64[9]), conversions (C) against their limb forms (not yet Z p)"; \
-	row p521_proof       $(call group,p521_proof)       "10 min"   "P-521's field forms (Cryptol): p521_fold is t mod p (t < 2^1042), p521_mul, p521_sqr, fx_add_mod, fx_sub_mod at u64[9] the field's operations in Z p, given mulInt"; \
+	row p521_proof       $(call group,p521_proof)       "1 min"    "P-521's field forms (Cryptol): p521_fold is t mod p (t < 2^1042), p521_mul, p521_sqr, fx_add_mod, fx_sub_mod at u64[9] the field's operations in Z p, given mulInt"; \
 	row p521_pow         $(call group,p521_pow)         "30 min"   "P-521's fx_pow (Cryptol) is x^(p - 2) and x^((p + 1) / 4) in Z p, given mulInt"; \
 	row p384_prime       $(call group,p384_prime)       "25 s"     "P-384's p and n prime (Pocklington certificates), n G = inf, Hasse's window (by evaluation)"; \
 	row p384_mul         $(call group,p384_mul)         "15 min"     "P-384's scalar multiplications fx_mul_jac, fx_mul_base_jac (the comb) and the vartime additions (C) against their limb forms; the recodings exact"; \
