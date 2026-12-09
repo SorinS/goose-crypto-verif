@@ -9,7 +9,10 @@
 //   length cell), given rsa_private_raw (its C proved here over the checked
 //   private operation, proved again at its stack index; the draws assumed
 //   as proofs/rsa_private.saw says), mgf1 and hash_bits (proofs/
-//   rsa_sha256.saw), and ct_* (simulated).
+//   rsa_sha256.saw), and ct_* (simulated). The message's length depends on
+//   EM; mgf1's spec for the unmasking of DB (below) leaves DB's padding as
+//   constants, so that the C's scan for 0x01 computes the message's start as
+//   a number.
 //
 // That the private operation's result is c^d mod n is privI (proofs/
 // rsa_private.saw); that oaepEmC is RFC 8017's EME-OAEP encoding is
@@ -51,6 +54,55 @@ let raw_spec dsti sp = do {
     draws_post (r0, ri0);
 };
 
+// The message, as a ghost value: what rsa_decrypt_oaep's spec says EM
+// encodes, for mgf1's spec below to name.
+gmsg <- declare_ghost_state "oaep_msg";
+
+// mgf1(256, db, seed) as rsa_decrypt_oaep calls it to unmask DB, at gs_sp =
+// sp: for a masked DB that is oaepDbC msg ^ MGF (seed), msg the ghost
+// value, DB is left as lHash || PS || 0x01 || msg, written here a part at
+// a time, so that the simulator holds lHash, PS and 0x01 as the constants
+// they are and the scan for 0x01 that follows runs on constants: the
+// message's start is then a number, not a term. (The precondition is
+// stated before the ghost value: SAW learns an override's conditions from
+// the last stated, and the precondition needs msg bound.)
+let mgf1_db_spec mlen sp = do {
+    soft <- globals_pre;
+    st <- stacks_at sp 2 64;
+    (x, xp) <- slice_inout 223 i8 "out";
+    (seed, sdp) <- slice_in 32 i8 "seed";
+    msg <- llvm_fresh_var "oaep_msg" (llvm_array mlen i8);
+    llvm_precond {{ x == oaepDbC`{mlen} msg ^ mgf1C`{223} seed }};
+    llvm_ghost_value gmsg msg;
+    llvm_execute_func [llvm_term {{ 256 : [64] }}, xp, len 223, sdp, len 32, llvm_term {{ `sp : [64] }}];
+    let npad = eval_int {{ 190 - `mlen : [64] }};
+    llvm_points_to_at_type (llvm_elem xp 0) (llvm_array 32 i8) (llvm_term {{ hashI ([] : [0][8]) }});
+    if eval_bool {{ `mlen == (190 : [64]) }} then return () else
+        llvm_points_to_at_type (llvm_elem xp 32) (llvm_array npad i8) (llvm_term {{ zero : [npad][8] }});
+    llvm_points_to (llvm_elem xp (eval_int {{ 222 - `mlen : [64] }})) (llvm_term {{ 1 : [8] }});
+    if eval_bool {{ `mlen == (0 : [64]) }} then return () else
+        llvm_points_to_at_type (llvm_elem xp (eval_int {{ 223 - `mlen : [64] }})) (llvm_array mlen i8) (llvm_term msg);
+    stacks_at_post sp 2 st;
+    globals_post soft;
+    llvm_ghost_value gmsg msg;
+};
+// hash_bits(256, "") at gs_sp = sp, its gs_dst stack dsti: lHash, the
+// empty message's hash as a constant (proofs/rsa_sha256.saw's
+// hash_bits_spec names the hash of its zero-length argument, a term).
+let lhash_spec dsti sp = do {
+    soft <- globals_pre;
+    (st, dbuf) <- stacks_at_dst dsti 32 sp 1 8;
+    let (stks, bufs, others, tops) = st;
+    (a, pa) <- array_in "data" 0 i8;
+    rl <- llvm_alloc_aligned 1 i64;
+    llvm_execute_func [llvm_term {{ 256 : [64] }}, pa, llvm_term {{ 0 : [64] }}, llvm_elem stks dsti, rl, llvm_term {{ `sp : [64] }}];
+    llvm_points_to dbuf (llvm_term {{ hashI ([] : [0][8]) }});
+    llvm_points_to (llvm_elem (llvm_elem stks dsti) 0) (llvm_elem dbuf 32);
+    llvm_points_to rl (llvm_term {{ 32 : [64] }});
+    stacks_at_post sp 1 st;
+    globals_post soft;
+};
+
 // rsa_decrypt_oaep(key, ct, "", 256, 0) at gs_sp 0 for a ciphertext below n
 // whose private-operation result is oaepEmC msg seed and passes its check:
 // true and msg on gs_dst. Stacks 0 (EM), 1 (the masks' blocks, then lHash;
@@ -65,6 +117,7 @@ let dec_spec mlen = do {
     (lbl, lp) <- slice_in 0 i8 "label";
     msg <- llvm_fresh_var "msg" (llvm_array mlen i8);
     seed <- llvm_fresh_var "seed" (llvm_array 32 i8);
+    llvm_ghost_value gmsg msg;
     let res = {{ privC n [65537] r2 p q dp dq qinv r2p r2q (limbsFromBe`{64} ct) r0 ri0 }};
     llvm_precond {{ ctLt (limbsFromBe`{64} ct) n == 1 }};
     llvm_precond {{ (beFromLimbs res.0 : [256][8]) == oaepEmC`{mlen} msg seed }};
@@ -82,6 +135,7 @@ let dec_spec mlen = do {
     stacks_at_post 0 23 st;
     draws_post (r0, ri0);
     globals_post soft;
+    llvm_ghost_value gmsg msg;
 };
 
 sz <- cstep "rsa_size, a 2048-bit private key" (llvm_verify m "bignum_rsa_size_g6_310" [] true size_spec (w4_unint_z3 []));
@@ -92,15 +146,20 @@ raw <- cstep "rsa_private_raw, RSA-2048, at gs_sp 1, result on stack 0"
     (llvm_verify m "bignum_rsa_private_raw_g6_313" [pc3, lfb, ctl, sz] false (raw_spec 0 1)
         (w4_unint_z3 ["privC", "privOut", "ctLt", "limbsFromBe", "val32", "modI", "ti"]));
 
-hb0 <- hash_bits_c 0 1 2;
+lh <- cstep "hash_bits(256) of the empty label: lHash, at gs_sp 2"
+    (llvm_verify m "bignum_hash_bits_g6_329" sha_blocks true (lhash_spec 1 2) (w4_unint_z3 []));
 h2a <- hash2_c 32 4 1 2;
 h2b <- hash2_c 223 4 1 2;
-mgf_db <- cstep "mgf1, SHA-256, 223 bytes from a 32-byte seed, at gs_sp 1"
-    (llvm_verify m "bignum_mgf1_g6_521" [h2a] true (mgf1_spec 223 32 1) (w4_unint_z3 ["hashI"]));
 mgf_sd <- cstep "mgf1, SHA-256, 32 bytes from a 223-byte seed, at gs_sp 1"
     (llvm_verify m "bignum_mgf1_g6_521" [h2b] true (mgf1_spec 32 223 1) (w4_unint_z3 ["hashI"]));
-dec <- for mlens (\l -> cstep (str_concat "rsa_decrypt_oaep, RSA-2048, SHA-256, a well-formed EM, message bytes: " (show l))
-    (llvm_verify m "bignum_rsa_decrypt_oaep_g6" [raw, hb0, mgf_db, mgf_sd, sz, barrier] false (dec_spec l)
-        (w4_unint_z3 ["privC", "mgf1C", "beFromLimbs", "limbsFromBe", "ctLt", "val32", "modI", "ti"])));
+let dec_c l = do {
+    mgf_db <- cstep (str_concat "mgf1 unmasking a well-formed DB, at gs_sp 1, message bytes: " (show l))
+        (llvm_verify m "bignum_mgf1_g6_521" [h2a] true (mgf1_db_spec l 1) (w4_unint_z3 ["hashI"]));
+    cstep (str_concat "rsa_decrypt_oaep, RSA-2048, SHA-256, a well-formed EM, message bytes: " (show l))
+        (llvm_verify m "bignum_rsa_decrypt_oaep_g6" [raw, lh, mgf_db, mgf_sd, sz, barrier] false (dec_spec l)
+            (do { unfolding ["oaepEmC", "oaepDbC"];
+                  w4_unint_z3 ["privC", "mgf1C", "beFromLimbs", "limbsFromBe", "ctLt", "val32", "modI", "ti"]; }));
+};
+dec <- for mlens dec_c;
 
 print "Proved: the C of rsa_decrypt_oaep for RSA-2048 keys with their primes (e = 65537, constants cached), SHA-256 and MGF1-SHA-256, the empty label, returns the message, at lengths 0, 32 and 190, for a ciphertext below n whose private-operation result is the message's EME-OAEP encoding (oaepEmC) and passes its check, for the draws rsa_private.saw assumes, given the CPU queries and ct_barrier_u32";
