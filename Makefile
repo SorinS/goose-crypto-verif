@@ -165,7 +165,7 @@ list:
 	row p256_ecdsa_sign  $(call group,p256_ecdsa_sign)  "10 min"      "P-256's ecdsa_sign_digest_into (C) against FIPS 186-5 signing with RFC 6979's k, when it returns (the retry loop by induction), given mulInt, ct_barrier_u32, the CPU queries"; \
 	row p256_ecdsa_sign_fips $(call group,p256_ecdsa_sign_fips) "5 min" "P-256 ECDSA signing's steps (Cryptol): the C's seed, try and reseed are FIPS 186-5 with RFC 6979's, given orderN"; \
 	row aes              $(call group,aes)              "3 min"    "AES-128/192/256's key schedule, block encryption and decryption (C, the bitsliced code) against their Cryptol forms, given the CPU query"; \
-	row aes_fips         $(call group,aes_fips)         "?"        "AES-128/192/256's key schedule, encryption and decryption (Cryptol, the bitsliced and fixsliced forms) against FIPS 197 (cryptol-specs)"; \
+	row aes_fips         $(call group,aes_fips)         "17 min"   "AES-128/192/256's key schedule, encryption and decryption (Cryptol, the bitsliced and fixsliced forms) against FIPS 197 (cryptol-specs)"; \
 	row gcm              $(call group,gcm)              "6 min"    "AES-GCM's GHASH, CTR, set-up, encryption and decryption (C) against their Cryptol forms, AES-128/256, TLS record lengths"; \
 	row gcm_fips         $(call group,gcm_fips)         "?"        "AES-GCM (Cryptol) against SP 800-38D's GCM-AE and GCM-AD (cryptol-specs), AES-128/256, 12-byte nonces, 16-byte tags"; \
 	row aes_ctr          $(call group,aes_ctr)          "9 min"    "AES-CTR (C, and Cryptol against SP 800-38A's CTR, cryptol-specs), AES-128/256, whole blocks"
