@@ -153,7 +153,7 @@ list:
 	row ed25519_straus_group $(call group,ed25519_straus_group) "1 h 35 min" "Ed25519's double multiplication (Cryptol) stands for [c n] a + [m] b, given fieldInv, complete, groupHom and groupLaw"; \
 	row ed25519_naf      $(call group,ed25519_naf)      "31 min"   "Ed25519's ed_naf_vartime (C), widths 5 and 8, against its scan's states, its loop a position at a time"; \
 	row ed25519_naf_value $(call group,ed25519_naf_value) "2 h"      "Ed25519's NAF digits (Cryptol): in range, and their value is the scalar"; \
-	row ed25519_straus   $(call group,ed25519_straus)   "2 h"      "Ed25519's ed_double_mul_tab_vartime (C): its main loop against its Straus form, a pass at a time, given mulInt"; \
+	row ed25519_straus   $(call group,ed25519_straus)   "5 h 40 min"     "Ed25519's ed_double_mul_tab_vartime (C): its main loop against its Straus form, a pass at a time, given mulInt"; \
 	row ed25519_vstrict_rfc $(call group,ed25519_vstrict_rfc) "7 min" "Ed25519's strict verification (Cryptol): strictL with ED_BNAF is RFC 8032's strict check at 22 message lengths, given fieldInv, complete, groupHom, groupLaw"; \
 	row ed25519_vstrict  $(call group,ed25519_vstrict)  "11 min"        "Ed25519's ed25519_verify_strict (C) against strictL at 22 message lengths, given mulInt, memcmp, ed_hram and the double multiplication as proved"; \
 	row mont             $(call group,mont)             "2 min"    "Montgomery multiplication on 4, 6 and 9 64-bit limbs, squaring on 6 and 9 (C) against a b / R mod m, given mulInt"; \
