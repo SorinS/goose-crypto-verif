@@ -16,8 +16,13 @@ import Ed25519Mul (feNeg, feOneL, feZeroL, edIdentityL)
 import Ed25519MulProof (accOK, cachedOK)
 import Ed25519Rfc
 import Ed25519Verify
-import Ed25519StrausProof (accAt, tabAt, lin)
-import Ed25519Codec (edEncodeL)
+import Ed25519StrausProof (accAt, tabAt, lin, horn)
+import Ed25519Codec (edEncodeL, edDecodeL)
+import Ed25519Table (edBnaf)
+import Ed25519Naf (nafL, nafSum, leIntN, digitW)
+import Ed25519Straus (skipFrom)
+import Ed25519Scalar (leI, leLimbs, ctLt, edL, edReduceL)
+import SHA512Hash (hash512I)
 
 /* -- the strict check as RFC 8032 has it ----------------------------------------------------- */
 
@@ -188,3 +193,56 @@ nrmE (x, y, z, t) = (fromInteger (fromZ x), fromInteger (fromZ y), fromInteger (
 // The equation, for points given by normal forms.
 eqAlgN : Integer -> Integer -> Integer -> Integer -> Integer -> Integer -> Integer -> Integer -> Bit
 eqAlgN ai aj bi bj ri rj k s = eqAlg (fromInteger ai, fromInteger aj) (fromInteger bi, fromInteger bj) (fromInteger ri, fromInteger rj) k s
+
+nrm3 : ExtZ -> ExtZ
+nrm3 (x, y, z, t) = (fromInteger (fromZ x), fromInteger (fromZ y), fromInteger (fromZ z), t)
+
+// §6's check, for A and R on the curve and the scalars as words: point_equal
+// is [S] B = R + [k] A, each multiple point_mul made affine.
+rfcEqW : Aff -> Aff -> [256] -> [256] -> Bit
+rfcEqW a r kw sw = (onCurve a /\ onCurve r) ==>
+    (pointEqual (pointMul sw (ext bAff)) (pointAdd (ext r) (pointMul kw (ext a))) ==
+     (affOf (pointMul sw (ext bAff)) == affAdd r (affOf (pointMul kw (ext a)))))
+
+// point_mul's point is on the curve.
+pmOn : [256] -> Aff -> Bit
+pmOn s a = onCurve a ==> onCurve (affOf (pointMul s (ext a)))
+
+/* -- the whole --------------------------------------------------------------------------------- */
+
+// The strict check from the reduced digest kb on, as the C makes it.
+strictCore : [960][64] -> [32][8] -> [32][8] -> [32][8] -> [32][8] -> Bit
+strictCore bn pk rs sb kb = key.2 /\ ~ key.3 /\ dR.0 /\ ~ smallOrderL dR.1 /\ ctLt (leLimbs sb) edL != 0 /\ edEncodeL q == rs
+  where
+    key = publicKeyL pk
+    dR = edDecodeL rs
+    q = skipFrom key.1 bn (nafL kb 5) (nafL sb 8) 255
+
+// RFC 8032's, from the digest's integer k on.
+rfcCore : [32][8] -> [32][8] -> [32][8] -> Integer -> Bit
+rfcCore pk rs sb k = okA /\ okR /\ sI < `L /\ pointEqual (pmI sI bAff) (pointAdd (ext r) (pmI k a)) /\
+                     ~ smallOrderRfc a /\ ~ smallOrderRfc r
+  where
+    (okA, a) = decodePoint pk
+    (okR, r) = decodePoint rs
+    sI = decodeInt sb
+
+coreOK : [32][8] -> [32][8] -> [32][8] -> [32][8] -> Bit
+coreOK pk rs sb kb = leI kb < `L ==> strictCore edBnaf pk rs sb kb == rfcCore pk rs sb (leI kb)
+
+// Horner's sum is the digits' value.
+hornVal : Integer -> [256][8] -> Bit
+hornVal c ds = horn c ds @ (256 : Integer) == c * nafSum ds
+
+// The whole, at a message length.
+strictRfcOK : {n} (fin n, 61 >= width (64 + n)) => [32][8] -> [n][8] -> [64][8] -> Bit
+strictRfcOK pk msg sig = strictL edBnaf pk msg sig == verifyStrictRfc pk msg sig
+
+// RFC 8032's point_mul of an integer scalar, named, so that the solvers
+// see no integer-to-bits conversion.
+pmI : Integer -> Aff -> ExtZ
+pmI k a = pointMul (fromInteger k) (ext a)
+
+// A digest's integer (decodeint of 64 octets), named.
+dig : [64][8] -> Integer
+dig x = toInteger (join (reverse x))
