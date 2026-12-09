@@ -13,16 +13,18 @@
 // 1 mod p, then cond_sub64 takes p off a result equal to p. fxa and fxs
 // are fx_add_mod and fx_sub_mod at u64[9].
 //
-// Not yet here: what the forms compute in Z p (p521_fold's t mod p, the
-// operations on canonical limbs), fx_pow's value, the point formulas and
-// the scalar multiplications at nine limbs (the P-384 files at nine limbs
-// over these field operations, with mv the identity: R = 1).
+// What the forms compute in Z p is proofs/p521_proof.saw's (p521_fold's
+// t mod p, the operations on canonical limbs) and proofs/p521_pow.saw's
+// (fx_pow's x^e). Not yet: the point formulas and the scalar
+// multiplications at nine limbs (the P-384 files at nine limbs over these
+// field operations, with mv the identity: R = 1).
 //
 // Build: GOOSE_FLAGS="--no-inline-fns -O0" scripts/bitcode.sh p521
 
 include "mont_common.saw";
 import "../specs/EcLimbs.cry";
 import "../specs/P521Limbs.cry";
+import "../specs/P521Pow.cry" (powWin521, invE, sqrtE);
 
 m521 <- llvm_load_module "../build/p521.bc";
 let i8 = llvm_int 8;
@@ -137,4 +139,24 @@ tbe <- cstep "be_from_limbs, 66 bytes" (llvm_verify m521 "bignum_be_from_limbs_g
 ld <- cstep "load64 at u64[9]" (llvm_verify m521 "bignum_load64_g6_156" [] true load_spec (w4_unint_z3 []));
 st <- cstep "store64 at u64[9]" (llvm_verify m521 "bignum_store64_g6_158" [] true store_spec (w4_unint_z3 []));
 
-print "Proved: the C of p521_fold, p521_mul, p521_sqr, fx_mont and fx_sqr at u64[9] with the special flag set, fx_add_mod, fx_sub_mod, cond_sub64 at u64[9], limbs_from_be and be_from_limbs at 66 bytes, load64 and store64 at u64[9] computes P521Limbs.cry's and EcLimbs.cry's forms";
+// fx_pow(x, e, p, m0i, r2, true) at u64[9], for e = p - 2 (finv) and
+// (p + 1) / 4 (ec_decode_compressed's square root): powWin521 from the
+// exponent's top nonzero window (the C's loop that skips the zero windows
+// above runs here: 13 of them for p - 2, 14 for (p + 1) / 4), over
+// fx_mont and fx_sqr with the special flag, for any x, m0i and r2.
+let pow_spec kw e = do {
+    out <- llvm_alloc_aligned 1 (limbs_t 9);
+    (x, xp) <- limbs_in 9 "x";
+    ep <- llvm_alloc_readonly_aligned 1 (llvm_array 18 i32);
+    llvm_points_to ep (llvm_term e);
+    pp <- llvm_alloc_readonly_aligned 1 (limbs_t 9);
+    llvm_points_to pp (limbs_val {{ pLimbs }});
+    m0i <- llvm_fresh_var "m0i" i64;
+    (r2, r2p) <- limbs_in 9 "r2";
+    llvm_execute_func [out, xp, ep, llvm_term {{ 18 : [64] }}, pp, llvm_term m0i, r2p, llvm_term {{ 1 : [8] }}];
+    llvm_points_to out (limbs_val {{ powWin521`{kw} x e r2 }});
+};
+fpow_inv <- cstep "fx_pow at u64[9], special set, e = p - 2" (llvm_verify m521 "bignum_fx_pow_g6" [fxmont, fxsqr] true (pow_spec 131 {{ invE }}) f_tac);
+fpow_sqrt <- cstep "fx_pow at u64[9], special set, e = (p + 1) / 4" (llvm_verify m521 "bignum_fx_pow_g6" [fxmont, fxsqr] true (pow_spec 130 {{ sqrtE }}) f_tac);
+
+print "Proved: the C of p521_fold, p521_mul, p521_sqr, fx_mont and fx_sqr at u64[9] with the special flag set, fx_add_mod, fx_sub_mod, cond_sub64 at u64[9], limbs_from_be and be_from_limbs at 66 bytes, load64 and store64 at u64[9], and fx_pow at u64[9] (e = p - 2, (p + 1) / 4) computes P521Limbs.cry's, EcLimbs.cry's and P521Pow.cry's forms";

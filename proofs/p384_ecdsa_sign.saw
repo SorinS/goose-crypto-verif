@@ -1,0 +1,340 @@
+// P-384 ECDSA signing (goose-crypto's bignum/ec.goose,
+// ecdsa_sign_digest_into on P-384's curve, with RFC 6979's deterministic
+// k): the C against specs/P384EcdsaSign.cry's FIPS 186-5 signing, through
+// the C's steps of specs/P384EcdsaSignC.cry (seedC, tryC, reseedC), which
+// proofs/p384_ecdsa_sign_fips.saw proves are the spec's.
+// proofs/p256_ecdsa_sign.saw's proof at P-384's sizes, with HMAC-SHA-384
+// (SHA-512's compression) for the DRBG and the comb for k G.
+//
+// ecdsa_sign_digest_into(c, sk, h, 384, out) is proved for P-384's curve
+// structure, a 48-byte key and digest, hash_id 384 (SHA-384, the DRBG's
+// HMAC), a 96-byte out and gs_sp = 0: for a key outside [1, n - 1] it
+// returns false and leaves out alone; otherwise, if it returns, it returns
+// true with signSpec's r || s in out (partial correctness: the retry
+// loop's end is not proved, and is not certain: each try is refused with
+// probability about 2^-194: k >= n). Every data stack's top is restored.
+//
+// The retry loop is cut at its head (harness/p384.cuts, a SAW cutpoint:
+// the rest of the function from the head becomes a function of its own,
+// the loop a recursion through it). The cut's specification is the loop's
+// invariant: from the DRBG's state (K, V), with the key's limbs, e and the
+// stacks as the loop keeps them, the C returns true with signFrom's
+// signature from (K, V), signFrom being the spec's loop (step h of RFC
+// 6979 §3.2 on the state). It is proved by induction, as SAW's manual has
+// it ("Multi-Step Proofs and Loop Invariants with Cuts"): the cut's own
+// specification is assumed for the recursive call (llvm_unsafe_assume_spec,
+// the induction hypothesis), and one pass is proved from it: a try (the
+// candidate V = HMAC_K(V), its k, kG, r, s), the signature when it is
+// accepted, else the reseed and the call. This is partial correctness by
+// induction on the number of passes the run makes; nothing about the
+// loop's end is assumed or proved.
+//
+// The pass's facts about its state (K, V) are preconditions of the cut,
+// each a theorem for every state (proofs/p384_ecdsa_sign_fips.saw, cited):
+// signUnfold (signFrom unfolded once), tryOK (the try is the spec's) and
+// reseedOK (the reseed is the spec's). Where the cut is applied (at the
+// loop's entry, after the seed, and at the recursive call, after a
+// reseed) the state's V is an HMAC, and the facts there are rewritten to
+// True by those theorems; at the state (K, V) the cut is proved at they are
+// the pass's hypotheses.
+//
+// Run here: SHA-512's compression and dispatcher (proofs/sha512_c_common.saw,
+// included, as proofs/sha512_hash.saw proves them on sha512h.bc) and
+// hmac(384, ...) on this bitcode, at the four (dst, sp, length) the
+// signing makes them (the inner hash on stack sp, the result on dst:
+// hash2's SHA-512 path writes sha512_final's 48 bytes at dst's top);
+// ec_mul_base (over fx_mul_base_jac, the comb, from proofs/p384_mul.saw,
+// with fx_curve, fx_comb_table and fx_store run); nadd (ct_mod_add by n).
+// Overrides from the included proofs: the field's, ct_lt, ct_is_zero,
+// limbs_from_be, be_from_limbs, load64, store64, ct_cond_sub, mont_mul64
+// at 6 limbs, fx_pow at p - 2 and at n - 2. ec_scalar, ec_bits2int,
+// nreduce, hash_len, ec_affine, finv, ninv, nmul run in the proof.
+//
+// ASSUMED, as in proofs/sha512_hash.saw: the CPU queries (no SHA-512
+// instructions, no AVX2) and the FMA test's boolean; as in
+// p384_point.saw: ct_barrier_u32 returns its input.
+//
+// Build: GOOSE_FLAGS="--no-inline-fns -O0" scripts/bitcode.sh p384 (with
+// harness/p384.cuts)
+
+include "p384_ecdsa.saw";
+// sha512_c_common.saw proves on the bitcode named m.
+let m = m384;
+include "sha512_c_common.saw";
+import "../specs/SHA512Hash.cry" (hmac384I);
+// signFrom's state type St is also P384Mul2.cry's name: the spec's
+// functions imported by name.
+import "../specs/P384EcdsaSign.cry" (signFrom, signSpec, seed, tryWith, reseed, int2octets);
+import "../specs/P384EcdsaSignC.cry";
+
+let step name thing = do { print (str_concat "-- " name); time thing; };
+let bytes_in name n = do {
+    x <- llvm_fresh_var name (llvm_array n i8);
+    p <- llvm_alloc_readonly_aligned 1 (llvm_array n i8);
+    llvm_points_to p (llvm_term x);
+    return (x, p);
+};
+
+/* -- goose's data stacks ------------------------------------------------------------ */
+
+let NSTK = 8;
+let ix_stk = [0, 1, 2, 3, 4, 5, 6, 7];
+rec filter_from f xs = if null xs then [] else (if f (head xs) then concat [head xs] (filter_from f (tail xs)) else filter_from f (tail xs));
+rec zip_ix is ts = if null is then [] else concat [(head is, head ts)] (zip_ix (tail is) (tail ts));
+let stack_elt stks i = llvm_elem (llvm_elem stks i) 0;
+
+// hmac(384, key, msg) with its result on stack dsti (gs_dst) and its own
+// working space on stack sp (gs_sp): 48 bytes at the dst's top, the top
+// moved past them, *rl = 48; stack sp's top restored; the other stacks'
+// tops unchanged.
+let hmac_spec dsti sp n = do {
+    g <- globals_pre;
+    llvm_alloc_global "gs_stks";
+    stks <- llvm_alloc (llvm_array NSTK (llvm_alias "struct.gs_stack"));
+    llvm_points_to (llvm_global "gs_stks") stks;
+    dbuf <- llvm_alloc (llvm_array 48 i8);
+    llvm_points_to (stack_elt stks dsti) (llvm_elem dbuf 0);
+    wbuf <- llvm_alloc (llvm_array 48 i8);
+    llvm_points_to (stack_elt stks sp) (llvm_elem wbuf 0);
+    let others = filter_from (\i -> if eval_bool {{ (`i : [8]) == `dsti \/ (`i : [8]) == `sp }} then false else true) ix_stk;
+    tops <- for others (\i -> do {
+        t <- llvm_fresh_pointer i8;
+        llvm_points_to (stack_elt stks i) t;
+        return t;
+    });
+    (key, pk) <- array_in "key" 48 i8;
+    (msg, pm) <- array_in "msg" n i8;
+    rl <- llvm_alloc_aligned 1 i64;
+    llvm_execute_func [llvm_term {{ 384 : [64] }}, pk, llvm_term {{ 48 : [64] }}, pm, llvm_term {{ `n : [64] }}, llvm_elem stks dsti, rl, llvm_term {{ `sp : [64] }}];
+    llvm_points_to dbuf (llvm_term {{ hmac384I key msg }});
+    llvm_points_to (stack_elt stks dsti) (llvm_elem dbuf 48);
+    llvm_points_to (stack_elt stks sp) (llvm_elem wbuf 0);
+    for (zip_ix others tops) (\(i, t) -> llvm_points_to (stack_elt stks i) t);
+    llvm_points_to (llvm_global "gs_stks") stks;
+    llvm_points_to rl (llvm_term {{ 48 : [64] }});
+    globals_post g;
+};
+
+/* -- SHA-384 and hmac ------------------------------------------------------------- */
+
+blocks_ovs <- sha512_blocks_ovs "bignum_sha512_blocks1_g6_1059" "cpu_sha512_blocks_avx2_g3_1057" "bignum_sha512_blocks_g6_1051" [1, 2];
+let un = ["compressImpl"];
+hmacs <- for [(4, 5, 145), (5, 6, 48), (5, 6, 49), (6, 7, 48)] (\(dsti, sp, n) ->
+    step (str_concat "hmac, dst, sp, message bytes: " (show (eval_int {{ (`dsti : [32]) * 10000 + `sp * 1000 + `n }})))
+        (llvm_verify m384 "bignum_hmac_g6" blocks_ovs true (hmac_spec dsti sp n) (w4_unint_z3 un)));
+
+/* -- ec_mul_base and nadd ------------------------------------------------------------ */
+
+// ec_mul_base(c, k) on P-384's curve: mulBaseC (k G by the comb over the
+// table fx_comb_table makes from the curve's points), with fx_curve,
+// fx_mul_base_table (which declines: P-384 has no table of its own),
+// fx_comb_table and fx_store run here. The point's three coordinates are
+// written a field at a time (a struct of packed structures written whole
+// is not read back by SAW at the packed offsets).
+let ecpt_to out p = do {
+    llvm_points_to (llvm_elem out 0) (l18_val {{ p.0 }});
+    llvm_points_to (llvm_elem out 1) (l18_val {{ p.1 }});
+    llvm_points_to (llvm_elem out 2) (l18_val {{ p.2 }});
+};
+let ec_mul_base_spec = do {
+    out <- llvm_alloc_aligned 1 (llvm_alias "struct.bignum_EcPoint_g6");
+    c <- p384_curve_ecdsa;
+    (k, kp) <- limbs8_in "k";
+    gsp <- llvm_fresh_var "gs_sp" i64;
+    llvm_execute_func [out, c, kp, llvm_term {{ 12 : [64] }}, llvm_term gsp];
+    ecpt_to out {{ mulBaseC k }};
+};
+ecmulbase <- step "ec_mul_base" (llvm_verify m384 "bignum_ec_mul_base_g6" [mulbase, ld97, st101] true ec_mul_base_spec (w4_unint_z3 ["mulBaseJacL", "store64"]));
+
+// nadd(c, a, b): ct_mod_add by n.
+let nadd_spec = do {
+    out <- llvm_alloc_aligned 1 l18_t;
+    c <- p384_curve;
+    (a, ap) <- limbs8_in "a";
+    (b, bp) <- limbs8_in "b";
+    llvm_execute_func [out, c, ap, llvm_term {{ 12 : [64] }}, bp, llvm_term {{ 12 : [64] }}];
+    llvm_points_to out (l18_val {{ naddC a b }});
+};
+nadd <- step "nadd" (llvm_verify m384 "bignum_nadd_g6" [barrier] true nadd_spec (w4_unint_bitwuzla []));
+
+
+/* -- the retry loop, cut at its head ------------------------------------------------ */
+
+let ptr_t = llvm_pointer i8;
+let sl8_t = llvm_alias "struct.sl_u8";
+let sl32_t = llvm_alias "struct.sl_u32";
+let rhdr_t = llvm_alias "struct.gs_rhdr";
+let ecpt_t = llvm_alias "struct.bignum_EcPoint_g6";
+rec concats xs = if null xs then [] else concat (head xs) (concats (tail xs));
+// Scratch: allocas the loop writes before it reads (those clang aligns to
+// 8 allocated so).
+let scratches ts = for ts (\(t, a8) -> if a8 then llvm_alloc t else llvm_alloc_aligned 1 t);
+let cell t v = do { p <- llvm_alloc_aligned 1 t; llvm_points_to p v; return p; };
+// The data stacks 0 .. 7 (gs_sp = 0), each a buffer of its own: h1, V, K,
+// m (145 bytes), then the hmac results, T and the hmacs' working space (48
+// bytes each).
+let sizes = [48, 48, 48, 145, 48, 48, 48, 48];
+let stacks_sign = do {
+    llvm_alloc_global "gs_stks";
+    stks <- llvm_alloc (llvm_array NSTK (llvm_alias "struct.gs_stack"));
+    llvm_points_to (llvm_global "gs_stks") stks;
+    bufs <- for sizes (\n -> llvm_alloc (llvm_array n i8));
+    return (stks, bufs);
+};
+let stack_tops stks bufs offs = for (zip_ix ix_stk (zip_ix bufs offs)) (\(i, (b, o)) -> llvm_points_to (stack_elt stks i) (llvm_elem b o));
+let tops_base = [0, 0, 0, 0, 0, 0, 0, 0];
+
+// The cut at the loop's head (build/p384.cut-sign.txt: the function's
+// allocas, %10 .. %231, the same as P-256's). The state the loop carries:
+// the curve c, the key sk and digest h (their slices), hash_id = 384, out
+// (96 bytes), gs_sp = 0, d = the key's limbs, e = nreduce(bits2int(h)),
+// and the DRBG's (K, V) at the bases of stacks 2 and 1 (k_g, v_g: 48
+// bytes each), h1's and m's bases (stacks 0 and 3); stack 3's top past
+// m's 145 bytes, the others' at their bases. From there, the loop (if it
+// ends) returns true with signFrom's signature in out, every top at its
+// base.
+//
+// The facts each pass needs about this state are preconditions too:
+// signFrom's unfolding at (k, v) (signUnfold), the try from (k, v) is the
+// spec's (tryOK), and so is the reseed (reseedOK). Each holds of every
+// state (proofs/p384_ecdsa_sign_fips.saw), so that where the cut is
+// applied (the loop's entry, and its own recursive call) they are
+// discharged by rewriting with those theorems; where it is proved they are
+// the pass's hypotheses about its own state.
+let sign_cut_spec = do {
+    g <- globals_pre;
+    (stks, bufs) <- stacks_sign;
+    stack_tops stks bufs [0, 0, 0, 145, 0, 0, 0, 0];
+    c <- p384_curve_ecdsa;
+    (sk, skp) <- bytes_in "sk" 48;
+    (h, hp) <- bytes_in "h" 48;
+    outp <- llvm_alloc_aligned 1 (llvm_array 96 i8);
+    k <- llvm_fresh_var "K" (llvm_array 48 i8);
+    v <- llvm_fresh_var "V" (llvm_array 48 i8);
+    llvm_points_to (nth bufs 2) (llvm_term k);
+    llvm_points_to (nth bufs 1) (llvm_term v);
+    mlen <- llvm_fresh_var "m.len" i64;
+    llvm_precond {{ (scalarC sk).1 }};
+    llvm_precond {{ signUnfold (os2i sk) h (k, v) /\ tryOK sk h (k, v) /\ reseedOK (k, v) }};
+    cpp <- cell ptr_t c;                                                       // %11 c_g
+    hidp <- cell i64 (llvm_term {{ 384 : [64] }});                             // %16 hash_id
+    spp <- llvm_alloc i64;                                                      // %19 gs_sp
+    llvm_points_to spp (llvm_term {{ 0 : [64] }});
+    sks <- cell sl8_t (llvm_packed_struct_value [skp, llvm_term {{ 48 : [64] }}]);    // %20 sk_g
+    hs <- cell sl8_t (llvm_packed_struct_value [hp, llvm_term {{ 48 : [64] }}]);      // %21 h_g
+    outs <- cell sl8_t (llvm_packed_struct_value [outp, llvm_term {{ 96 : [64] }}]);  // %22 out_g
+    dp <- cell l18_t (l18_val {{ fromBe sk }});                                // %23 d_g
+    ep <- cell l18_t (l18_val {{ nreduceC (bits2intC h) }});                   // %25 e_g
+    h1s <- cell rhdr_t (llvm_packed_struct_value [llvm_elem (nth bufs 0) 0, llvm_term {{ 48 : [64] }}]);   // %33 h1_g
+    vs <- cell rhdr_t (llvm_packed_struct_value [llvm_elem (nth bufs 1) 0, llvm_term {{ 48 : [64] }}]);    // %37 v_g
+    ks <- cell rhdr_t (llvm_packed_struct_value [llvm_elem (nth bufs 2) 0, llvm_term {{ 48 : [64] }}]);    // %39 k_g
+    ms <- cell rhdr_t (llvm_packed_struct_value [llvm_elem (nth bufs 3) 0, llvm_term mlen]);              // %41 m_g
+    s1 <- scratches [(i8, false)];   // %10 .. %10
+    s2 <- scratches [(ptr_t, true), (i64, true), (ptr_t, true), (i64, true)];   // %12 .. %15
+    s3 <- scratches [(ptr_t, true), (i64, true)];   // %17 .. %18
+    s4 <- scratches [(l18_t, false)];   // %24 .. %24
+    s5 <- scratches [(ptr_t, false), (l18_t, false), (l18_t, false), (sl32_t, false), (l18_t, false), (i64, false),
+        (i64, false)];   // %26 .. %32
+    s6 <- scratches [(i64, false), (sl8_t, false), (sl32_t, false)];   // %34 .. %36
+    s7 <- scratches [(i64, false)];   // %38 .. %38
+    s8 <- scratches [(i64, false)];   // %40 .. %40
+    s9 <- scratches [(i64, false), (sl8_t, false), (rhdr_t, false), (sl8_t, false), (sl8_t, false), (rhdr_t, false),
+        (sl8_t, false), (sl8_t, false), (rhdr_t, false), (rhdr_t, false), (sl8_t, false), (sl8_t, false),
+        (l18_t, false), (sl8_t, false), (l18_t, false), (sl32_t, false), (sl32_t, false), (i32, false),
+        (i32, false), (sl32_t, false), (i32, false), (i32, false), (ecpt_t, false), (sl32_t, false),
+        (ecpt_t, false), (l18_t, false), (l18_t, false), (l18_t, false), (l18_t, false), (sl32_t, false),
+        (l18_t, false), (sl32_t, false), (i32, false), (l18_t, false), (ptr_t, false), (sl32_t, false),
+        (l18_t, false), (l18_t, false), (sl32_t, false), (sl32_t, false), (ptr_t, false), (sl32_t, false),
+        (sl32_t, false), (sl32_t, false), (sl32_t, false), (l18_t, false), (l18_t, false), (sl32_t, false),
+        (l18_t, false), (l18_t, false), (sl32_t, false), (l18_t, false), (sl32_t, false), (i32, false),
+        (sl8_t, false), (sl32_t, false), (sl8_t, false), (sl32_t, false), (rhdr_t, false), (sl8_t, false),
+        (sl8_t, false), (rhdr_t, false), (sl8_t, false), (sl8_t, false), (ptr_t, true), (ptr_t, true),
+        (ptr_t, true), (i8, false), (l18_t, false), (i8, false), (l18_t, false), (ptr_t, true), (i64, true),
+        (i64, true), (i64, true), (l18_t, false), (i64, true), (ptr_t, true), (ptr_t, true), (i64, true),
+        (i64, true), (i64, true), (i64, true), (ptr_t, true), (i64, true), (ptr_t, true), (ptr_t, true),
+        (i64, false), (i64, true), (i64, true), (i8, false), (i64, true), (i64, true), (i64, true),
+        (i64, true), (i64, true), (ptr_t, true), (ptr_t, true), (i64, true), (i64, true), (i64, true),
+        (l18_t, false), (ptr_t, true), (i64, true), (i64, true), (i64, true), (ptr_t, true), (i64, true),
+        (i64, true), (i64, true), (ptr_t, true), (i64, true), (i64, true), (i64, true), (i8, false),
+        (ptr_t, true), (i64, true), (i64, true), (i64, true), (ecpt_t, false), (i8, false), (l18_t, false),
+        (ptr_t, true), (i64, true), (i64, true), (i64, true), (l18_t, false), (ptr_t, true), (i64, true),
+        (i64, true), (i64, true), (ptr_t, true), (i64, true), (i64, true), (i64, true), (l18_t, false),
+        (ptr_t, true), (i64, true), (i64, true), (i64, true), (ptr_t, true), (i64, true), (i64, true),
+        (i64, true), (ptr_t, true), (i64, true), (i64, true), (i64, true), (ptr_t, true), (i64, true),
+        (i64, true), (i64, true), (l18_t, false), (ptr_t, true), (i64, true), (i64, true), (i64, true),
+        (l18_t, false), (ptr_t, true), (i64, true), (i64, true), (i64, true), (l18_t, false), (ptr_t, true),
+        (i64, true), (i64, true), (i64, true), (ptr_t, true), (i64, true), (i64, true), (i64, true),
+        (ptr_t, true), (i64, true), (i64, true), (i64, true), (ptr_t, true), (i64, true), (i64, true),
+        (i64, true), (ptr_t, true), (i64, true), (i64, true), (i64, true), (i8, false), (i64, true),
+        (i64, true), (i8, false), (i64, true), (i64, true), (i8, false)];   // %42 .. %231
+    llvm_execute_func (concats [s1, [cpp], s2, [hidp], s3, [spp], [sks], [hs], [outs], [dp], s4, [ep], s5, [h1s], s6, [vs], s7, [ks], s8, [ms], s9]);
+    llvm_points_to outp (llvm_term {{ signFrom (os2i sk) h (k, v) }});
+    stack_tops stks bufs tops_base;
+    llvm_points_to (llvm_global "gs_stks") stks;
+    globals_post g;
+    llvm_return (llvm_term {{ 1 : [8] }});
+};
+let sign_cut = "__cutpoint__sign#bignum_ecdsa_sign_digest_into_g6";
+
+/* -- the facts the loop's proof takes, cited ---------------------------------------- */
+
+let norm t = rewrite (cryptol_ss ()) t;
+su_rw <- cite "proofs/p384_ecdsa_sign_fips.saw: signUnfold as a rewrite to True" (norm {{ \d h st -> signUnfold d h st == True }});
+try_rw <- cite "proofs/p384_ecdsa_sign_fips.saw: tryOK as a rewrite to True" (norm {{ \sk h st -> tryOK sk h st == True }});
+reseed_rw <- cite "proofs/p384_ecdsa_sign_fips.saw: reseedOK as a rewrite to True" (norm {{ \st -> reseedOK st == True }});
+seed_rw <- cite "proofs/p384_ecdsa_sign_fips.saw: the spec's seed as the C's, a rewrite" (norm {{ \sk h -> seed (os2i sk) h == seedC sk h }});
+
+let sign_ovs = concat [fmul, fadd8, ctlt, cteq8, ctzero8, fbe, tbe, ld97, st101, barrier, csubn, mm6, fpow_n, fpow_inv, ecmulbase, nadd] hmacs;
+let sign_unint = ["hmac384I", "mulBaseC", "naddC", "fmulC", "faddC", "powWin", "nPow", "montMul64", "montSqr64", "p384Mul", "condSubN", "ltC", "eqC", "isZeroC",
+                  "fromBe", "toBe", "signFrom", "tryWith", "reseed", "int2octets", "os2i"];
+// The facts at the states where the cut is applied, as rewrites to True:
+// those states' V is an HMAC (the seed's, the reseed's), the state the cut
+// is proved at is (K, V) with V a variable, so that its own facts (the
+// pass's hypotheses) are left alone.
+let at_hmac name rw t = step name (prove_print (do { simplify (addsimps [rw] empty_ss); w4_unint_z3 []; }) (norm t));
+su_h <- at_hmac "signUnfold at an HMAC's state" su_rw {{ \d h a (k : [48][8]) (m : [48][8]) -> signUnfold d h (a, hmac384I k m) == True }};
+try_h <- at_hmac "tryOK at an HMAC's state" try_rw {{ \sk h a (k : [48][8]) (m : [48][8]) -> tryOK sk h (a, hmac384I k m) == True }};
+reseed_h <- at_hmac "reseedOK at an HMAC's state" reseed_rw {{ \a (k : [48][8]) (m : [48][8]) -> reseedOK (a, hmac384I k m) == True }};
+let facts = addsimps [su_h, try_h, reseed_h] empty_ss;
+// The induction hypothesis: the cut's specification, assumed for the
+// loop's recursive call while a pass is proved (partial correctness).
+cut_ih <- llvm_unsafe_assume_spec m384 sign_cut sign_cut_spec;
+let cut_tac = do {
+    simplify (cryptol_ss ());
+    simplify facts;
+    w4_unint_z3 sign_unint;
+};
+cut <- step "ecdsa_sign_digest_into's retry loop: a pass, the cut's specification assumed for the recursive call" (llvm_verify m384 sign_cut (concat sign_ovs [cut_ih]) true sign_cut_spec cut_tac);
+
+/* -- ecdsa_sign_digest_into ---------------------------------------------------------- */
+
+// On P-384's curve, a 48-byte key and digest, hash_id 384 (SHA-384's, the
+// DRBG's HMAC), a 96-byte out and gs_sp = 0: for a key out of [1, n - 1]
+// it returns false and leaves out as it was; else, if it returns (the
+// retry loop's end is not proved), it returns true with signSpec's r || s
+// in out. Every stack's top is restored.
+let sign_spec = do {
+    g <- globals_pre;
+    (stks, bufs) <- stacks_sign;
+    stack_tops stks bufs tops_base;
+    c <- p384_curve_ecdsa;
+    (sk, skp) <- bytes_in "sk" 48;
+    (h, hp) <- bytes_in "h" 48;
+    out0 <- llvm_fresh_var "out" (llvm_array 96 i8);
+    outp <- llvm_alloc_aligned 1 (llvm_array 96 i8);
+    llvm_points_to outp (llvm_term out0);
+    llvm_execute_func [c, skp, llvm_term {{ 48 : [64] }}, hp, llvm_term {{ 48 : [64] }}, llvm_term {{ 384 : [64] }}, outp, llvm_term {{ 96 : [64] }}, llvm_term {{ 0 : [64] }}];
+    llvm_points_to outp (llvm_term {{ if (scalarC sk).1 then signSpec (os2i sk) h else out0 }});
+    stack_tops stks bufs tops_base;
+    llvm_points_to (llvm_global "gs_stks") stks;
+    globals_post g;
+    llvm_return (llvm_term {{ if (scalarC sk).1 then 1 else 0 : [8] }});
+};
+let top_tac = do {
+    unfolding ["signSpec"];
+    simplify (cryptol_ss ());
+    simplify (addsimps [su_h, try_h, reseed_h, seed_rw] empty_ss);
+    w4_unint_z3 sign_unint;
+};
+sign <- step "ecdsa_sign_digest_into" (llvm_verify m384 "bignum_ecdsa_sign_digest_into_g6" (concat sign_ovs [cut]) true sign_spec top_tac);
+print "Proved: on P-384's curve, for a 48-byte key and digest and a 96-byte out, ecdsa_sign_digest_into returns false for a key outside [1, n - 1], out untouched, and otherwise, when it returns, true with P384EcdsaSign.cry's FIPS 186-5 signature with RFC 6979's k (HMAC-SHA-384) in out (partial correctness: its retry loop by induction, the loop's end not proved); given mulInt, ct_barrier_u32, the CPU queries, and the cited theorems of p384_ecdsa_sign_fips.saw (orderN, fermat, multiples)";

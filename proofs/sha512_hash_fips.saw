@@ -37,7 +37,9 @@
 //   \key a b c -> hmac512_3IsSpec key a b c
 // and, for hmac_sha384_48 and hmac_sha512_64, hmac384IsSpec at (48, 32),
 // (48, 48), (48, 64), (128, 48) and hmac512IsSpec at (64, 32), (64, 64),
-// (128, 64) (with the other pairs below).
+// (128, 64) (with the other pairs below); for P-384 ECDSA signing's
+// HMAC-DRBG (RFC 6979 with HMAC-SHA-384, proofs/p384_ecdsa_sign.saw),
+// hmac384IsSpec at (48, 145), (48, 48) and (48, 49).
 
 enable_experimental;
 import "../specs/SHA512Compress.cry";
@@ -111,7 +113,7 @@ let all_at what h0 d impl spec iname sname isspec isname ls = for ls (\n ->
 // proofs/sha512_blocks4.saw's (512 to 1151 bytes, through sha512_blocks4). SHA-512's include Ed25519's: a 32-byte
 // seed, prefix || M and R || A || M (32 and 64 bytes before M).
 let l512c = {{ [0, 1, 32, 33, 34, 64, 65, 66, 96, 111, 112, 127, 128, 129, 160, 178, 192, 200, 213, 228, 239, 240, 256, 383, 142, 201, 215, 512, 600, 767, 895, 1024, 1151] : [33][16] }};
-let l384c = {{ [0, 1, 111, 112, 128, 129, 160, 176, 178, 200, 228, 240, 255, 256, 141, 142, 147, 150, 185, 192, 194, 195, 197, 199] : [24][16] }};
+let l384c = {{ [0, 1, 111, 112, 128, 129, 160, 176, 178, 200, 228, 240, 255, 256, 141, 142, 147, 150, 185, 192, 194, 195, 197, 199, 177, 273] : [26][16] }};
 let lshortc = {{ [0, 1, 111, 112, 128, 240] : [6][16] }};
 let ints t = for (eval_list t) (\x -> return (eval_int x));
 l512 <- ints l512c;
@@ -263,4 +265,11 @@ hmac3_at 384 48 48 8 1 (nth h384s 6);
 hmac3_at 512 64 0 13 1 (nth h512s 0);
 hmac3_at 512 64 0 86 1 (nth h512s 4);
 hmac3_at 512 64 64 8 1 (nth h512s 3);
-print "Proved: hash512I, hash384I, hash512_256I, hash512_224I, hmac512I, hmac384I, hmac512_3I and hmac384_3I (its first 48 bytes) are cryptol-specs' at the lengths proved in C";
+
+/* -- RFC 6979's HMAC-DRBG with HMAC-SHA-384 (proofs/p384_ecdsa_sign.saw) ---------- */
+
+// P-384 ECDSA signing's deterministic k: a 48-byte K over V || round ||
+// int2octets(d) || bits2octets(h) (145 bytes), V (48) and V || 0x00 (49);
+// (48, 48) is among hmac_sha384_48's above.
+for [(48, 145), (48, 49)] (\(k, n) -> hmac384_at k n);
+print "Proved: hash512I, hash384I, hash512_256I, hash512_224I, hmac512I, hmac384I, hmac512_3I and hmac384_3I (its first 48 bytes) are cryptol-specs' at the lengths proved in C, and hmac384I at RFC 6979's for P-384";
