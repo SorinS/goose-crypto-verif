@@ -1,0 +1,730 @@
+// P-521 ECDSA verification at the Cryptol level: specs/P521Ecdsa.cry's
+// verifyC (what proofs/p521_ecdsa.saw proves goose-crypto's
+// ecdsa_verify_digest computes) is FIPS 186-5 §6.4.2's verification
+// (verifySpec), for every 133-byte key, 64-byte digest and 132-byte r || s:
+// proofs/p384_ecdsa_fips.saw's proof at P-521's sizes (522 passes; u1 and
+// u2 are below n, so below 2^521, as the comb's and the NAF's values take
+// them).
+//
+// The route:
+//
+//   1. the variable-time additions add every two points (fx_jadd_vartime)
+//      and every point and an affine one (fx_jmadd_vartime), by the cases
+//      their branches take, over p521_smul.saw's fx_jadd_complete,
+//      fx_jadd, fx_jmadd and fx_jdbl lemmas;
+//   2. the double multiplication in the group (specs/P521Mul2Group.cry):
+//      every point a multiple of G (cyclic); a pass turns [S]G into
+//      [2 S + c + w d]G; after the 522 passes [A + B d]G with A = u1 (the
+//      comb's columns) and B = u2 (the NAF's digits, p521_wnaf.saw);
+//   3. ...
+//
+// ADMITTED as in p521_smul.saw: fermat, multiples, orderN; and cyclic
+// (specs/P521Ec.cry: every point of the curve is [d]G, so [k]Q = [k d]G).
+// The theorems of p521_point.saw, p521_smul.saw and p521_wnaf.saw are
+// cited.
+
+enable_experimental;
+import "../specs/Poly1305Proof.cry" (ti, zextB, catB, rangeB, addZ);
+import "../specs/MontProof.cry" (valN);
+import "../specs/EcLimbs.cry" (load64, store64, fxAdd, fxSub);
+import "../specs/P521Limbs.cry";
+import "../specs/P521Proof.cry";
+import "../specs/P521Point.cry";
+import "../specs/P521Group.cry";
+import "../specs/P521Mul.cry";
+import "../specs/P521Ec.cry";
+import "../specs/P521Smul.cry";
+import "../specs/P521Mul2.cry";
+import "../specs/P521Mul2Group.cry";
+import "../specs/P521Ecdh.cry";
+import "../specs/P521Curve.cry";
+import "../specs/P521Ecdsa.cry";
+import "../specs/P521Ninv.cry" (nPowI, nMulI, nPow, nMulC, nm2, r2n, nL, n0i);
+import "../specs/MontProof.cry" (valN, modI);
+import "../specs/MontExpProof.cry" (powMod, bitStep, yb);
+import "../specs/P521EcdsaFips.cry";
+
+let step name tac goal = do { print (str_concat "-- " name); time (prove_print tac goal); };
+let cite file goal = prove_print (admit file) goal;
+let norm t = rewrite (cryptol_ss ()) t;
+let sbv = unint_z3 [];
+
+/* -- the admitted facts ------------------------------------------------------------- */
+
+mults <- prove_print (admit "P521Ec.cry's multiples, [a]P + [b]P = [a + b]P (the group law's associativity): ADMITTED") {{ \p a b -> multiples p a b }};
+order <- prove_print (admit "P521Ec.cry's orderN, [k]P = inf iff n | k for P != inf (the group's order is the prime n; P521Prime.cry): ADMITTED") {{ \p k -> orderN p k }};
+cyc <- prove_print (admit "P521Ec.cry's cyclic, Q = [d]G for every point Q of the curve, so [k]Q = [k d]G (the group is cyclic of prime order n): ADMITTED") {{ \q k -> cyclic q k }};
+
+/* -- cited ------------------------------------------------------------------------------ */
+
+let pt_cite name goal = cite (str_concat "proofs/p521_point.saw: " name) goal;
+let sm_cite name goal = cite (str_concat "proofs/p521_smul.saw: " name) goal;
+mul_f <- pt_cite "fxm in Z p" {{ \a b -> mulF a b }};
+sqr_f <- pt_cite "fxq in Z p" {{ \a -> sqrF a }};
+sub_f <- pt_cite "fxs in Z p" {{ \a b -> subF a b }};
+canon_zero <- pt_cite "a canonical 0" {{ \f -> canonZero f }};
+is_zero_ok <- pt_cite "fx_is_zero" {{ \a -> isZeroOK a }};
+jadd_sel <- pt_cite "fx_jadd's selections" {{ \p q -> jaddSel p q }};
+jmadd_sel <- pt_cite "fx_jmadd's selection" {{ \p q -> jmaddSel p q }};
+jcomp_sel <- pt_cite "fx_jadd_complete's selection" {{ \p q -> jaddCompleteSel p q }};
+z0 <- sm_cite "products by 0" {{ \a -> zmul0 a }};
+mul_def <- sm_cite "a product as zmul" {{ \a b -> mulDef a b }};
+jac_one <- sm_cite "jac at z = 1" {{ \x y -> jacOne x y }};
+nz_ok <- sm_cite "no zero divisors" {{ \a b -> nz a b }};
+pre_zp <- sm_cite "fx_jadd's H and r1 in Z p" {{ \p q -> preZp p q }};
+pre_exact <- sm_cite "H and r1 on Jacobian coordinates" {{ \x1 y1 z1 x2 y2 z2 -> preExact x1 y1 z1 x2 y2 z2 }};
+ldbl_ok <- sm_cite "fx_jdbl doubles" {{ \p a -> ldbl p a }};
+lcomp_ok <- sm_cite "fx_jadd_complete adds" {{ \p q a b -> lcomp p q a b }};
+lmadd_ok <- sm_cite "fx_jmadd adds, but for p = q" {{ \p q a -> lmadd p q a }};
+lneg_ok <- sm_cite "-P on limbs" {{ \p a -> lneg p a }};
+lfrom_ok <- sm_cite "fx_from_jac" {{ \p a -> lfrom p a }};
+lto_ok <- sm_cite "fx_to_jac" {{ \p a -> lto p a }};
+mul01 <- sm_cite "[0]P = inf, [1]P = P" {{ \p -> mulA01 p }};
+neg_mul <- sm_cite "[-k]P = -[k]P" {{ \k p -> negMul k p }};
+dbl_step <- sm_cite "a doubling of a multiple" {{ \a k p -> dblStep a k p }};
+inf_rep <- sm_cite "fx_jinf's point is [0]P" {{ \one p -> infRep one p }};
+g_on <- sm_cite "G is on the curve" {{ onCurveA gA }};
+
+/* -- 1. the variable-time additions ------------------------------------------------- */
+
+// H and r1 against the points (fx_jadd's, and fx_jmadd_vartime's): first
+// as products, the Jacobian coordinates substituted (the products left
+// alone); then 0 exactly when x1 = x2 (and y1 = y2), the w's nonzero.
+zero_prod1 <- step "a product with a nonzero factor: 0 only for the other 0" (do { unfolding ["zeroProd1"]; w4_unint_z3 ["zmul"]; }) {{ \x1 x2 w -> zeroProd1 x1 x2 w }};
+zero_prod2 <- step "a product with a factor 0" (do {
+    x1 <- goal_intro "x1"; x2 <- goal_intro "x2"; w <- goal_intro "w";
+    goal_insert_and_specialize z0 [w];
+    unfolding ["zeroProd2", "zmul0"];
+    w4_unint_z3 ["zmul"];
+  }) {{ \x1 x2 w -> zeroProd2 x1 x2 w }};
+nz_z <- step "no zero divisors, the product opaque" (do { a <- goal_intro "a"; b <- goal_intro "b";
+    goal_insert_and_specialize nz_ok [a, b]; goal_insert_and_specialize mul_def [a, b];
+    unfolding ["nzZ", "nz", "mulDef"]; w4_unint_z3 ["zmul"]; }) {{ \a b -> nzZ a b }};
+pre_exact_z <- step "H and r1 on Jacobian coordinates, the products opaque" (do { unfolding ["preExactZ", "jaddPreZ", "jac", "zmul", "zsq", "zsub"]; w4_unint_cvc5 []; })
+    {{ \x1 y1 z1 x2 y2 z2 -> preExactZ x1 y1 z1 x2 y2 z2 }};
+let zero_prod_at x1 x2 w = do {
+    goal_insert_and_specialize nz_z [{{ x2 - x1 }}, w];
+    goal_insert_and_specialize zero_prod1 [x1, x2, w];
+    goal_insert_and_specialize zero_prod2 [x1, x2, w];
+};
+hr_eq <- step "fx_jadd's H and r1 as products" (do {
+    p <- goal_intro "p"; q <- goal_intro "q"; a <- goal_intro "a"; b <- goal_intro "b";
+    goal_insert_and_specialize pre_zp [p, q];
+    goal_insert_and_specialize pre_exact_z [{{ a.1 }}, {{ a.2 }}, {{ mv p.2 }}, {{ b.1 }}, {{ b.2 }}, {{ mv q.2 }}];
+    unfolding ["hrEq", "preZp", "preExactZ", "repL", "repJ", "ptZ"];
+    w4_unint_z3 ["jaddPre", "jaddPreZ", "jac", "mv", "canon", "ptCanon", "zmul"];
+  }) {{ \p q a b -> hrEq p q a b }};
+hr_v <- step "fx_jadd's H and r1: x1 = x2, y1 = y2" (do {
+    p <- goal_intro "p"; q <- goal_intro "q"; a <- goal_intro "a"; b <- goal_intro "b";
+    let w = {{ zmul (mv p.2) (mv q.2) }};
+    let w2 = {{ zmul (zmul (mv p.2) (mv q.2)) (zmul (mv p.2) (mv q.2)) }};
+    let w3 = {{ zmul (zmul (zmul (mv p.2) (mv q.2)) (zmul (mv p.2) (mv q.2))) (zmul (mv p.2) (mv q.2)) }};
+    goal_insert_and_specialize hr_eq [p, q, a, b];
+    goal_insert_and_specialize pre_zp [p, q];
+    for [{{ (jaddPre p q).4 }}, {{ (jaddPre p q).5 }}, {{ p.2 }}, {{ q.2 }}] (\t -> goal_insert_and_specialize canon_zero [t]);
+    goal_insert_and_specialize nz_z [{{ mv p.2 }}, {{ mv q.2 }}];
+    goal_insert_and_specialize nz_z [w, w];
+    goal_insert_and_specialize nz_z [w2, w];
+    zero_prod_at {{ a.1 }} {{ b.1 }} w2;
+    zero_prod_at {{ a.2 }} {{ b.2 }} w3;
+    unfolding ["hrV", "hrEq", "preZp", "canonZero", "nzZ", "zeroProd1", "zeroProd2", "repL", "repJ", "ptCanon", "ptZ"];
+    w4_unint_z3 ["jaddPre", "jaddPreZ", "jac", "mv", "canon", "zmul"];
+  }) {{ \p q a b -> hrV p q a b }};
+
+
+// fx_jadd_vartime, a case at a time (caseV): an input at infinity gives
+// the other (addA's first cases); H != 0, the formula, fx_jadd's and
+// fx_jadd_complete's; H = r1 = 0, the doubling, fx_jadd_complete's; H = 0
+// != r1, x1 = x2 and y1 != y2, infinity, as addA has it.
+let lv_unfold = ["lvaddC", "caseV", "jaddVL", "isZeroOK", "canonZero", "repL", "repJ", "ptZ", "ptCanon", "addA", "inf"];
+let lv_unint = ["jaddCompleteL", "jaddL", "jdblL", "jaddHrL", "jaddPre", "jaddPreZ", "jac", "jinfL", "mulA", "mv", "canon", "zmul", "dblA", "sumA"];
+let zero_facts ts = for ts (\t -> do { goal_insert_and_specialize canon_zero [t]; goal_insert_and_specialize is_zero_ok [t]; });
+lvadd_c <- for [0, 1, 2, 3, 4] (\c -> step (str_concat "fx_jadd_vartime adds, case " (show c)) (do {
+    one <- goal_intro "one"; p <- goal_intro "p"; q <- goal_intro "q"; a <- goal_intro "a"; b <- goal_intro "b";
+    zero_facts [{{ (jaddPre p q).4 }}, {{ (jaddPre p q).5 }}, {{ p.2 }}, {{ q.2 }}];
+    if eval_bool {{ (`c : [3]) == 2 \/ (`c : [3]) == 3 }} then do {
+        goal_insert_and_specialize jcomp_sel [p, q];
+        goal_insert_and_specialize jadd_sel [p, q];
+        goal_insert_and_specialize lcomp_ok [p, q, a, b];
+    } else return ();
+    if eval_bool {{ (`c : [3]) == 4 }} then do {
+        goal_insert_and_specialize hr_v [p, q, a, b];
+        goal_insert_and_specialize inf_rep [one, {{ gA }}];
+        goal_insert_and_specialize mul01 [{{ gA }}];
+    } else return ();
+    unfolding (concat lv_unfold ["lcomp", "jaddCompleteSel", "jaddSel", "hrV", "infRep", "mulA01"]);
+    w4_unint_z3 lv_unint;
+  }) {{ \one p q a b -> lvaddC one p q a b `c }});
+lvadd_ok <- step "fx_jadd_vartime adds every two points" (do {
+    one <- goal_intro "one"; p <- goal_intro "p"; q <- goal_intro "q"; a <- goal_intro "a"; b <- goal_intro "b";
+    for lvadd_c (\t -> goal_insert_and_specialize t [one, p, q, a, b]);
+    unfolding ["lvadd", "lvaddC", "caseV"];
+    w4_unint_z3 ["repL", "jaddVL", "addA", "jaddPre", "canon"];
+  }) {{ \one p q a b -> lvadd one p q a b }};
+
+// fx_jmadd_vartime's H and r1.
+mpre_zp <- step "fx_jmadd_vartime's H and r1 in Z p" (do {
+    p <- goal_intro "p"; q <- goal_intro "q";
+    let z1z1 = {{ fSqr p.2 }};
+    goal_insert_and_specialize sqr_f [{{ p.2 }}];
+    goal_insert_and_specialize mul_f [{{ q.0 }}, z1z1];
+    goal_insert_and_specialize mul_f [{{ p.2 }}, z1z1];
+    goal_insert_and_specialize mul_f [{{ q.1 }}, {{ fMul p.2 (fSqr p.2) }}];
+    goal_insert_and_specialize sub_f [{{ fMul q.0 (fSqr p.2) }}, {{ p.0 }}];
+    goal_insert_and_specialize sub_f [{{ fMul q.1 (fMul p.2 (fSqr p.2)) }}, {{ p.1 }}];
+    unfolding ["mpreZp", "ptCanon", "mulF", "sqrF", "subF"];
+    w4_unint_z3 ["fMul", "fSqr", "fSub", "zmul", "zsq", "zsub", "mv", "canon"];
+  }) {{ \p q -> mpreZp p q }};
+mpre_exact <- step "fx_jmadd_vartime's H and r1 on Jacobian coordinates" (do { unfolding ["mpreExact", "jac", "zmul", "zsq", "zsub"]; w4_unint_cvc5 []; })
+    {{ \x1 y1 z1 x2 y2 -> mpreExact x1 y1 z1 x2 y2 }};
+
+hr_eqm <- step "fx_jmadd_vartime's H and r1 as products" (do {
+    p <- goal_intro "p"; q <- goal_intro "q"; a <- goal_intro "a";
+    goal_insert_and_specialize mpre_zp [p, q];
+    goal_insert_and_specialize mpre_exact [{{ a.1 }}, {{ a.2 }}, {{ mv p.2 }}, {{ mv q.0 }}, {{ mv q.1 }}];
+    unfolding ["hrEqM", "mpreZp", "mpreExact", "repL", "repJ", "ptZ"];
+    w4_unint_z3 ["fMul", "fSqr", "fSub", "jac", "mv", "canon", "ptCanon", "zmul", "zsq", "zsub"];
+  }) {{ \p q a -> hrEqM p q a }};
+hr_m <- step "fx_jmadd_vartime's H and r1: x1 = x2, y1 = y2" (do {
+    p <- goal_intro "p"; q <- goal_intro "q"; a <- goal_intro "a";
+    let h = {{ fSub (fMul q.0 (fSqr p.2)) p.0 }};
+    let r1 = {{ fSub (fMul q.1 (fMul p.2 (fSqr p.2))) p.1 }};
+    goal_insert_and_specialize hr_eqm [p, q, a];
+    for [h, r1, {{ p.2 }}] (\t -> goal_insert_and_specialize canon_zero [t]);
+    goal_insert_and_specialize nz_z [{{ mv p.2 }}, {{ mv p.2 }}];
+    goal_insert_and_specialize nz_z [{{ zmul (mv p.2) (mv p.2) }}, {{ mv p.2 }}];
+    zero_prod_at {{ a.1 }} {{ mv q.0 }} {{ zmul (mv p.2) (mv p.2) }};
+    zero_prod_at {{ a.2 }} {{ mv q.1 }} {{ zmul (zmul (mv p.2) (mv p.2)) (mv p.2) }};
+    unfolding ["hrM", "hrEqM", "canonZero", "nzZ", "zeroProd1", "zeroProd2", "repL", "repJ", "ptCanon", "ptZ"];
+    w4_unint_z3 ["fMul", "fSqr", "fSub", "jac", "mv", "canon", "zmul"];
+  }) {{ \p q a -> hrM p q a }};
+// fx_jmadd_vartime, a case at a time (caseM): p at infinity gives q's
+// point (z = 1); H != 0, x1 != x2, fx_jmadd's formula; H = r1 = 0, p = q,
+// the doubling; H = 0 != r1, infinity.
+lvmadd_c <- for [0, 1, 2, 3] (\c -> step (str_concat "fx_jmadd_vartime adds, case " (show c)) (do {
+    one <- goal_intro "one"; p <- goal_intro "p"; q <- goal_intro "q"; a <- goal_intro "a";
+    let h = {{ fSub (fMul q.0 (fSqr p.2)) p.0 }};
+    let r1 = {{ fSub (fMul q.1 (fMul p.2 (fSqr p.2))) p.1 }};
+    zero_facts [h, r1, {{ p.2 }}];
+    goal_insert_and_specialize jac_one [{{ mv q.0 }}, {{ mv q.1 }}];
+    if eval_bool {{ (`c : [2]) >= 1 }} then goal_insert_and_specialize hr_m [p, q, a] else return ();
+    if eval_bool {{ (`c : [2]) == 1 }} then do {
+        goal_insert_and_specialize jmadd_sel [p, q];
+        goal_insert_and_specialize lmadd_ok [p, q, a];
+    } else return ();
+    if eval_bool {{ (`c : [2]) == 2 }} then goal_insert_and_specialize ldbl_ok [p, a] else return ();
+    if eval_bool {{ (`c : [2]) == 3 }} then do {
+        goal_insert_and_specialize inf_rep [one, {{ gA }}];
+        goal_insert_and_specialize mul01 [{{ gA }}];
+    } else return ();
+    unfolding ["lvmaddC", "caseM", "jmaddVL", "lmadd", "ldbl", "jmaddSel", "isZeroOK", "hrM", "canonZero",
+               "jacOne", "infRep", "mulA01", "inf", "repL", "repJ", "ptZ", "ptCanon", "addA"];
+    w4_unint_z3 ["jmaddL", "jdblL", "jmaddHrL", "fMul", "fSqr", "fSub", "jac", "jinfL", "mulA", "mv", "canon", "dblA", "sumA"];
+  }) {{ \one p q a -> lvmaddC one p q a `c }});
+lvmadd_ok <- step "fx_jmadd_vartime adds every point and an affine one" (do {
+    one <- goal_intro "one"; p <- goal_intro "p"; q <- goal_intro "q"; a <- goal_intro "a";
+    for lvmadd_c (\t -> goal_insert_and_specialize t [one, p, q, a]);
+    unfolding ["lvmadd", "lvmaddC", "caseM"];
+    w4_unint_z3 ["repL", "jmaddVL", "addA", "fMul", "fSqr", "fSub", "mv", "canon"];
+  }) {{ \one p q a -> lvmadd one p q a }};
+
+
+/* -- 2. the double multiplication in the group -------------------------------------- */
+
+g_ninf <- step "G is not at infinity" (do { unfolding ["gA"]; w4_unint_z3 []; }) {{ ~ gA.0 }};
+comb_range <- step "a comb column has four bits" (do { unfolding ["combBits", "combL", "ecBit"]; w4_unint_bitwuzla []; }) {{ \u1 i -> combBits u1 i }};
+
+// The doubling, skipped at infinity: [S]G is at infinity only for n | S,
+// and then [2 S]G is too.
+dbl_g <- step "a pass's doubling: [S]G to [2 S]G" (do {
+    acc <- goal_intro "acc"; s <- goal_intro "s";
+    zero_facts [{{ acc.2 }}];
+    goal_insert_and_specialize dbl_step [acc, s, {{ gA }}];
+    goal_insert g_on;
+    goal_insert g_ninf;
+    goal_insert_and_specialize order [{{ gA }}, s];
+    goal_insert_and_specialize order [{{ gA }}, {{ s + s }}];
+    unfolding ["dblG", "mulDbl", "dblStep", "orderN", "isZeroOK", "canonZero", "repL", "repJ", "ptZ", "ptCanon"];
+    w4_unint_z3 ["mulA", "jdblL", "mv", "canon", "jac", "proj", "onCurveA"];
+  }) {{ \acc s -> dblG acc s }};
+
+// The comb's column, for each of its values c: 0 (or past position 130)
+// leaves the point; otherwise the table's entry, [combV c]G, added by
+// fx_jmadd_vartime.
+comb_g <- for (eval_list {{ [0 .. 15] : [16][32] }}) (\c -> step (str_concat "a pass's comb column, value " (show (eval_int c))) (do {
+    one <- goal_intro "one"; tab <- goal_intro "tab"; u1 <- goal_intro "u1"; a1 <- goal_intro "a1"; i <- goal_intro "i"; t <- goal_intro "t";
+    goal_insert_and_specialize lvmadd_ok [one, a1, {{ tab @ combL u1 i }}, {{ mulA t gA }}];
+    goal_insert_and_specialize mults [{{ gA }}, t, {{ combV c }}];
+    goal_insert g_on;
+    unfolding ["combG", "mulComb", "cvI", "tabEnt", "lvmadd", "multiples"];
+    w4_unint_z3 ["repL", "jmaddVL", "mulA", "addA", "mv", "canon", "combL", "onCurveA"];
+  }) {{ \one tab u1 a1 i t -> combG one tab u1 a1 i t c }});
+
+// The NAF's digit, for each of its values v: 0 leaves the point; v > 0
+// adds odd multiple (v - 1) / 2, [v d]G; v < 0 its negation, [v d]G.
+let digits = [(0, false), (1, false), (3, false), (5, false), (7, false), (9, false), (11, false), (13, false), (15, false),
+              (1, true), (3, true), (5, true), (7, true), (9, true), (11, true), (13, true), (15, true)];
+naf_g <- for digits (\(av, neg) -> do {
+    let vt = if neg then {{ 0 - (`av : [8]) }} else {{ `av : [8] }};
+    let j = eval_int {{ if (`av : [8]) == 0 then 0 else ((`av : [8]) - 1) / 2 : [8] }};
+    step (str_concat "a pass's NAF digit, value " (str_concat (if neg then "-" else "") (show av))) (do {
+        one <- goal_intro "one"; odd <- goal_intro "odd"; naf <- goal_intro "naf"; a2 <- goal_intro "a2"; i <- goal_intro "i";
+        u <- goal_intro "u"; d <- goal_intro "d";
+        let m = {{ (2 * toInteger (`j : [3]) + 1) * d }};
+        if (if neg then false else eval_bool {{ (`av : [8]) != 0 }}) then do {
+            goal_insert_and_specialize lvadd_ok [one, a2, {{ odd @ ((sext (naf @ i) - 1) / 2 : [64]) }}, {{ mulA u gA }}, {{ mulA m gA }}];
+            goal_insert_and_specialize mults [{{ gA }}, u, m];
+        } else return ();
+        if neg then do {
+            let qn = {{ odd @ ((0 - sext (naf @ i) - 1) /$ 2 : [64]) }};
+            goal_insert_and_specialize lneg_ok [qn, {{ mulA m gA }}];
+            goal_insert_and_specialize neg_mul [m, {{ gA }}];
+            goal_insert_and_specialize lvadd_ok [one, a2, {{ negL qn }}, {{ mulA u gA }}, {{ mulA (negate m) gA }}];
+            goal_insert_and_specialize mults [{{ gA }}, u, {{ negate m }}];
+        } else return ();
+        goal_insert g_on;
+        unfolding ["nafG", "mulNaf", "wI", "oddAll", "oddEnt", "lvadd", "lneg", "negL", "negMul", "multiples", "digitOK"];
+        w4_unint_z3 ["repL", "jaddVL", "mulA", "addA", "negA", "fSub", "mv", "canon", "onCurveA"];
+      }) {{ \one odd naf a2 i u d -> nafG one odd naf a2 i u d vt }};
+});
+
+step_parts <- step "a pass is its three parts" (do { unfolding ["stepParts", "mul2Step", "mulNaf", "mulComb", "mulDbl"]; w4_unint_z3 ["jdblL", "jmaddVL", "jaddVL", "negL", "isZeroL", "combL"]; })
+    {{ \one tab u1 odd naf acc i -> stepParts one tab u1 odd naf acc i }};
+
+step_g <- step "a pass: [S]G to [2 S + c + w d]G" (do {
+    one <- goal_intro "one"; tab <- goal_intro "tab"; u1 <- goal_intro "u1"; odd <- goal_intro "odd"; naf <- goal_intro "naf";
+    acc <- goal_intro "acc"; i <- goal_intro "i"; s <- goal_intro "s"; d <- goal_intro "d";
+    let a1 = {{ mulDbl acc }};
+    let a2 = {{ mulComb one tab u1 (mulDbl acc) i }};
+    goal_insert_and_specialize dbl_g [acc, s];
+    for comb_g (\t -> goal_insert_and_specialize t [one, tab, u1, a1, i, {{ s + s }}]);
+    for naf_g (\t -> goal_insert_and_specialize t [one, odd, naf, a2, i, {{ s + s + cvI u1 i }}, d]);
+    goal_insert_and_specialize step_parts [one, tab, u1, odd, naf, acc, i];
+    goal_insert_and_specialize comb_range [u1, i];
+    unfolding ["stepG", "tabAll", "dblG", "combG", "nafG", "stepParts", "combBits", "digitOK"];
+    w4_unint_z3 ["repL", "mulA", "mulDbl", "mulComb", "mulNaf", "mul2Step", "cvI", "wI", "combL", "tabEnt", "oddAll", "mv", "canon"];
+  }) {{ \one tab u1 odd naf acc i s d -> stepG one tab u1 odd naf acc i s d }};
+
+
+/* -- the loop, a pass at a time ------------------------------------------------------- */
+
+let acc_unint = ["repL", "mulA", "mul2Step", "cvI", "wI", "tabAll", "oddAll", "digitOK", "mv", "canon", "jinfL"];
+acc_0 <- step "before the loop: infinity, [0]G" (do {
+    one <- goal_intro "one"; tab <- goal_intro "tab"; u1 <- goal_intro "u1"; odd <- goal_intro "odd"; naf <- goal_intro "naf"; d <- goal_intro "d";
+    goal_insert_and_specialize inf_rep [one, {{ gA }}];
+    unfolding ["mul2Ctx", "accG", "infRep"];
+    w4_unint_z3 acc_unint;
+  }) {{ \one tab u1 odd naf d -> mul2Ctx one tab odd naf d ==> accG one tab u1 odd naf d 0 }};
+let acc_step k prev = do {
+    let k1 = eval_int {{ `k + 1 : [10] }};
+    step (str_concat "after pass " (show k1)) (do {
+        one <- goal_intro "one"; tab <- goal_intro "tab"; u1 <- goal_intro "u1"; odd <- goal_intro "odd"; naf <- goal_intro "naf"; d <- goal_intro "d";
+        goal_insert_and_specialize prev [one, tab, u1, odd, naf, d];
+        goal_insert_and_specialize step_g [one, tab, u1, odd, naf, {{ mul2AccsG one tab u1 odd naf @ (`k : [10]) }}, {{ 521 - `k : [64] }},
+                                           {{ mul2S u1 naf d @ (`k : [10]) }}, d];
+        unfolding ["accG", "mul2Ctx", "stepG"];
+        w4_unint_z3 acc_unint;
+      }) {{ \one tab u1 odd naf d -> mul2Ctx one tab odd naf d ==> accG one tab u1 odd naf d `k1 }};
+};
+rec acc_chain ks prev = if null ks then return prev else do {
+    th <- acc_step (eval_int (head ks)) prev;
+    acc_chain (tail ks) th;
+};
+acc_522 <- acc_chain (eval_list {{ [0 .. 521] : [522][10] }}) acc_0;
+
+end_g <- step "after the loop: fx_from_jac's point" (do {
+    one <- goal_intro "one"; tab <- goal_intro "tab"; u1 <- goal_intro "u1"; odd <- goal_intro "odd"; naf <- goal_intro "naf"; d <- goal_intro "d";
+    goal_insert_and_specialize lfrom_ok [{{ mul2AccsG one tab u1 odd naf @ (522 : [10]) }}, {{ mulA (mul2S u1 naf d @ (522 : [10])) gA }}];
+    unfolding ["endG", "accG", "mul2P", "accsP", "lfrom"];
+    w4_unint_z3 ["repL", "repLP", "fromJacL", "mulA", "mul2Step", "jinfL", "cvI", "wI"];
+  }) {{ \one tab u1 odd naf d -> endG one tab u1 odd naf d }};
+
+/* -- the odd multiples ------------------------------------------------------------------ */
+
+odd_g <- step "the odd multiples: (2 j + 1) Q = [(2 j + 1) d]G" (do {
+    one <- goal_intro "one"; qq <- goal_intro "qq"; q <- goal_intro "q";
+    let qj = {{ toJacL qq }};
+    let d1 = {{ 1 * dlog q }};
+    goal_insert_and_specialize lto_ok [qq, q];
+    goal_insert_and_specialize cyc [q, {{ 1 : Integer }}];
+    goal_insert_and_specialize mul01 [q];
+    goal_insert_and_specialize dbl_step [qj, d1, {{ gA }}];
+    goal_insert g_on;
+    for (eval_list {{ [1 .. 7] : [7][3] }}) (\j -> do {
+        let jm = eval_int {{ j - 1 }};
+        let m = {{ (2 * toInteger (`jm : [3]) + 1) * dlog q }};
+        goal_insert_and_specialize lvadd_ok [one, {{ mul2Odd one (toJacL qq) @ (`jm : [3]) }}, {{ jdblL (toJacL qq) }}, {{ mulA m gA }}, {{ mulA (1 * dlog q + 1 * dlog q) gA }}];
+        goal_insert_and_specialize mults [{{ gA }}, m, {{ 1 * dlog q + 1 * dlog q }}];
+    });
+    unfolding ["oddG", "oddAll", "oddEnt", "lto", "lvadd", "multiples", "dblStep", "cyclic", "mulA01"];
+    w4_unint_z3 ["repL", "repLP", "mulA", "addA", "jaddVL", "jdblL", "toJacL", "canon", "onCurveA", "dlog"];
+  }) {{ \one qq q -> oddG one qq q }};
+
+
+/* -- the integers: S = A + B d, A = u1, B = u2 ------------------------------------------ */
+
+split_step <- step "S = A + B d: a pass's identity" (do { unfolding ["splitStep"]; w4_unint_z3 []; }) {{ \s a b c w d -> splitStep s a b c w d }};
+split_0 <- step "S = A + B d: before the loop" (do { unfolding ["mul2Split", "mul2S", "mul2A", "mul2B"]; w4_unint_z3 ["cvI", "wI"]; })
+    {{ \u1 naf d -> mul2Split u1 naf d 0 }};
+let split_k k prev = do {
+    let k1 = eval_int {{ `k + 1 : [10] }};
+    step (str_concat "S = A + B d: after pass " (show k1)) (do {
+        u1 <- goal_intro "u1"; naf <- goal_intro "naf"; d <- goal_intro "d";
+        goal_insert_and_specialize prev [u1, naf, d];
+        goal_insert_and_specialize split_step [{{ mul2S u1 naf d @ (`k : [10]) }}, {{ mul2A u1 @ (`k : [10]) }}, {{ mul2B naf @ (`k : [10]) }},
+                                               {{ cvI u1 (521 - `k) }}, {{ wI naf (521 - `k) }}, d];
+        unfolding ["mul2Split", "splitStep", "mul2S", "mul2A", "mul2B"];
+        w4_unint_z3 ["cvI", "wI"];
+      }) {{ \u1 naf d -> mul2Split u1 naf d `k1 }};
+};
+rec split_chain ks prev = if null ks then return prev else do { th <- split_k (eval_int (head ks)) prev; split_chain (tail ks) th; };
+split_522 <- split_chain (eval_list {{ [0 .. 521] : [522][10] }}) split_0;
+
+cv_bits <- for (eval_list {{ [0 .. 130] : [131][64] }}) (\i ->
+    step (str_concat "a comb column's value by the scalar's bits: " (show (eval_int i))) (do { unfolding ["cvBits", "cvI", "combV", "combL", "bI", "ecBit"]; w4_unint_z3 []; })
+        {{ \u1 -> cvBits u1 i }});
+cv_high <- step "no comb column past 130" (do { unfolding ["cvHigh", "cvI"]; w4_unint_z3 ["combV", "combL"]; }) {{ \u1 i -> cvHigh u1 i }};
+limb_bits <- for (eval_list {{ [0 .. 17] : [18][5] }}) (\k ->
+    step (str_concat "a limb's integer by its bits: " (show (eval_int k))) (do { unfolding ["limbBits", "bI", "ecBit", "ti"]; w4_unint_z3 []; }) {{ \s -> limbBits s k }});
+join_limbs <- step "the scalar's integer by its limbs" (do { unfolding ["joinLimbs", "scalarBits", "ti"]; w4_unint_z3 []; }) {{ \s -> joinLimbs s }};
+hi_zero <- step "the bits from 521 of a scalar below 2^521" (do { unfolding ["hiZero", "sSmall", "bI", "ecBit", "scalarBits"]; w4_unint_z3 []; }) {{ \s -> hiZero s }};
+comb_value <- step "the comb's columns weighted are u1, below 2^521" (do {
+    u1 <- goal_intro "u1";
+    for cv_bits (\t -> goal_insert_and_specialize t [u1]);
+    for (eval_list {{ [131 .. 521] : [391][64] }}) (\i -> goal_insert_and_specialize cv_high [u1, i]);
+    for limb_bits (\t -> goal_insert_and_specialize t [u1]);
+    goal_insert_and_specialize join_limbs [u1];
+    goal_insert_and_specialize hi_zero [u1];
+    unfolding ["combValue", "mul2A", "cvBits", "cvHigh", "limbBits", "joinLimbs", "hiZero"];
+    w4_unint_z3 ["cvI", "bI", "scalarBits", "ti", "sSmall"];
+  }) {{ \u1 -> combValue u1 }};
+naf_value <- cite "proofs/p521_wnaf_value.saw: the NAF's digits weighted are the scalar, below 2^521" (norm {{ \s -> nafValue s }});
+wnaf_sum <- cite "proofs/p521_wnaf.saw: the scan's digits sum to the scalar" (norm {{ \s -> sSmall s ==> wnafOK s (wnafSt s 522).2 }});
+
+/* -- the double multiplication in the group --------------------------------------------- */
+
+// The ends named, then composed with A, B and S as atoms.
+ends_split <- step "S = A + B d, the ends named" (do {
+    u1 <- goal_intro "u1"; naf <- goal_intro "naf"; d <- goal_intro "d";
+    goal_insert_and_specialize split_522 [u1, naf, d];
+    unfolding ["endsSplit", "sEnd", "aEnd", "bEnd", "mul2Split"];
+    w4_unint_z3 ["cvI", "wI"];
+  }) {{ \u1 naf d -> endsSplit u1 naf d }};
+split_cong <- step "S = A + B d with A and B known" (do { unfolding ["splitCong"]; w4_unint_z3 []; }) {{ \s a b d x y -> splitCong s a b d x y }};
+end_gs <- step "after the loop, the end named" (do {
+    one <- goal_intro "one"; tab <- goal_intro "tab"; u1 <- goal_intro "u1"; odd <- goal_intro "odd"; naf <- goal_intro "naf"; d <- goal_intro "d";
+    goal_insert_and_specialize end_g [one, tab, u1, odd, naf, d];
+    unfolding ["endGS", "endG", "sEnd"];
+    w4_unint_z3 ["accG", "repLP", "mul2P", "mulA", "cvI", "wI"];
+  }) {{ \one tab u1 odd naf d -> endGS one tab u1 odd naf d }};
+comb_end <- step "the comb's value, the end named" (do {
+    u1 <- goal_intro "u1"; goal_insert_and_specialize comb_value [u1];
+    unfolding ["combEnd", "aEnd", "combValue"]; w4_unint_z3 ["cvI", "scalarBits", "sSmall"];
+  }) {{ \u1 -> combEnd u1 }};
+naf_end <- step "the NAF's value, the end named" (do {
+    u2 <- goal_intro "u2"; goal_insert_and_specialize naf_value [u2];
+    unfolding ["nafEnd", "bEnd", "nafValue"]; simplify (cryptol_ss ()); w4_unint_z3 ["wI", "scalarBits", "wnafSt", "sSmall"];
+  }) (norm {{ \u2 -> nafEnd u2 }});
+
+mul2_group <- step "fx_mul2_jac_vartime is [u1]G + [u2]Q" (do {
+    one <- goal_intro "one"; tab <- goal_intro "tab"; u1 <- goal_intro "u1"; qq <- goal_intro "qq"; u2 <- goal_intro "u2"; q <- goal_intro "q";
+    let odd = {{ mul2Odd one (toJacL qq) }};
+    let naf = norm {{ (wnafSt u2 522).2 }};
+    let d = {{ dlog q }};
+    let a = {{ toInteger (scalarBits u1) }};
+    let b = {{ toInteger (scalarBits u2) }};
+    goal_insert_and_specialize odd_g [one, qq, q];
+    goal_insert_and_specialize wnaf_sum [u2];
+    goal_insert_and_specialize acc_522 [one, tab, u1, odd, naf, d];
+    goal_insert_and_specialize end_gs [one, tab, u1, odd, naf, d];
+    goal_insert_and_specialize ends_split [u1, naf, d];
+    goal_insert_and_specialize comb_end [u1];
+    goal_insert_and_specialize naf_end [u2];
+    goal_insert_and_specialize split_cong [{{ sEnd u1 (wnafSt u2 522).2 (dlog q) }}, {{ aEnd u1 }}, {{ bEnd (wnafSt u2 522).2 }}, d, a, b];
+    goal_insert_and_specialize cyc [q, b];
+    goal_insert_and_specialize mults [{{ gA }}, a, {{ toInteger (scalarBits u2) * dlog q }}];
+    goal_insert g_on;
+    unfolding ["mul2Group", "mul2Ctx", "tabAll", "wnafOK", "oddG", "endGS", "endsSplit", "splitCong", "combEnd", "nafEnd", "cyclic", "multiples"];
+    simplify (cryptol_ss ());
+    w4_unint_z3 ["repL", "repLP", "mulA", "addA", "mul2P", "accG", "mul2Odd", "toJacL", "tabEnt", "oddAll", "digitOK", "sumBelow",
+                 "sEnd", "aEnd", "bEnd", "scalarBits", "dlog", "onCurveA", "mv", "canon", "wnafSt", "sSmall"];
+  }) (norm {{ \one tab u1 qq u2 q -> mul2Group one tab u1 qq u2 q }});
+
+/* -- the verification against FIPS 186-5 -------------------------------------------------- */
+
+let ecdh_cite name goal = cite (str_concat "proofs/p521_ecdh_fips.saw: " name) goal;
+decode_ok <- ecdh_cite "ec_decode: SEC 1's point and verdict" {{ \s -> decodeOK s }};
+scalar_ok <- ecdh_cite "ec_scalar: 1 <= d < n, and d" {{ \sk -> scalarOK sk }};
+consts <- ecdh_cite "the curve's constants" {{ consts8 }};
+canon_8 <- ecdh_cite "eighteen limbs below p, paired" {{ \x -> canon8 x }};
+fmul_8 <- ecdh_cite "fmul in Z p" {{ \a b -> fmul8 a b }};
+to_mont_8 <- ecdh_cite "to_mont in Z p: a product by 1" {{ \x -> toMont8 x }};
+canon_eq_8 <- ecdh_cite "canonical eighteen limbs equal exactly when their elements are" {{ \a b -> canonEq8 a b }};
+ld_st <- ecdh_cite "load64 after store64" {{ \f -> ldSt f }};
+in_bytes <- ecdh_cite "limbs_from_be: the bytes' value" {{ \s -> inBytes s }};
+os2i_ti <- ecdh_cite "os2i is toInteger" {{ \b -> os2iTi b }};
+zero_ls <- ecdh_cite "zero's limbs" {{ zeroLS }};
+let ninv_cite name goal = cite (str_concat "proofs/p521_ninv.saw: " name) goal;
+n_pow <- ninv_cite "fx_pow at n - 2 is x^(n - 2) mod n" {{ \x -> nPowI x }};
+n_mul <- ninv_cite "nmul is a b mod n" {{ \a b -> nMulI a b }};
+
+// ec_x_is.
+x_inf <- step "ec_x_is: Z's limbs zero exactly at infinity" (do {
+    p <- goal_intro "p"; a <- goal_intro "a";
+    goal_insert_and_specialize ld_st [{{ p.2 }}];
+    goal_insert_and_specialize canon_zero [{{ p.2 }}];
+    goal_insert zero_ls;
+    unfolding ["xInf", "isZeroC", "repLP", "repP", "ptZ", "ptCanon", "ldSt", "canonZero", "zeroLS"];
+    w4_unint_z3 ["load64", "store64", "mv", "canon", "proj", "fz"];
+  }) {{ \p a -> xInf p a }};
+z_dist <- step "a product's difference" (do { unfolding ["zDist", "zmul"]; w4_unint_cvc5 []; }) {{ \x1 x2 w -> zDist x1 x2 w }};
+x_cmp <- step "ec_x_is: X = v Z exactly when x = v" (do {
+    p <- goal_intro "p"; a <- goal_intro "a"; v <- goal_intro "v";
+    let m = {{ fmulC (toMontC v) (store64 p.2) }};
+    let fv = {{ fz (load64 v) }};
+    goal_insert_and_specialize canon_8 [v];
+    goal_insert_and_specialize to_mont_8 [v];
+    goal_insert_and_specialize ld_st [{{ p.2 }}];
+    goal_insert_and_specialize ld_st [{{ p.0 }}];
+    goal_insert_and_specialize fmul_8 [{{ toMontC v }}, {{ store64 p.2 }}];
+    goal_insert_and_specialize canon_eq_8 [m, {{ store64 p.0 }}];
+    goal_insert_and_specialize mul_def [{{ a.1 }}, {{ mv p.2 }}];
+    goal_insert_and_specialize nz_z [{{ fz (load64 v) - a.1 }}, {{ mv p.2 }}];
+    goal_insert_and_specialize zero_prod1 [{{ a.1 }}, fv, {{ mv p.2 }}];
+    goal_insert_and_specialize zero_prod2 [{{ a.1 }}, fv, {{ mv p.2 }}];
+    goal_insert_and_specialize z_dist [{{ a.1 }}, fv, {{ mv p.2 }}];
+    unfolding ["xCmp", "eqC", "repLP", "repP", "ptZ", "ptCanon", "proj", "canon8", "toMont8", "fmul8", "canonEq8", "ldSt", "mulDef", "nzZ", "zeroProd1", "zeroProd2", "zDist"];
+    w4_unint_z3 ["load64", "store64", "fmulC", "toMontC", "mv", "canon", "fz", "zmul", "val32", "valN", "ti"];
+  }) {{ \p a v -> xCmp p a v }};
+fz_limbs <- step "eight limbs below p: their element" (do {
+    v <- goal_intro "v";
+    goal_insert_and_specialize canon_8 [v];
+    unfolding ["fzLimbs", "fz", "canon8"];
+    w4_unint_z3 ["load64", "val32", "valN", "ti", "canon"];
+  }) {{ \v -> fzLimbs v }};
+x_range <- step "the sum's x is below p" (do { unfolding ["xRange"]; w4_unint_z3 ["addA"]; }) {{ \a1 a2 -> xRange a1 a2 }};
+x_eq <- step "the sum's x, as an element and as an integer" (do { unfolding ["xEq"]; w4_unint_z3 ["addA"]; }) {{ \a1 a2 t -> xEq a1 a2 t }};
+let pv = {{ `P : Integer }};
+z257 <- step "zext 576 to 577" sbv {{ \(x : [576]) -> zextB`{576, 577} x }};
+c1_256 <- step "concatenation 1 576" sbv {{ \(x : [1]) (y : [576]) -> catB x y }};
+az256 <- step "zero-extended sum, 576" sbv {{ \(x : [576]) y -> addZ x y }};
+r1 <- step "range, 1 bit" sbv {{ \(x : [1]) -> rangeB x }};
+zero_32 <- step "zero, as a word and as an integer" sbv {{ \(x : [32]) -> (x == 0) == (ti x == 0) }};
+z1_32 <- step "zext 1 to 32" sbv {{ \(x : [1]) -> zextB`{1, 32} x }};
+val_split <- step "eight limbs of a word, joined" (do { unfolding ["val32"]; w4_unint_bitwuzla []; }) {{ \(w : [576]) -> val32 (reverse (split w)) == w }};
+add_c <- step "ct_add's sum and carry" (do {
+    a <- goal_intro "a"; b <- goal_intro "b";
+    goal_insert_and_specialize val_split [{{ drop`{1} (zext (val32 a) + zext (val32 b) : [577]) }}];
+    goal_insert_and_specialize z1_32 [{{ take`{1} (zext (val32 a) + zext (val32 b) : [577]) }}];
+    goal_insert_and_specialize zero_32 [{{ (addC a b).1 }}];
+    let s = {{ zext (val32 a) + zext (val32 b) : [577] }};
+    goal_insert_and_specialize az256 [{{ val32 a }}, {{ val32 b }}];
+    goal_insert_and_specialize c1_256 [{{ take`{1} (zext (val32 a) + zext (val32 b) : [577]) }}, {{ drop`{1} (zext (val32 a) + zext (val32 b) : [577]) }}];
+    goal_insert_and_specialize r1 [{{ take`{1} (zext (val32 a) + zext (val32 b) : [577]) }}];
+    unfolding ["addCVal", "addC", "addZ", "catB", "rangeB", "zextB"];
+    w4_unint_z3 ["val32", "ti"];
+  }) {{ \a b -> addCVal a b }};
+lt_p <- step "below p, as words and as integers" (do { unfolding ["ltPTi", "ltC", "pC", "val32", "ti"]; w4_unint_z3 []; }) {{ \a -> ltPTi a }};
+r256 <- step "range, 576 bits" sbv {{ \(x : [576]) -> rangeB x }};
+n_val <- step "n's limbs' value" (do { unfolding ["val32", "nC", "limbs32", "ti"]; w4_unint_z3 []; }) {{ ti (val32 nC) == `N }};
+let x_facts p a1 a2 r = do {
+    let a = {{ addA a1 a2 }};
+    let rn = {{ (addC r nC).0 }};
+    goal_insert_and_specialize x_inf [p, a];
+    goal_insert_and_specialize x_cmp [p, a, r];
+    goal_insert_and_specialize x_cmp [p, a, rn];
+    goal_insert_and_specialize fz_limbs [r];
+    goal_insert_and_specialize fz_limbs [rn];
+    goal_insert_and_specialize x_range [a1, a2];
+    goal_insert_and_specialize x_eq [a1, a2, {{ ti (val32 r) }}];
+    goal_insert_and_specialize x_eq [a1, a2, {{ ti (val32 (addC r nC).0) }}];
+    goal_insert_and_specialize add_c [r, {{ nC }}];
+    goal_insert_and_specialize lt_p [r];
+    goal_insert_and_specialize lt_p [rn];
+    goal_insert_and_specialize r256 [{{ val32 (addC r nC).0 }}];
+    goal_insert_and_specialize r256 [{{ val32 r }}];
+    goal_insert n_val;
+};
+let x_unfold = ["xInf", "xCmp", "fzLimbs", "xRange", "xEq", "addCVal", "ltPTi", "rangeB"];
+let x_unint = ["addA", "repLP", "isZeroC", "eqC", "fmulC", "toMontC", "store64", "load64", "fz", "val32", "ti", "addC"];
+x_br1 <- step "ec_x_is: X = r Z exactly when x = r" (do {
+    p <- goal_intro "p"; a1 <- goal_intro "a1"; a2 <- goal_intro "a2"; r <- goal_intro "r";
+    x_facts p a1 a2 r; unfolding (concat ["xBr1"] x_unfold); w4_unint_z3 x_unint;
+  }) {{ \p a1 a2 r -> xBr1 p a1 a2 r }};
+x_br2 <- step "ec_x_is: r + n below p, no carry" (do {
+    r <- goal_intro "r";
+    goal_insert_and_specialize add_c [r, {{ nC }}];
+    goal_insert_and_specialize lt_p [{{ (addC r nC).0 }}];
+    goal_insert_and_specialize r256 [{{ val32 (addC r nC).0 }}];
+    goal_insert n_val;
+    unfolding ["xBr2", "addCVal", "ltPTi", "rangeB"]; w4_unint_z3 x_unint;
+  }) {{ \r -> xBr2 r }};
+x_br3 <- step "ec_x_is: X = (r + n) Z exactly when x = r + n" (do {
+    p <- goal_intro "p"; a1 <- goal_intro "a1"; a2 <- goal_intro "a2"; r <- goal_intro "r";
+    x_facts p a1 a2 r; unfolding (concat ["xBr3"] x_unfold); w4_unint_z3 x_unint;
+  }) {{ \p a1 a2 r -> xBr3 p a1 a2 r }};
+x_is <- step "ec_x_is: false at infinity, else x mod n = r" (do {
+    p <- goal_intro "p"; a1 <- goal_intro "a1"; a2 <- goal_intro "a2"; r <- goal_intro "r";
+    goal_insert_and_specialize x_inf [p, {{ addA a1 a2 }}];
+    goal_insert_and_specialize x_br1 [p, a1, a2, r];
+    goal_insert_and_specialize x_br2 [r];
+    goal_insert_and_specialize x_br3 [p, a1, a2, r];
+    goal_insert_and_specialize x_range [a1, a2];
+    unfolding ["xIsOK", "xIsC", "xInf", "xBr1", "xBr2", "xBr3", "xRange"];
+    w4_unint_z3 x_unint;
+  }) {{ \p a1 a2 r -> xIsOK p a1 a2 r }};
+
+// The digest mod n.
+sub_add <- step "x - y + y without overflow" (w4_unint_bitwuzla []) {{ \(x : [576]) y -> x >= y ==> (zext (x - y) + zext y : [577]) == zext x }};
+sub_n <- step "x - n's value for x >= n" (do {
+    x <- goal_intro "x";
+    goal_insert_and_specialize sub_add [x, {{ val32 nC }}];
+    goal_insert n_val;
+    goal_insert_and_specialize az256 [{{ x - val32 nC }}, {{ val32 nC }}];
+    goal_insert_and_specialize z257 [x];
+    unfolding ["subNVal", "addZ", "zextB"];
+    w4_unint_z3 ["ti", "val32"];
+  }) {{ \x -> subNVal x }};
+ge_n <- step "at least n, as words and as integers" (do { unfolding ["geNTi", "val32", "nC", "ti"]; w4_unint_z3 []; }) {{ \x -> geNTi x }};
+nred_val <- step "nreduce's limbs" (do { unfolding ["nredVal", "nreduceC", "condSubN", "val32"]; w4_unint_bitwuzla []; }) {{ \x -> nredVal x }};
+in_bytes64 <- step "limbs_from_be: the 64 bytes' value" (do { unfolding ["inBytes64", "fromBe64", "val32"]; w4_unint_bitwuzla []; }) {{ \s -> inBytes64 s }};
+os2i_ti64 <- step "os2i is toInteger, 64 bytes" (do { unfolding ["os2iTi64", "os2i", "ti"]; w4_unint_z3 []; }) {{ \b -> os2iTi64 b }};
+dg_lt <- step "a 64-byte digest's word is below n" (do { unfolding ["dgLt", "val32", "nC"]; w4_unint_bitwuzla []; }) {{ \b -> dgLt b }};
+e_red <- step "ec_bits2int and nreduce: the digest mod n" (do {
+    dg <- goal_intro "dg";
+    goal_insert_and_specialize dg_lt [dg];
+    goal_insert_and_specialize nred_val [{{ fromBe64 dg }}];
+    goal_insert_and_specialize in_bytes64 [dg];
+    goal_insert_and_specialize os2i_ti64 [dg];
+    goal_insert_and_specialize sub_n [{{ zext (join dg) : [576] }}];
+    goal_insert_and_specialize ge_n [{{ zext (join dg) : [576] }}];
+    unfolding ["eRed", "bits2intC", "inBytes64", "os2iTi64", "subNVal", "geNTi", "nredVal", "dgLt"];
+    w4_unint_z3 ["ti", "os2i", "val32", "fromBe64", "nreduceC"];
+  }) {{ \dg -> eRed dg }};
+
+// The values mod n.
+n_consts <- step "ec_curve's n constants are P521Ninv.cry's" (do { unfolding ["nConstsEq"]; w4_unint_z3 []; }) {{ nConstsEq }};
+valn_load <- step "nine 64-bit limbs' value" (do { unfolding ["valNLoad", "valN", "load64", "val32", "ti"]; w4_unint_z3 []; }) {{ \x -> valNLoad x }};
+valn_store <- step "store64's value" (do {
+    f <- goal_intro "f";
+    goal_insert_and_specialize valn_load [{{ store64 f }}];
+    goal_insert_and_specialize ld_st [f];
+    unfolding ["valNStore", "valNLoad", "ldSt"];
+    w4_unint_z3 ["valN", "load64", "store64", "val32", "ti"];
+  }) {{ \f -> valNStore f }};
+pow_range <- step "x^(n - 2) mod n is below n" (do { unfolding ["powRange", "powMod", "bitStep", "modI"]; w4_unint_z3 ["yb"]; }) {{ \x -> powRange x }};
+mod_mul <- step "a factor mod n first" (do { unfolding ["modMulN", "modI"]; w4_unint_z3 []; }) {{ \a b -> modMulN a b }};
+decode_on <- step "a decoded key is on the curve, not at infinity" (do { unfolding ["decodeOn", "decodePoint"]; w4_unint_z3 ["onCurveA", "os2i"]; }) {{ \s -> decodeOn s }};
+tab_c <- for (eval_list {{ [1 .. 15] : [15][32] }}) (\c ->
+    step (str_concat "the comb's table, entry " (show (eval_int c))) (do { unfolding ["tabEnt", "combTabC"]; w4_unint_z3 []; })
+        {{ tabEnt (load64 oneM) (combTabC (load64 oneM)) c }});
+
+
+sb_val <- step "scalarBits is val32" (do { unfolding ["sbVal", "scalarBits", "val32", "ti"]; w4_unint_z3 []; }) {{ \x -> sbVal x }};
+
+// u1 and u2, mod n: through nmul's and fx_pow's values (P521Ninv.cry),
+// the products compared as terms (modCong).
+mod_cong <- step "products mod n of equal factors" (do { unfolding ["modCong"]; w4_unint_z3 []; }) {{ \a b x y -> modCong a b x y }};
+w_val <- step "ninv's value: s^(n - 2) mod n" (do {
+    sb <- goal_intro "sb";
+    let s = {{ (scalarC sb).0 }};
+    goal_insert_and_specialize scalar_ok [sb];
+    goal_insert_and_specialize sb_val [s];
+    goal_insert_and_specialize valn_load [s];
+    goal_insert n_consts;
+    goal_insert_and_specialize valn_store [{{ nPow (load64 (scalarC sb).0) nm2C (load64 r2nC) (load64 nC) n0i }}];
+    goal_insert_and_specialize n_pow [{{ load64 (scalarC sb).0 }}];
+    unfolding ["wVal", "ninvC", "scalarOK", "sbVal", "valNLoad", "valNStore", "nConstsEq", "nPowI"];
+    w4_unint_z3 ["scalarC", "os2i", "load64", "store64", "val32", "ti", "valN", "nPow", "powMod", "scalarBits"];
+  }) {{ \sb -> wVal sb }};
+nmul_val <- step "nmul's value: a b mod n" (do {
+    a <- goal_intro "a"; b <- goal_intro "b";
+    goal_insert_and_specialize valn_load [a];
+    goal_insert_and_specialize valn_load [b];
+    goal_insert n_consts;
+    goal_insert_and_specialize valn_store [{{ nMulC (load64 a) (load64 b) (load64 r2nC) (load64 nC) n0i }}];
+    goal_insert_and_specialize n_mul [{{ load64 a }}, {{ load64 b }}];
+    goal_insert_and_specialize mod_cong [{{ valN (load64 a) }}, {{ valN (load64 b) }}, {{ ti (val32 a) }}, {{ ti (val32 b) }}];
+    unfolding ["nmulVal", "nmulC", "valNLoad", "valNStore", "nConstsEq", "nMulI", "modCong", "modI"];
+    w4_unint_z3 ["load64", "store64", "val32", "ti", "valN", "nMulC"];
+  }) {{ \a b -> nmulVal a b }};
+let u_facts x xv sb = do {
+    let w = {{ ninvC (scalarC sb).0 }};
+    let pw = {{ powMod (os2i sb) nm2C `N }};
+    goal_insert_and_specialize sb_val [{{ nmulC x (ninvC (scalarC sb).0) }}];
+    goal_insert_and_specialize nmul_val [x, w];
+    goal_insert_and_specialize w_val [sb];
+    goal_insert_and_specialize pow_range [{{ os2i sb }}];
+    goal_insert_and_specialize mod_cong [{{ ti (val32 x) }}, {{ ti (val32 (ninvC (scalarC sb).0)) }}, xv, pw];
+};
+let u_unfold = ["sbVal", "nmulVal", "wVal", "powRange", "modCong", "modMulN", "modI", "scalarOK", "eRed"];
+let u_unint = ["scalarC", "nreduceC", "bits2intC", "ninvC", "nmulC", "os2i", "val32", "ti", "powMod", "scalarBits"];
+u1_val <- step "u1 = e w mod n" (do {
+    dg <- goal_intro "dg"; sb <- goal_intro "sb";
+    u_facts {{ nreduceC (bits2intC dg) }} {{ os2i dg % `N }} sb;
+    goal_insert_and_specialize e_red [dg];
+    goal_insert_and_specialize mod_mul [{{ os2i dg }}, {{ powMod (os2i sb) nm2C `N }}];
+    unfolding (concat ["u1Val"] u_unfold);
+    w4_unint_z3 u_unint;
+  }) {{ \dg sb -> u1Val dg sb }};
+u2_val <- step "u2 = r w mod n" (do {
+    rb <- goal_intro "rb"; sb <- goal_intro "sb";
+    u_facts {{ (scalarC rb).0 }} {{ os2i rb }} sb;
+    goal_insert_and_specialize scalar_ok [rb];
+    goal_insert_and_specialize sb_val [{{ (scalarC rb).0 }}];
+    unfolding (concat ["u2Val"] u_unfold);
+    w4_unint_z3 u_unint;
+  }) {{ \rb sb -> u2Val rb sb }};
+
+small_n <- step "a scalar below n is below 2^521" (do { unfolding ["smallN", "sSmall"]; w4_unint_z3 ["scalarBits"]; }) {{ \s -> smallN s }};
+mod_lt <- step "a residue mod n is below n" (do { unfolding ["modLt"]; w4_unint_z3 []; }) {{ \a -> modLt a }};
+let small_unint = ["sSmall", "scalarC", "nreduceC", "bits2intC", "ninvC", "nmulC", "os2i", "powMod", "scalarBits"];
+u1_small <- step "u1 is below 2^521" (do {
+    dg <- goal_intro "dg"; sb <- goal_intro "sb";
+    goal_insert_and_specialize u1_val [dg, sb];
+    goal_insert_and_specialize small_n [{{ nmulC (nreduceC (bits2intC dg)) (ninvC (scalarC sb).0) }}];
+    goal_insert_and_specialize mod_lt [{{ os2i dg * powMod (os2i sb) nm2C `N }}];
+    unfolding ["u1Small", "u1Val", "smallN", "modLt"];
+    w4_unint_z3 small_unint;
+  }) {{ \dg sb -> u1Small dg sb }};
+u2_small <- step "u2 is below 2^521" (do {
+    rb <- goal_intro "rb"; sb <- goal_intro "sb";
+    goal_insert_and_specialize u2_val [rb, sb];
+    goal_insert_and_specialize small_n [{{ nmulC (scalarC rb).0 (ninvC (scalarC sb).0) }}];
+    goal_insert_and_specialize mod_lt [{{ os2i rb * powMod (os2i sb) nm2C `N }}];
+    unfolding ["u2Small", "u2Val", "smallN", "modLt"];
+    w4_unint_z3 small_unint;
+  }) {{ \rb sb -> u2Small rb sb }};
+verify_fips <- step "ecdsa_verify_digest's form is FIPS 186-5's ECDSA verification" (do {
+    pk <- goal_intro "pk"; dg <- goal_intro "dg"; sig <- goal_intro "sig";
+    let rb = {{ take`{66} sig : [66][8] }};
+    let sb = {{ drop`{66} sig : [66][8] }};
+    let qa = {{ (decodePoint pk).1 }};
+    let qq = {{ (load64 (decodeC pk).0.0, load64 (decodeC pk).0.1, load64 (decodeC pk).0.2) }};
+    let r = {{ (scalarC (take`{66} sig : [66][8])).0 }};
+    let one = {{ load64 oneM }};
+    let u1 = {{ nmulC (nreduceC (bits2intC dg)) (ninvC (scalarC (drop`{66} sig : [66][8])).0) }};
+    let u2 = {{ nmulC (scalarC (take`{66} sig : [66][8])).0 (ninvC (scalarC (drop`{66} sig : [66][8])).0) }};
+    goal_insert_and_specialize decode_ok [pk];
+    goal_insert_and_specialize decode_on [pk];
+    goal_insert_and_specialize scalar_ok [rb];
+    goal_insert_and_specialize scalar_ok [sb];
+    goal_insert_and_specialize sb_val [r];
+    goal_insert consts;
+    for tab_c (\t -> goal_insert t);
+    goal_insert_and_specialize u1_val [dg, sb];
+    goal_insert_and_specialize u2_val [rb, sb];
+    goal_insert_and_specialize u1_small [dg, sb];
+    goal_insert_and_specialize u2_small [rb, sb];
+    goal_insert_and_specialize mul2_group [one, {{ combTabC (load64 oneM) }}, u1, qq, u2, qa];
+    goal_insert_and_specialize x_is [{{ mul2P (load64 oneM) (combTabC (load64 oneM)) (nmulC (nreduceC (bits2intC dg)) (ninvC (scalarC (drop`{66} sig : [66][8])).0)) (mul2Odd (load64 oneM) (toJacL (load64 (decodeC pk).0.0, load64 (decodeC pk).0.1, load64 (decodeC pk).0.2))) (wnafSt (nmulC (scalarC (take`{66} sig : [66][8])).0 (ninvC (scalarC (drop`{66} sig : [66][8])).0)) 522).2 }},
+                                     {{ mulA (toInteger (scalarBits (nmulC (nreduceC (bits2intC dg)) (ninvC (scalarC (drop`{66} sig : [66][8])).0)))) gA }},
+                                     {{ mulA (toInteger (scalarBits (nmulC (scalarC (take`{66} sig : [66][8])).0 (ninvC (scalarC (drop`{66} sig : [66][8])).0)))) (decodePoint pk).1 }}, r];
+    unfolding ["verifyFips", "verifyC", "verifySpec", "powModN", "mul2C", "decodeOK", "decodeOn", "scalarOK", "sbVal", "consts8", "mul2Group", "xIsOK", "u1Val", "u2Val", "u1Small", "u2Small"];
+    simplify (cryptol_ss ());
+    w4_unint_z3 ["decodeC", "decodePoint", "scalarC", "nreduceC", "bits2intC", "ninvC", "nmulC", "os2i", "load64", "store64", "val32", "ti",
+                 "powMod", "mul2P", "mul2Odd", "toJacL", "combTabC", "wnafSt", "repLP", "addA", "mulA", "xIsC", "onCurveA", "tabEnt", "mv", "canon",
+                 "scalarBits", "fz", "sSmall"];
+  }) {{ \pk dg sig -> verifyFips pk dg sig }};
+
+print "Proved: ecdsa_verify_digest's form on P-521 (verifyC, as proofs/p521_ecdsa.saw proves the C computes it) is FIPS 186-5's ECDSA signature verification (verifySpec) for every public key, digest and signature; admitting P521Ec.cry's multiples (the group law's associativity), orderN (the group's order n) and cyclic (Q = [dlog Q]G for every point), with the cited theorems of the other proofs";

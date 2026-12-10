@@ -1,0 +1,121 @@
+/*
+ * P-521 ECDSA signing as FIPS 186-5 §6.4.1 defines it, with the per-message
+ * secret k from RFC 6979 §3.2's HMAC-DRBG (HMAC-SHA-512: cryptol-specs'
+ * HMAC_SHA512, as SHA512Hash.cry's specHmac512 names it), on a 64-byte
+ * digest h (SHA-512's) and a private key d, 1 <= d <= n - 1.
+ * P384EcdsaSign.cry's forms at P-521's sizes, which change the DRBG's
+ * shape:
+ *
+ * RFC 6979 at qlen = 521, hlen = 512, rlen = 528 (66 bytes): int2octets
+ * and bits2octets make 66 bytes; K and V are 64 bytes; the digest's 512
+ * bits are fewer than qlen, so bits2int(h) is its integer; and a
+ * candidate takes two HMAC blocks, T = V1 || V2 with V1 = HMAC_K(V), V2 =
+ * HMAC_K(V1) (1024 bits, the first tlen >= qlen), k = bits2int(T), T's
+ * leftmost 521 bits. The DRBG's state (K, V) is seeded from d and h (§3.2
+ * steps b-g); each try (step h) makes T, takes k, and signs with it
+ * unless k is not in [1, n - 1] (RFC 6979) or r = 0 or s = 0 (FIPS
+ * 186-5); a refused try reseeds from the last block (K = HMAC_K(V2 ||
+ * 0x00), V = HMAC_K(V2)) and the next try follows from the new state. The
+ * signature is the first try's that is not refused: signFrom, the loop of
+ * step h on the state (K, V), which need not end, written as the fixpoint
+ * of its step (signFrom = signStep signFrom) as P-384's is.
+ *
+ * k^-1 mod n is k^(n - 2) mod n (MontExpProof.cry's powMod), as in
+ * P521Ecdsa.cry's verifySpec: for n prime (proofs/p521_prime.saw) it is the
+ * inverse (Fermat).
+ *
+ * This file is evaluated on RFC 6979 A.2.7's signatures and nonces
+ * (P521EcdsaCheck.cry); goose-crypto's ecdsa_sign_digest_into on P-521 is
+ * not yet proved against it.
+ */
+module P521EcdsaSign where
+
+import P521Ec
+import P521Ecdh (os2i)
+import P521Curve (nm2C)
+import MontExpProof (powMod)
+import SHA512Hash (specHmac512)
+
+type St = ([64][8], [64][8])
+
+// HMAC-SHA-512: cryptol-specs' HMAC_SHA512 hmac (specHmac512 is it, by
+// name, in the one module that instantiates it).
+hmac : {k, n} (fin k, 128 >= k, fin n, 60 >= width n) => [k][8] -> [n][8] -> [64][8]
+hmac key msg = specHmac512 key msg
+
+// int2octets (RFC 6979 §2.3.3) at rlen = 528; bits2octets (§2.3.4) of a
+// 64-byte digest (bits2int: its integer).
+int2octets : Integer -> [66][8]
+int2octets x = split (fromInteger x)
+
+bits2octets : [64][8] -> [66][8]
+bits2octets h = int2octets (os2i h % `N)
+
+// §3.2 b-g: V = 0x01..., K = 0x00..., two rounds of K = HMAC_K(V || round
+// || int2octets(d) || bits2octets(h)), V = HMAC_K(V).
+seedRound : [66][8] -> [66][8] -> St -> [8] -> St
+seedRound x h1 (k, v) b = (k', hmac k' v)
+  where k' = hmac k (v # [b] # x # h1)
+
+seed : Integer -> [64][8] -> St
+seed d h = seedRound x h1 (seedRound x h1 (zero, repeat 0x01) 0x00) 0x01
+  where
+    x = int2octets d
+    h1 = bits2octets h
+
+// §3.2 h: a candidate's two blocks, V1 = HMAC_K(V) and V2 = HMAC_K(V1),
+// and k = bits2int(V1 || V2), the leftmost 521 of the 1024 bits; a
+// refused one's reseed, K = HMAC_K(V2 || 0x00), V = HMAC_K(V2).
+candV : St -> ([64][8], [64][8])
+candV (k, v) = (v1, hmac k v1)
+  where v1 = hmac k v
+
+bits2int : [128][8] -> Integer
+bits2int t = toInteger (take`{521} (join t))
+
+reseed : St -> St
+reseed (k, v) = (k', hmac k' v2)
+  where
+    (_, v2) = candV (k, v)
+    k' = hmac k (v2 # [0x00])
+
+// A try with candidate k: FIPS 186-5 §6.4.1 steps 3-11 on e = bits2int(h)
+// (the digest's integer). Refused unless 1 <= k <= n - 1, r != 0 and s != 0.
+signWith : Integer -> [64][8] -> Integer -> (Bit, Integer, Integer)
+signWith d h k = (ok, r, s)
+  where
+    e = os2i h
+    rr = mulA k gA
+    r = fromZ rr.1 % `N
+    s = (powMod k nm2C `N * (e + r * d)) % `N
+    ok = 1 <= k /\ k < `N /\ r != 0 /\ s != 0
+
+// The try from the state st, with its candidate k.
+nonceOf : St -> Integer
+nonceOf st = bits2int (v.0 # v.1)
+  where v = candV st
+
+tryWith : Integer -> [64][8] -> St -> (Bit, Integer, Integer)
+tryWith d h st = signWith d h (nonceOf st)
+
+// Step h from the state st: the signature r || s (66 bytes each) of its
+// try, or the loop again from the reseeded state.
+signStep : (Integer -> [64][8] -> St -> [132][8]) -> Integer -> [64][8] -> St -> [132][8]
+signStep self d h st = if t.0 then int2octets t.1 # int2octets t.2 else self d h (reseed st)
+  where t = tryWith d h st
+
+signFrom : Integer -> [64][8] -> St -> [132][8]
+signFrom = signStep signFrom
+
+signSpec : Integer -> [64][8] -> [132][8]
+signSpec d h = signFrom d h (seed d h)
+
+// RFC 6979's k for (d, h): the first try's candidate not refused.
+nonceStep : (Integer -> [64][8] -> St -> Integer) -> Integer -> [64][8] -> St -> Integer
+nonceStep self d h st = if (tryWith d h st).0 then nonceOf st else self d h (reseed st)
+
+nonceFrom : Integer -> [64][8] -> St -> Integer
+nonceFrom = nonceStep nonceFrom
+
+nonceSpec : Integer -> [64][8] -> Integer
+nonceSpec d h = nonceFrom d h (seed d h)

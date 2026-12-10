@@ -1,0 +1,41 @@
+/*
+ * P521Ecdh.cry's ecdhSpec and the C's form ecdhC evaluated on RFC 5903
+ * §8.3's P-521 exchange and on keys both must refuse. Tests, not proofs.
+ * Run:
+ *
+ *   cd specs && CRYPTOLPATH=.:cryptol-specs cryptol -b P521EcdhCheck.icry
+ */
+module P521EcdhCheck where
+
+import P521Ecdh
+
+// RFC 5903 §8.3: i, g^r and g^ir's x.
+skI : [66][8]
+skI = split 0x0037ade9319a89f4dabdb3ef411aaccca5123c61acab57b5393dce47608172a095aa85a30fe1c2952c6771d937ba9777f5957b2639bab072462f68c27a57382d4a52
+
+peerR : [133][8]
+peerR = [4] # split 0x00d0b3975ac4b799f5bea16d5e13e9af971d5e9b984c9f39728b5e5739735a219b97c356436adc6e95bb0352f6be64a6c2912d4ef2d0433ced2b6171640012d9460f
+            # split 0x015c68226383956e3bd066e797b623c27ce0eac2f551a10c2c724d9852077b87220b6536c5c408a1d2aebb8e86d678ae49cb57091f4732296579ab44fcd17f0fc56a
+
+zIR : [66][8]
+zIR = split 0x01144c7d79ae6956bc8edb8e7c787c4521cb086fa64407f97894e5e6b2d79b04d1427e73ca4baa240a34786859810c06b3c715a3a8cc3151f2bee417996d19f3ddea
+
+out0 : [66][8]
+out0 = repeat 0xaa
+
+specVector : Bit
+specVector = ecdhSpec skI peerR == (True, zIR)
+
+cVector : Bit
+cVector = ecdhC skI peerR out0 == (True, zIR)
+
+// Refused: another prefix, x = p, a point off the curve, d = 0, d = n.
+bad : [5]([66][8], [133][8])
+bad = [ (skI, [2] # drop`{1} peerR),
+        (skI, [4] # split 0x01ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff # drop`{67} peerR),
+        (skI, update peerR 132 (peerR @ 132 ^ 1)),
+        (zero, peerR),
+        (split 0x01fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffa51868783bf2f966b7fcc0148f709a5d03bb5c9b8899c47aebb6fb71e91386409, peerR) ]
+
+refused : Bit
+refused = and [ ecdhSpec sk pk == (False, zero) /\ ecdhC sk pk out0 == (False, out0) | (sk, pk) <- bad ]

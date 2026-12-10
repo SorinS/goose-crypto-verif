@@ -1,0 +1,345 @@
+// P-521 ECDH at the Cryptol level: specs/P521Ecdh.cry's ecdhC (what
+// proofs/p521_ecdh.saw proves goose-crypto's ecdh_shared_into computes)
+// is SEC 1 v2 §3.3.1's ECDH primitive, NIST SP 800-56A rev. 3 §5.7.1.2's
+// ECC CDH, with the peer key's partial validation (SP 800-56A
+// §5.6.2.3.4: SEC 1 §2.3.4's uncompressed encoding of a point of the
+// curve, coordinates below p) and the private key's range check
+// (ecdhSpec): it succeeds exactly when the primitive does, with the
+// primitive's shared secret in out, and leaves out as it was otherwise
+// (ecdhOK), for every 66-byte private key and 133-byte peer key.
+// proofs/p256_ecdh_fips.saw's proof at P-521's sizes, as P-384's: 66
+// bytes are the low 528 bits of the limbs' 576, the field elements are in
+// plain form (R = 1: to_mont and from_mont are products by 1), and
+// fx_mul_jac's theorem takes a scalar below 2^521, which one below n is.
+//
+// The route: the byte conversions are the octet strings' integers; the
+// limbs' field operations are Z p's (the field theorems, cited); the
+// curve check on Montgomery limbs is the curve's equation; the decoded
+// point stands for SEC 1's in EcPoint's coordinates; fx_mul_jac's limb
+// form returns [d]Q (proofs/p521_smul.saw, cited); ec_affine's inversion
+// is x^(p - 2) (proofs/p521_pow.saw, cited), which fermat makes the
+// inverse.
+//
+// A coordinate's check is cvc5's (What4's): at P-521's p z3, What4's or
+// SBV's, stalls on fromInteger into Z p of the limbs' values.
+//
+// ADMITTED as in p521_smul.saw: fermat (P521Ec.cry). The scalar
+// multiplication's theorem rests on its three admits.
+
+enable_experimental;
+import "../specs/Poly1305Proof.cry" (ti);
+import "../specs/MontProof.cry" (valN);
+import "../specs/EcLimbs.cry";
+import "../specs/EcProof.cry" (valJoin);
+import "../specs/P521Limbs.cry";
+import "../specs/P521Proof.cry";
+import "../specs/P521Point.cry";
+import "../specs/P521Group.cry";
+import "../specs/P521Pow.cry";
+import "../specs/P521Mul.cry";
+import "../specs/P521Ec.cry";
+import "../specs/P521Smul.cry";
+import "../specs/P521Ecdh.cry";
+
+let step name tac goal = do { print (str_concat "-- " name); time (prove_print tac goal); };
+let cite file goal = prove_print (admit file) goal;
+
+fer <- prove_print (admit "P521Ec.cry's fermat, x x^(p - 2) = 1 for x != 0 (Fermat's little theorem; p prime, P521Prime.cry): ADMITTED") {{ \x -> fermat x }};
+
+/* -- cited ---------------------------------------------------------------------------- */
+
+mul_f <- cite "proofs/p521_point.saw: fxm in Z p" {{ \a b -> mulF a b }};
+add_f <- cite "proofs/p521_point.saw: fxa in Z p" {{ \a b -> addF a b }};
+fz_zero <- cite "proofs/p521_point.saw: a value in Z p, 0" {{ \f -> fzZero f }};
+fz_zero_limbs <- cite "proofs/p521_point.saw: 0 in Z p, 0's limbs" {{ \f -> fzZeroLimbs f }};
+z_back <- cite "proofs/p521_point.saw: R^-1 R" {{ \x -> zBack x }};
+val_join <- cite "proofs/p521_proof.saw: nine limbs' value" {{ \(f : [9][64]) -> valJoin f }};
+z_from <- cite "proofs/p521_proof.saw: fromZ below p" {{ \a -> zFrom a }};
+mul_one <- cite "proofs/p521_pow.saw: a product by 1" {{ \x -> mulOne x }};
+pow_inv <- cite "proofs/p521_pow.saw: e = p - 2: x^e" {{ \x -> powValue`{KInv} invE x }};
+mul_jac_ok <- cite "proofs/p521_smul.saw: fx_mul_jac's limb form computes [s]P" {{ \one s pp p -> mulJacOK one s pp p }};
+
+/* -- bytes and limbs ------------------------------------------------------------------ */
+
+let bw = w4_unint_bitwuzla [];
+in_bytes <- step "limbs_from_be: the bytes' value" (do { unfolding ["inBytes", "fromBe66", "val32"]; bw; }) {{ \s -> inBytes s }};
+out_bytes <- step "be_from_limbs: the value's bytes" (do { unfolding ["outBytes", "toBe66", "val32"]; bw; }) {{ \x -> outBytes x }};
+ld_st <- step "load64 after store64" (do { unfolding ["ldSt", "load64", "store64"]; bw; }) {{ \f -> ldSt f }};
+st_ld <- step "store64 after load64" (do { unfolding ["stLd", "load64", "store64"]; bw; }) {{ \x -> stLd x }};
+load_join <- step "load64's limbs joined" (do { unfolding ["loadJoin", "load64", "val32"]; bw; }) {{ \x -> loadJoin x }};
+lt_ti <- step "below p, as words and as integers" (do { unfolding ["ltTi", "ti"]; w4_unint_z3 []; }) {{ \x -> ltTi x }};
+canon_8 <- step "eighteen limbs below p, paired" (do {
+    x <- goal_intro "x";
+    goal_insert_and_specialize load_join [x];
+    goal_insert_and_specialize val_join [{{ load64 x }}];
+    goal_insert_and_specialize lt_ti [{{ val32 x }}];
+    unfolding ["canon8", "loadJoin", "valJoin", "ltTi", "canon"];
+    w4_unint_z3 ["valN", "load64", "ti", "val32"];
+  }) {{ \x -> canon8 x }};
+consts <- step "the curve's constants" (do { unfolding ["consts8"]; w4_unint_z3 []; }) {{ consts8 }};
+fadd_eq <- step "fadd is fx_add_mod" (do { unfolding ["faddEq", "faddC", "fAdd", "fxAdd", "load64", "store64", "val32"]; bw; }) {{ \a b -> faddEq a b }};
+
+/* -- the operations in Z p ------------------------------------------------------------ */
+
+let z_unint = ["p521Mul", "fxAdd", "mv", "fz", "canon", "load64", "store64", "zmul", "zadd", "valN"];
+fmul_8 <- step "fmul in Z p" (do {
+    a <- goal_intro "a"; b <- goal_intro "b";
+    goal_insert_and_specialize mul_f [{{ load64 a }}, {{ load64 b }}];
+    goal_insert_and_specialize ld_st [{{ p521Mul (load64 a) (load64 b) }}];
+    unfolding ["fmul8", "fmulC", "mulF", "fMul", "ldSt"];
+    w4_unint_z3 z_unint;
+  }) {{ \a b -> fmul8 a b }};
+fadd_8 <- step "fadd in Z p" (do {
+    a <- goal_intro "a"; b <- goal_intro "b";
+    goal_insert_and_specialize fadd_eq [a, b];
+    goal_insert_and_specialize canon_8 [a];
+    goal_insert_and_specialize canon_8 [b];
+    goal_insert_and_specialize add_f [{{ load64 a }}, {{ load64 b }}];
+    goal_insert_and_specialize ld_st [{{ fAdd (load64 a) (load64 b) }}];
+    unfolding ["fadd8", "faddEq", "addF", "ldSt", "canon8"];
+    w4_unint_z3 (concat z_unint ["faddC", "fAdd", "val32", "ti"]);
+  }) {{ \a b -> fadd8 a b }};
+mv_is_fz <- step "mv is fz (R = 1)" (do { unfolding ["mvIsFz", "mv", "zr"]; w4_unint_z3 ["fz"]; }) {{ \f -> mvIsFz f }};
+to_mont_8 <- step "to_mont in Z p: a product by 1" (do {
+    x <- goal_intro "x";
+    goal_insert consts;
+    goal_insert_and_specialize mul_one [{{ load64 x }}];
+    goal_insert_and_specialize mv_is_fz [{{ p521Mul (load64 x) oneL }}];
+    goal_insert_and_specialize ld_st [{{ p521Mul (load64 x) oneL }}];
+    unfolding ["toMont8", "toMontC", "fmulC", "consts8", "mulOne", "mvIsFz", "ldSt"];
+    w4_unint_z3 z_unint;
+  }) {{ \x -> toMont8 x }};
+from_mont_8 <- step "from_mont in Z p: a product by 1" (do {
+    x <- goal_intro "x";
+    goal_insert consts;
+    goal_insert_and_specialize mul_one [{{ load64 x }}];
+    goal_insert_and_specialize mv_is_fz [{{ load64 x }}];
+    goal_insert_and_specialize ld_st [{{ p521Mul (load64 x) oneL }}];
+    unfolding ["fromMont8", "fromMontC", "fmulC", "consts8", "mulOne", "mvIsFz", "ldSt"];
+    w4_unint_z3 z_unint;
+  }) {{ \x -> fromMont8 x }};
+
+// Canonical limbs: equal exactly when their elements are; fromZ is the
+// value.
+fz_val <- step "fromZ of a canonical element" (do {
+    f <- goal_intro "f";
+    goal_insert_and_specialize val_join [f];
+    goal_insert_and_specialize z_from [{{ valN f }}];
+    unfolding ["fzVal", "fz", "valJoin", "zFrom", "canon", "ti"];
+    w4_unint_z3 ["valN"];
+  }) {{ \f -> fzVal f }};
+ti_inj <- step "toInteger is one-to-one" (do { unfolding ["tiInj", "ti"]; w4_unint_z3 []; }) {{ \x y -> tiInj x y }};
+fz_mv <- step "fz from mv" (do {
+    f <- goal_intro "f";
+    goal_insert_and_specialize z_back [{{ fz f }}];
+    unfolding ["fzMv", "zBack", "mv", "timesR"];
+    w4_unint_z3 ["zr", "fz"];
+  }) {{ \f -> fzMv f }};
+mv_fz <- step "equal elements, equal values in Z p" (do {
+    f <- goal_intro "f"; g <- goal_intro "g";
+    goal_insert_and_specialize fz_mv [f]; goal_insert_and_specialize fz_mv [g];
+    unfolding ["mvFz", "fzMv"]; w4_unint_z3 ["mv", "fz", "timesR"];
+  }) {{ \f g -> mvFz f g }};
+fz_val_eq <- step "equal canonical values in Z p, equal values" (do {
+    f <- goal_intro "f"; g <- goal_intro "g";
+    goal_insert_and_specialize fz_val [f]; goal_insert_and_specialize fz_val [g];
+    unfolding ["fzValEq", "fzVal"]; w4_unint_z3 ["fz", "valN", "canon"];
+  }) {{ \f g -> fzValEq f g }};
+val_eq <- step "equal values, equal limbs" (do {
+    f <- goal_intro "f"; g <- goal_intro "g";
+    goal_insert_and_specialize val_join [f]; goal_insert_and_specialize val_join [g];
+    goal_insert_and_specialize ti_inj [{{ join (reverse f) }}, {{ join (reverse g) }}];
+    unfolding ["valEq", "valJoin", "tiInj"]; w4_unint_z3 ["valN", "ti"];
+  }) {{ \f g -> valEq f g }};
+canon_eq <- step "canonical limbs equal exactly when their elements are" (do {
+    f <- goal_intro "f"; g <- goal_intro "g";
+    goal_insert_and_specialize mv_fz [f, g];
+    goal_insert_and_specialize fz_val_eq [f, g];
+    goal_insert_and_specialize val_eq [f, g];
+    unfolding ["canonEq", "mvFz", "fzValEq", "valEq"];
+    w4_unint_z3 ["mv", "fz", "valN", "canon"];
+  }) {{ \f g -> canonEq f g }};
+canon_eq_8 <- step "canonical eighteen limbs equal exactly when their elements are" (do {
+    a <- goal_intro "a"; b <- goal_intro "b";
+    goal_insert_and_specialize canon_eq [{{ load64 a }}, {{ load64 b }}];
+    goal_insert_and_specialize st_ld [a];
+    goal_insert_and_specialize st_ld [b];
+    unfolding ["canonEq8", "canonEq", "stLd"];
+    w4_unint_z3 ["load64", "store64", "mv", "canon"];
+  }) {{ \a b -> canonEq8 a b }};
+
+
+/* -- the curve's equation, the key checks ----------------------------------------- */
+
+proj_one <- step "proj at z = 1" (do { unfolding ["projOne", "proj"]; w4_unint_z3 []; }) {{ \x y -> projOne x y }};
+curve_eq <- step "the curve's equation as ec_rhs computes it" (do { unfolding ["curveEq", "onCurve", "zmul", "zadd"]; w4_unint_cvc5 []; }) {{ \x y -> curveEq x y }};
+z0 <- step "products by 0" (do { unfolding ["zmul0", "zmul"]; w4_unint_z3 []; }) {{ \a -> zmul0 a }};
+cancel_id <- step "x z u = x + x (z u - 1)" (do { unfolding ["cancelId", "zmul"]; w4_unint_cvc5 []; }) {{ \x z u -> cancelId x z u }};
+cancel_z <- step "x z (1/z) = x" (do {
+    x <- goal_intro "x"; z <- goal_intro "z";
+    goal_insert_and_specialize fer [z];
+    goal_insert_and_specialize cancel_id [x, z, {{ inv z }}];
+    goal_insert_and_specialize z0 [x];
+    unfolding ["cancelZ", "fermat", "cancelId", "zmul0"];
+    w4_unint_z3 ["zmul", "inv"];
+  }) {{ \x z -> cancelZ x z }};
+
+
+/* -- ec_decode ---------------------------------------------------------------------- */
+
+os2i_ti <- step "os2i is toInteger" (do { unfolding ["os2iTi", "os2i", "ti"]; w4_unint_z3 []; }) {{ \b -> os2iTi b }};
+coord_ok <- step "a coordinate: below p, and its value" (do {
+    b <- goal_intro "b";
+    let x = {{ fromBe66 b }};
+    goal_insert_and_specialize in_bytes [b];
+    goal_insert_and_specialize canon_8 [x];
+    goal_insert_and_specialize lt_ti [{{ zext (join b) : [576] }}];
+    goal_insert_and_specialize os2i_ti [b];
+    unfolding ["coordOK", "inBytes", "canon8", "ltTi", "os2iTi", "ltC", "fz"];
+    w4_unint_cvc5 ["fromBe66", "load64", "canon", "valN", "ti", "os2i"];
+  }) {{ \b -> coordOK b }};
+curve_ok <- step "the curve check is the curve's equation" (do {
+    x <- goal_intro "x"; y <- goal_intro "y";
+    let xm = {{ toMontC x }}; let ym = {{ toMontC y }};
+    let x2 = {{ fmulC (toMontC x) (toMontC x) }};
+    let x3 = {{ fmulC (fmulC (toMontC x) (toMontC x)) (toMontC x) }};
+    let ax = {{ fmulC aC (toMontC x) }};
+    let s1 = {{ faddC (fmulC (fmulC (toMontC x) (toMontC x)) (toMontC x)) (fmulC aC (toMontC x)) }};
+    goal_insert consts;
+    goal_insert_and_specialize to_mont_8 [x];
+    goal_insert_and_specialize to_mont_8 [y];
+    goal_insert_and_specialize fmul_8 [ym, ym];
+    goal_insert_and_specialize fmul_8 [xm, xm];
+    goal_insert_and_specialize fmul_8 [x2, xm];
+    goal_insert_and_specialize fmul_8 [{{ aC }}, xm];
+    goal_insert_and_specialize fadd_8 [x3, ax];
+    goal_insert_and_specialize fadd_8 [s1, {{ bC }}];
+    goal_insert_and_specialize canon_eq_8 [{{ fmulC (toMontC y) (toMontC y) }}, {{ rhsC (toMontC x) }}];
+    goal_insert_and_specialize curve_eq [{{ fz (load64 x) }}, {{ fz (load64 y) }}];
+    unfolding ["curveOK", "rhsC", "eqC", "consts8", "toMont8", "fmul8", "fadd8", "canonEq8", "curveEq"];
+    w4_unint_z3 ["fmulC", "faddC", "toMontC", "load64", "mv", "fz", "canon", "zmul", "zadd", "onCurve"];
+  }) {{ \x y -> curveOK x y }};
+point_ok <- step "the decoded point in EcPoint's coordinates" (do {
+    x <- goal_intro "x"; y <- goal_intro "y";
+    goal_insert consts;
+    goal_insert_and_specialize to_mont_8 [x];
+    goal_insert_and_specialize to_mont_8 [y];
+    goal_insert_and_specialize proj_one [{{ fz (load64 x) }}, {{ fz (load64 y) }}];
+    unfolding ["pointOK", "repLP", "repP", "ptZ", "ptCanon", "consts8", "toMont8", "projOne"];
+    w4_unint_z3 ["toMontC", "load64", "mv", "fz", "canon", "proj"];
+  }) {{ \x y -> pointOK x y }};
+decode_ok <- step "ec_decode: SEC 1's point and verdict" (do {
+    s <- goal_intro "s";
+    let bx = {{ take`{66} (drop`{1} s) : [66][8] }};
+    let by = {{ drop`{67} s : [66][8] }};
+    goal_insert_and_specialize coord_ok [bx];
+    goal_insert_and_specialize coord_ok [by];
+    goal_insert_and_specialize curve_ok [{{ fromBe66 (take`{66} (drop`{1} s) : [66][8]) }}, {{ fromBe66 (drop`{67} s : [66][8]) }}];
+    goal_insert_and_specialize point_ok [{{ fromBe66 (take`{66} (drop`{1} s) : [66][8]) }}, {{ fromBe66 (drop`{67} s : [66][8]) }}];
+    unfolding ["decodeOK", "decodeC", "decodePoint", "coordOK", "curveOK", "pointOK", "onCurveA", "infC", "ltC", "eqC"];
+    w4_unint_z3 ["fromBe66", "toMontC", "fmulC", "rhsC", "val32", "load64", "mv", "fz", "canon", "os2i", "onCurve", "repLP"];
+  }) {{ \s -> decodeOK s }};
+
+
+/* -- ec_scalar, ec_affine, the bytes out -------------------------------------------- */
+
+range_ti <- step "below n and nonzero, as words and as integers" (do { unfolding ["rangeTi", "ti"]; w4_unint_z3 []; }) {{ \x -> rangeTi x }};
+from_ti <- step "fromInteger of toInteger" (do { unfolding ["fromTi", "ti"]; w4_unint_z3 []; }) {{ \x -> fromTi x }};
+proj_def <- step "proj" (do { unfolding ["projDef", "proj", "zmul"]; w4_unint_z3 []; }) {{ \x y z -> projDef x y z }};
+zero_ls <- step "zero's limbs" (do { unfolding ["zeroLS", "fz", "valN", "ti"]; w4_unint_z3 []; }) {{ zeroLS }};
+inv_def <- step "inv" (do { unfolding ["invDef", "inv"]; w4_unint_z3 ["powBits"]; }) {{ \x -> invDef x }};
+scalar_ok_ti <- step "ec_scalar: 1 <= d < n, and d, toInteger named" (do {
+    sk <- goal_intro "sk";
+    goal_insert_and_specialize in_bytes [sk];
+    goal_insert_and_specialize range_ti [{{ zext (join sk) : [576] }}];
+    unfolding ["scalarOKti", "scalarC", "inBytes", "rangeTi", "ltC", "isZeroC", "scalarBits", "nC"];
+    w4_unint_cvc5 ["fromBe66", "ti"];
+  }) {{ \sk -> scalarOKti sk }};
+scalar_ok <- step "ec_scalar: 1 <= d < n, and d" (do {
+    sk <- goal_intro "sk";
+    goal_insert_and_specialize scalar_ok_ti [sk];
+    goal_insert_and_specialize os2i_ti [sk];
+    unfolding ["scalarOK", "scalarOKti", "os2iTi", "ti"];
+    w4_unint_z3 ["scalarC", "scalarBits", "os2i"];
+  }) {{ \sk -> scalarOK sk }};
+scalar_small <- step "an accepted scalar is below 2^521" (do { unfolding ["scalarSmall", "sSmall", "scalarC", "ltC", "isZeroC", "scalarBits", "val32", "nC"]; w4_unint_bitwuzla ["fromBe66"]; })
+    {{ \sk -> scalarSmall sk }};
+aff_z <- step "ec_affine's Z, out of Montgomery form" (do {
+    rz <- goal_intro "rz";
+    goal_insert_and_specialize ld_st [rz];
+    goal_insert_and_specialize from_mont_8 [{{ store64 rz }}];
+    unfolding ["affZ", "ldSt", "fromMont8"];
+    w4_unint_z3 ["fromMontC", "load64", "store64", "mv", "fz", "canon"];
+  }) {{ \rz -> affZ rz }};
+aff_ok <- step "ec_affine's infinity test" (do {
+    z <- goal_intro "z";
+    goal_insert zero_ls;
+    goal_insert_and_specialize st_ld [z];
+    goal_insert_and_specialize fz_zero_limbs [{{ load64 z }}];
+    unfolding ["affOk", "isZeroC", "zeroLS", "stLd", "fzZeroLimbs"];
+    w4_unint_z3 ["load64", "store64", "fz", "canon"];
+  }) {{ \z -> affOk z }};
+aff_inv <- step "ec_affine's 1/Z" (do {
+    z <- goal_intro "z";
+    goal_insert consts;
+    goal_insert_and_specialize ld_st [{{ powWin521`{KInv} (load64 z) pm2C (load64 r2pC) }}];
+    goal_insert_and_specialize pow_inv [{{ load64 z }}];
+    goal_insert_and_specialize inv_def [{{ fz (load64 z) }}];
+    goal_insert_and_specialize to_mont_8 [{{ finvC z }}];
+    unfolding ["affInv", "finvC", "consts8", "ldSt", "powValue", "invDef", "toMont8"];
+    w4_unint_z3 ["toMontC", "load64", "store64", "powWin521", "powBits", "expBitsK", "mv", "fz", "canon", "inv"];
+  }) {{ \z -> affInv z }};
+aff_x <- step "ec_affine's x" (do {
+    rx <- goal_intro "rx"; zi <- goal_intro "zi";
+    goal_insert_and_specialize ld_st [rx];
+    goal_insert_and_specialize fmul_8 [{{ store64 rx }}, zi];
+    goal_insert_and_specialize from_mont_8 [{{ fmulC (store64 rx) zi }}];
+    unfolding ["affX", "ldSt", "fmul8", "fromMont8"];
+    w4_unint_z3 ["fromMontC", "fmulC", "load64", "store64", "mv", "fz", "canon", "zmul"];
+  }) {{ \rx zi -> affX rx zi }};
+affine_ok <- step "ec_affine: infinity refused, else x" (do {
+    r <- goal_intro "r"; a <- goal_intro "a";
+    let z = {{ fromMontC (store64 r.2) }};
+    let zi = {{ toMontC (finvC (fromMontC (store64 r.2))) }};
+    goal_insert_and_specialize aff_z [{{ r.2 }}];
+    goal_insert_and_specialize aff_ok [z];
+    goal_insert_and_specialize aff_inv [z];
+    goal_insert_and_specialize aff_x [{{ r.0 }}, zi];
+    goal_insert_and_specialize proj_def [{{ a.1 }}, {{ a.2 }}, {{ mv r.2 }}];
+    goal_insert_and_specialize cancel_z [{{ a.1 }}, {{ mv r.2 }}];
+    unfolding ["affineOK", "affineC", "repLP", "repP", "ptZ", "ptCanon", "affZ", "affOk", "affInv", "affX", "projDef", "cancelZ"];
+    w4_unint_z3 ["fromMontC", "toMontC", "fmulC", "finvC", "load64", "store64", "isZeroC", "mv", "fz", "canon", "zmul", "inv", "proj"];
+  }) {{ \r a -> affineOK r a }};
+i2os_ti <- step "i2os of toInteger" (do { unfolding ["i2osTi", "i2os", "ti"]; w4_unint_z3 []; }) {{ \w -> i2osTi w }};
+out_ok <- step "the x-coordinate's bytes" (do {
+    x <- goal_intro "x";
+    goal_insert_and_specialize canon_8 [x];
+    goal_insert_and_specialize fz_val [{{ load64 x }}];
+    goal_insert_and_specialize i2os_ti [{{ val32 x }}];
+    goal_insert_and_specialize out_bytes [x];
+    unfolding ["outOK", "canon8", "fzVal", "i2osTi", "outBytes"];
+    w4_unint_z3 ["load64", "val32", "toBe66", "fz", "valN", "canon", "ti", "i2os"];
+  }) {{ \x -> outOK x }};
+
+/* -- ECDH ------------------------------------------------------------------------------ */
+
+ecdh_ok <- step "ecdh_shared_into's form is SEC 1's / SP 800-56A's ECDH with the key checks" (do {
+    sk <- goal_intro "sk"; peer <- goal_intro "peer"; out0 <- goal_intro "out0";
+    let q = {{ (decodeC peer).0 }};
+    let k = {{ (scalarC sk).0 }};
+    let pp = {{ (load64 (decodeC peer).0.0, load64 (decodeC peer).0.1, load64 (decodeC peer).0.2) }};
+    let qa = {{ (decodePoint peer).1 }};
+    let rr = {{ mulJacL (load64 oneM) (scalarC sk).0 (load64 (decodeC peer).0.0, load64 (decodeC peer).0.1, load64 (decodeC peer).0.2) }};
+    let ra = {{ mulA (toInteger (scalarBits (scalarC sk).0)) (decodePoint peer).1 }};
+    goal_insert consts;
+    goal_insert_and_specialize decode_ok [peer];
+    goal_insert_and_specialize scalar_ok [sk];
+    goal_insert_and_specialize scalar_small [sk];
+    goal_insert_and_specialize mul_jac_ok [{{ load64 oneM }}, k, pp, qa];
+    goal_insert_and_specialize affine_ok [rr, ra];
+    goal_insert_and_specialize out_ok [{{ (affineC (mulC (scalarC sk).0 (decodeC peer).0)).0 }}];
+    unfolding ["ecdhOK", "ecdhC", "ecdhSpec", "decodeOK", "scalarOK", "scalarSmall", "mulJacOK", "affineOK", "outOK", "consts8", "mulC", "decodePoint"];
+    w4_unint_z3 ["decodeC", "scalarC", "affineC", "mulJacL", "mulA", "load64", "store64", "toBe66", "i2os", "fz", "canon", "mv", "repLP", "onCurveA", "os2i", "scalarBits", "sSmall"];
+  }) {{ \sk peer out0 -> ecdhOK sk peer out0 }};
+
+print "Proved: P521Ecdh.cry's ecdhC (goose-crypto's ecdh_shared_into, proofs/p521_ecdh.saw) is SEC 1's ECDH primitive and SP 800-56A's ECC CDH with the peer key's partial validation and the private key's range check, for every 66-byte private key and 133-byte peer key; given fermat, multiples and orderN (P521Ec.cry) and mulInt";

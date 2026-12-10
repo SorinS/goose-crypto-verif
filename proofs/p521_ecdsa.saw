@@ -1,0 +1,155 @@
+// P-521 ECDSA verification (goose-crypto's bignum/ec.goose,
+// ecdsa_verify_digest on P-521's curve): the C against
+// specs/P521Ecdsa.cry's verifyC, the C's steps over the proved field
+// operations, the arithmetic mod n and the double multiplication.
+// proofs/p384_ecdsa.saw's proof at P-521's sizes.
+//
+// ecdsa_verify_digest(c, pk, digest, sig) is proved for P-521's curve
+// structure, a 133-byte public key (the uncompressed encoding), a 64-byte
+// digest (SHA-512's) and a 132-byte r || s: it returns verifyC's verdict.
+// The functions it calls run in the proof (ec_decode, ec_scalar,
+// ec_bits2int, nreduce, ninv, fx_inv, fx_inv_at, nmul, nmul_at,
+// mont_m0i64, ec_mul2_vartime, ec_mul2_at_vartime, fx_curve,
+// fx_comb_table, fx_point, fx_store, ec_infinity, ec_x_is, ct_add, ...),
+// but for the overrides: the field's (fmul, fadd, ct_lt, ct_eq,
+// ct_is_zero, load64, store64, limbs_from_be from proofs/p521_ecdh.saw,
+// included), and, proved here: mont_mul64 and mont_sqr64 at nine limbs on
+// this bitcode (mont_common.saw's specs), fx_mont and fx_sqr at u64[9]
+// with the special flag clear (the arithmetic mod n is Montgomery's, R =
+// 2^576, unlike the field's), limbs_from_be with a 64-byte digest,
+// ct_cond_sub on eighteen limbs and fx_pow at e = n - 2 with the flag
+// clear (P521Ninv.cry's nPow: the C's skip of n - 2's 13 zero windows at
+// the top runs); and fx_mul2_jac_vartime, CITED from proofs/p521_mul2.saw
+// (its spec restated here, proved there).
+//
+// ASSUMED, as in p521_point.saw: ct_barrier_u32 returns its input.
+//
+// Build: GOOSE_FLAGS="--no-inline-fns -O0" scripts/bitcode.sh p521
+
+include "p521_ecdh.saw";
+import "../specs/P521Mul2.cry";
+import "../specs/P521Ninv.cry" (nPow, nMulC, n0i);
+import "../specs/MontLimbs.cry" (montMul64, montSqr64);
+import "../specs/P521Curve.cry";
+import "../specs/P521Ecdsa.cry";
+
+let cite_spec name spec = llvm_unsafe_assume_spec m521 name spec;
+
+/* -- the curve ---------------------------------------------------------------------- */
+
+let p521_curve_ecdsa = do {
+    c <- p521_curve;
+    llvm_points_to (llvm_field c "r2n_g") (l18_val {{ r2nC }});
+    llvm_points_to (llvm_field c "nm2_g") (l18_val {{ nm2C }});
+    let xs = eval_list {{ txC }};
+    let ys = eval_list {{ tyC }};
+    for (eval_list {{ [0 .. 14] : [15][8] }}) (\k -> do {
+        llvm_points_to (llvm_elem (llvm_elem (llvm_elem c 17) 0) (eval_int k)) (l18_val (nth xs (eval_int k)));
+        llvm_points_to (llvm_elem (llvm_elem (llvm_elem c 18) 0) (eval_int k)) (l18_val (nth ys (eval_int k)));
+    });
+    return c;
+};
+
+/* -- arithmetic mod n --------------------------------------------------------------- */
+
+// mont_mul64 and mont_sqr64 at nine limbs, fx_mont and fx_sqr at u64[9]
+// with the special flag clear.
+mm9 <- cstep "mont_mul64, limbs: 9" (llvm_verify m521 "bignum_mont_mul64_g6_111" [mw9, ac9, cs9] true (mont_mul_spec 9) (c_tac []));
+sq9 <- cstep "mont_sqr64, limbs: 9" (llvm_verify m521 "bignum_mont_sqr64_g6_145" [mw9, ac9, cs9] true (mont_sqr_spec 9) (c_tac []));
+let fx_mont0_spec = do {
+    rp <- llvm_alloc_aligned 1 (limbs_t 9);
+    (a, ap) <- limbs_in 9 "a";
+    (b, bp) <- limbs_in 9 "b";
+    (mm, mp) <- limbs_in 9 "m";
+    m0i <- llvm_fresh_var "m0i" i64;
+    llvm_execute_func [rp, ap, bp, mp, llvm_term m0i, llvm_term {{ 0 : [8] }}];
+    llvm_points_to rp (limbs_val {{ montMul64 a b mm m0i }});
+};
+let fx_sqr0_spec = do {
+    rp <- llvm_alloc_aligned 1 (limbs_t 9);
+    (a, ap) <- limbs_in 9 "a";
+    (mm, mp) <- limbs_in 9 "m";
+    m0i <- llvm_fresh_var "m0i" i64;
+    llvm_execute_func [rp, ap, mp, llvm_term m0i, llvm_term {{ 0 : [8] }}];
+    llvm_points_to rp (limbs_val {{ montSqr64 a mm m0i }});
+};
+let m_tac = c_tac ["montMul64", "montSqr64"];
+fxmont0 <- cstep "fx_mont at u64[9], special clear" (llvm_verify m521 "bignum_fx_mont_g6_107" [mm9] true fx_mont0_spec m_tac);
+fxsqr0 <- cstep "fx_sqr at u64[9], special clear" (llvm_verify m521 "bignum_fx_sqr_g6_144" [sq9] true fx_sqr0_spec m_tac);
+
+// limbs_from_be(dst, s) with 18 limbs and the 64-byte digest.
+let from_be64_spec = do {
+    dst <- llvm_alloc_aligned 1 (llvm_array 18 i32);
+    s <- llvm_fresh_var "s" (llvm_array 64 i8);
+    sp <- llvm_alloc_readonly_aligned 1 (llvm_array 64 i8);
+    llvm_points_to sp (llvm_term s);
+    llvm_execute_func [dst, llvm_term {{ 18 : [64] }}, sp, llvm_term {{ 64 : [64] }}];
+    llvm_points_to dst (llvm_term {{ fromBe64 s }});
+};
+fbe64 <- cstep "limbs_from_be, 64 bytes into 18 limbs" (llvm_verify m521 "bignum_limbs_from_be_g6_152" [] true from_be64_spec (w4_unint_z3 []));
+
+// ct_cond_sub(r, 0, m) on eighteen limbs: r - m when r >= m.
+let cond_sub_n_spec = do {
+    r <- llvm_fresh_var "r" (llvm_array 18 i32);
+    rp <- llvm_alloc_aligned 1 (llvm_array 18 i32);
+    llvm_points_to rp (llvm_term r);
+    (n, np) <- u32s_in "n";
+    llvm_execute_func [rp, llvm_term {{ 18 : [64] }}, llvm_term {{ 0 : [32] }}, np, llvm_term {{ 18 : [64] }}];
+    llvm_points_to rp (llvm_term {{ condSubN r n }});
+};
+csubn <- cstep "ct_cond_sub" (llvm_verify m521 "bignum_ct_cond_sub_g6_42" [barrier] true cond_sub_n_spec (w4_unint_bitwuzla []));
+
+// fx_pow(x, n - 2, n, m0i, r2, false), for any x, m0i and r2.
+let pow0_spec = do {
+    out <- llvm_alloc_aligned 1 (limbs_t 9);
+    (x, xp) <- limbs_in 9 "x";
+    ep <- llvm_alloc_readonly_aligned 1 (llvm_array 18 i32);
+    llvm_points_to ep (llvm_term {{ nm2C }});
+    mp <- llvm_alloc_readonly_aligned 1 (limbs_t 9);
+    llvm_points_to mp (limbs_val {{ load64`{9} nC }});
+    m0i <- llvm_fresh_var "m0i" i64;
+    (r2, r2p) <- limbs_in 9 "r2";
+    llvm_execute_func [out, xp, ep, llvm_term {{ 18 : [64] }}, mp, llvm_term m0i, r2p, llvm_term {{ 0 : [8] }}];
+    llvm_points_to out (limbs_val {{ nPow x nm2C r2 (load64 nC) m0i }});
+};
+fpow_n <- cstep "fx_pow at u64[9], e = n - 2, the flag clear" (llvm_verify m521 "bignum_fx_pow_g6_160" [fxmont0, fxsqr0] true pow0_spec m_tac);
+
+/* -- fx_mul2_jac_vartime, cited ------------------------------------------------------ */
+
+// As proofs/p521_mul2.saw proves it (mul2_spec there).
+let mul2_spec = do {
+    out <- llvm_alloc_aligned 1 fpoint_t;
+    (kk, one) <- k_curve bits_521;
+    tabw <- llvm_fresh_var "tab" (llvm_array 432 i64);
+    tabp <- llvm_alloc_readonly_aligned 1 (llvm_array 432 i64);
+    llvm_points_to tabp (llvm_term tabw);
+    (u1, u1p) <- u32s_in "u1";
+    (q, qp) <- pt_in "q";
+    (u2, u2p) <- u32s_in "u2";
+    llvm_execute_func [out, kk, tabp, u1p, llvm_term {{ 18 : [64] }}, qp, u2p, llvm_term {{ 18 : [64] }}];
+    llvm_points_to out (pt_val {{ mul2P one (ptsOf tabw) u1 (mul2Odd one (toJacL q)) (wnafSt u2 522).2 }});
+};
+mul2 <- cite_spec "bignum_fx_mul2_jac_vartime_g6_324" mul2_spec;
+
+/* -- ecdsa_verify_digest ------------------------------------------------------------ */
+
+let verify_spec = do {
+    c <- p521_curve_ecdsa;
+    pk <- llvm_fresh_var "pk" (llvm_array 133 i8);
+    pkp <- llvm_alloc_readonly_aligned 1 (llvm_array 133 i8);
+    llvm_points_to pkp (llvm_term pk);
+    dg <- llvm_fresh_var "digest" (llvm_array 64 i8);
+    dgp <- llvm_alloc_readonly_aligned 1 (llvm_array 64 i8);
+    llvm_points_to dgp (llvm_term dg);
+    sig <- llvm_fresh_var "sig" (llvm_array 132 i8);
+    sigp <- llvm_alloc_readonly_aligned 1 (llvm_array 132 i8);
+    llvm_points_to sigp (llvm_term sig);
+    llvm_execute_func [c, pkp, llvm_term {{ 133 : [64] }}, dgp, llvm_term {{ 64 : [64] }}, sigp, llvm_term {{ 132 : [64] }}];
+    llvm_return (llvm_term {{ if verifyC pk dg sig then 1 else 0 : [8] }});
+};
+let verify_unint = ["fmulC", "faddC", "mul2P", "nPow", "montMul64", "montSqr64", "p521Mul", "condSubN", "wnafSt", "toJacL", "mul2Odd", "ltC", "eqC", "isZeroC", "fromBe66", "fromBe64"];
+verify <- cstep "ecdsa_verify_digest" (llvm_verify m521 "bignum_ecdsa_verify_digest_g6"
+    [fmul, fadd8, ctlt, cteq8, ctzero8, fbe, fbe64, tbe, ld97, st101, barrier, csubn, mm9, fpow_n, mul2] true verify_spec
+    (w4_unint_z3 verify_unint));
+
+print "Proved: on P-521's curve, ecdsa_verify_digest with a 133-byte key, a 64-byte digest and a 132-byte r || s computes P521Ecdsa.cry's verifyC, over the field operations, mont_mul64, fx_pow at n - 2 and fx_mul2_jac_vartime (cited from p521_mul2.saw); given mulInt and ct_barrier_u32";

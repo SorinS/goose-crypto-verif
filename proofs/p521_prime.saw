@@ -1,8 +1,10 @@
 // The numbers behind P-521's field and group (specs/P521Prime.cry), by
 // evaluation: p = 2^521 - 1 is prime (a Pocklington certificate, eight
 // numbers), the base point is on the curve and n G = inf (P521Ec.cry's
-// group law and mulA), and Hasse's window holds one multiple of n only.
-// Not yet: n prime (no certificate chain published for it).
+// group law and mulA), Hasse's window holds one multiple of n only, and
+// n is prime (an elliptic-curve primality certificate, specs/Ecpp.cry's
+// chain of 24 Goldwasser-Kilian steps from PARI/GP's primecert, then a
+// Pocklington certificate: specs/P521NCert.cry).
 
 import "../specs/P521Prime.cry";
 
@@ -12,5 +14,6 @@ step "p is prime (Pocklington)" ev {{ pPrime }};
 step "G is on the curve" ev {{ gOnCurve }};
 step "n G = inf" ev {{ nG }};
 step "2n > p + 1 + 2 sqrt p" ev {{ hasse }};
+step "n is prime (an elliptic-curve primality certificate)" ev {{ nPrime }};
 
-print "Proved: P-521's p = 2^521 - 1 is prime, G is on the curve, n G = inf, and 2n > p + 1 + 2 sqrt p";
+print "Proved: P-521's p = 2^521 - 1 is prime, G is on the curve, n G = inf, 2n > p + 1 + 2 sqrt p, and n is prime";

@@ -1,0 +1,98 @@
+// The width-5 NAF's value as an integer: the digits ec_wnaf_vartime makes
+// (P521Mul2.cry's wnafSt, which proofs/p521_mul2.saw proves the C
+// computes) weighted by their positions are the scalar, in Integer
+// (P521Mul2Group.cry's nafValue), as fx_mul2_jac_vartime's passes use them
+// (proofs/p521_ecdsa_fips.saw).
+//
+// proofs/p521_wnaf.saw proves the sum in 584-bit words; the solvers do not
+// carry a sum of that width over to the integers, so the scan is followed
+// again with the sums in Integer, for a scalar below 2^521 (sSmall, as
+// proofs/p521_wnaf.saw's value): each step keeps sumInvI (the carry 0 or
+// 1, the digits 0 from the next position on, and the digits with the
+// carry making the scalar's bits below the next position, as integers),
+// with the sums opaque and their identities instantiated, as there.
+
+enable_experimental;
+import "../specs/P521Limbs.cry";
+import "../specs/EcLimbs.cry" (fxAdd, fxSub);
+import "../specs/P521Point.cry";
+import "../specs/P521Mul.cry";
+import "../specs/P521Mul2.cry";
+import "../specs/Poly1305Proof.cry" (ti);
+import "../specs/P521Smul.cry" (sSmall);
+import "../specs/P521Mul2Group.cry";
+
+let step name tac goal = do { print (str_concat "-- " name); time (prove_print tac goal); };
+let norm t = rewrite (cryptol_ss ()) t;
+
+// wnafSt at j + 1 is the step from wnafSt at j (as proofs/p521_wnaf.saw).
+let wnaf_rule j = do {
+    let j1 = eval_int {{ `j + 1 : [64] }};
+    prove_print (do { unfolding ["wnafSt", "wnafSts"]; w4_unint_z3 ["wnafStep"]; })
+        (norm {{ \s -> wnafSt s (`j1 : [64]) == (if (`j : [64]) <= 521 then wnafStep s (wnafSt s `j) `j else wnafSt s `j) }});
+};
+print "-- the scan's states, a step at a time";
+wnaf_rules <- for (eval_list {{ [0 .. 521] : [522][16] }}) (\j -> wnaf_rule (eval_int j));
+
+sum_0 <- step "the value: the start" (do { unfolding ["sumAtI", "sumInvI", "wnafSt", "wnafSts", "sumBelowI", "lowBitsI", "pow2At"]; w4_unint_z3 ["wnafStep", "bI", "wI"]; })
+    (norm {{ \s -> sSmall s ==> sumAtI s 0 }});
+
+let step_lemmas j = do {
+    n1 <- prove_print (do { unfolding ["sumNext1I", "sumBelowI"]; w4_unint_z3 ["wI"]; }) {{ \naf -> sumNext1I naf `j }};
+    n5 <- prove_print (do { unfolding ["sumNext5I", "sumBelowI", "wI"]; w4_unint_z3 []; }) {{ \naf d -> sumNext5I naf `j d }};
+    l1 <- prove_print (do { unfolding ["lowNext1I", "lowBitsI"]; w4_unint_z3 ["bI"]; }) {{ \s -> lowNext1I s `j }};
+    l5 <- prove_print (do { unfolding ["lowNext5I", "lowBitsI"]; w4_unint_z3 ["bI"]; }) {{ \s -> lowNext5I s `j }};
+    dv <- prove_print (do { unfolding ["digitValI", "wnafDigit", "bI", "ecBit"]; w4_unint_z3 []; }) {{ \s cy -> digitValI s `j cy }};
+    bi <- prove_print (do { unfolding ["bitsI", "bitI", "bI", "ecBit"]; w4_unint_z3 []; }) {{ \s -> bitsI s `j }};
+    hb <- prove_print (do { unfolding ["hiBits", "sSmall", "ecBit", "scalarBits"]; w4_unint_bitwuzla []; }) {{ \s -> hiBits s `j }};
+    return (n1, n5, l1, l5, dv, bi, hb);
+};
+let sum_step j prev = do {
+    let j1 = eval_int {{ `j + 1 : [64] }};
+    (n1, n5, l1, l5, dv, bi, hb) <- step_lemmas j;
+    impl <- step (str_concat "the value: position " (show j)) (do {
+            unfolding ["sumAtI"];
+            beta_reduce_goal;
+            simplify (addsimps [nth wnaf_rules j] empty_ss);
+            unfolding ["sumInvI", "wnafStep", "wnafDigit", "sumNext1I", "sumNext5I", "lowNext1I", "lowNext5I", "digitValI", "bitsI", "bitI", "pow2At", "wI", "hiBits"];
+            w4_unint_z3 ["wnafSt", "sumBelowI", "lowBitsI", "ecBit", "bI", "sSmall"];
+        }) (norm {{ \s -> sumNext1I (wnafSt s `j).2 `j ==> sumNext5I (wnafSt s `j).2 `j (wnafDigit s `j (wnafSt s `j).1)
+                         ==> lowNext1I s `j ==> lowNext5I s `j ==> digitValI s `j (wnafSt s `j).1 ==> bitsI s `j
+                         ==> hiBits s `j ==> sSmall s ==> sumAtI s `j ==> sumAtI s `j1 }});
+    prove_print (do {
+            s <- goal_intro "s";
+            goal_insert_and_specialize prev [s];
+            goal_insert_and_specialize impl [s];
+            goal_insert_and_specialize n1 [norm {{ (wnafSt s `j).2 }}];
+            goal_insert_and_specialize n5 [norm {{ (wnafSt s `j).2 }}, norm {{ wnafDigit s `j (wnafSt s `j).1 }}];
+            goal_insert_and_specialize l1 [s];
+            goal_insert_and_specialize l5 [s];
+            goal_insert_and_specialize dv [s, norm {{ (wnafSt s `j).1 }}];
+            goal_insert_and_specialize bi [s];
+            goal_insert_and_specialize hb [s];
+            w4_unint_z3 ["sumNext1I", "sumNext5I", "lowNext1I", "lowNext5I", "digitValI", "bitsI", "hiBits", "sSmall", "sumAtI", "wnafSt", "wnafDigit"];
+        }) (norm {{ \s -> sSmall s ==> sumAtI s `j1 }});
+};
+rec sum_chain js prev = if null js then return prev else do {
+    th <- sum_step (eval_int (head js)) prev;
+    sum_chain (tail js) th;
+};
+sum_522 <- sum_chain (eval_list {{ [0 .. 521] : [522][16] }}) sum_0;
+
+// The scalar's integer by its bits.
+limb_bits <- for (eval_list {{ [0 .. 17] : [18][5] }}) (\k ->
+    step (str_concat "a limb's integer by its bits: " (show (eval_int k))) (do { unfolding ["limbBits", "bI", "ecBit", "ti"]; w4_unint_z3 []; }) {{ \s -> limbBits s k }});
+join_limbs <- step "the scalar's integer by its limbs" (do { unfolding ["joinLimbs", "scalarBits", "ti"]; w4_unint_z3 []; }) {{ \s -> joinLimbs s }};
+
+hi_zero <- step "the bits from 521 of a scalar below 2^521" (do { unfolding ["hiZero", "sSmall", "bI", "ecBit", "scalarBits"]; w4_unint_z3 []; }) {{ \s -> hiZero s }};
+naf_value <- step "the NAF's digits weighted are the scalar, below 2^521" (do {
+        s <- goal_intro "s";
+        goal_insert_and_specialize sum_522 [s];
+        goal_insert_and_specialize hi_zero [s];
+        for limb_bits (\t -> goal_insert_and_specialize t [s]);
+        goal_insert_and_specialize join_limbs [s];
+        unfolding ["nafValue", "sumAtI", "sumInvI", "sumBelowI", "lowBitsI", "pow2At", "mul2B", "limbBits", "joinLimbs", "wI", "hiZero"];
+        w4_unint_z3 ["wnafSt", "bI", "scalarBits", "ti", "sSmall"];
+    }) (norm {{ \s -> nafValue s }});
+
+print "Proved: the width-5 NAF's digits (wnafSt's, ec_wnaf_vartime's) weighted by their positions are the scalar, in Integer, for a scalar below 2^521; no admits";

@@ -1,0 +1,4 @@
+:l P521EcdsaCheck.cry
+:eval specVectors
+:eval keyOK
+:eval cVectors

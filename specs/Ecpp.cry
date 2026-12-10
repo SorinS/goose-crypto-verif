@@ -1,0 +1,98 @@
+/*
+ * Elliptic-curve primality certificates (Goldwasser-Kilian's test, as
+ * Atkin and Morain's ECPP uses it), by evaluation: a chain of steps, each
+ * proving a number prime given that a smaller one is, down to a number a
+ * Pocklington certificate (Pocklington.cry) covers.
+ *
+ * A step (N, t, s, a, x, y, w), in the form PARI/GP's primecert writes
+ * (with w added: an integer at least sqrt N): the curve E: y^2 = x^3 + a
+ * x + b mod N through the point P = (x, y) (which fixes b), m = N + 1 - t
+ * and q = m / s. If q is prime and
+ *
+ *   - gcd(N, 6) = 1 and gcd(4 a^3 + 27 b^2, N) = 1 (E is an elliptic curve
+ *     modulo every prime factor of N),
+ *   - q > (N^(1/4) + 1)^2, checked as q - 1 - w > 0 and (q - 1 - w)^2 > 4 w
+ *     for w with w^2 >= N,
+ *   - [m]P = inf and [s]P != inf modulo every prime factor of N,
+ *
+ * then N is prime: modulo a prime factor p of N, the order of P divides m
+ * = q s and not s, so q divides it, and E has at least q > (N^(1/4) + 1)^2
+ * points mod p; Hasse's bound (sqrt p + 1)^2 then gives p > sqrt N, for
+ * every prime factor p, so N has only one.
+ *
+ * The multiples are computed in Jacobian coordinates mod N, [k]P by
+ * doubling and adding P from k's top bit (jdbl: S = 4 X Y^2, M = 3 X^2 +
+ * a Z^4; madd, of the affine P: H = x Z^2 - X, R = y Z^3 - Y). The
+ * formulas are the group law modulo a prime p only away from their
+ * exceptions (madd's: the two points equal or opposite, or the first at
+ * infinity), so the check is of the result's Z, coprime to N: Z is the
+ * product of every step's factor (madd's Z3 = Z1 H, jdbl's Z3 = 2 Y1 Z1),
+ * so that modulo each p no H was 0 (no addition met its exception), no
+ * point was at infinity, and the result is [k]P, not at infinity. [m]P =
+ * inf is checked as [m - 1]P = -P, with such a Z.
+ */
+module Ecpp where
+
+import Pocklington (gcdI, certOK)
+
+type Step = (Integer, Integer, Integer, Integer, Integer, Integer, Integer)
+
+// x mod n in [0, n), whichever way % rounds a negative x.
+md : Integer -> Integer -> Integer
+md x n = ((x % n) + n) % n
+
+// Jacobian doubling and mixed addition on y^2 = x^3 + a x + b mod n.
+jdbl : Integer -> Integer -> (Integer, Integer, Integer) -> (Integer, Integer, Integer)
+jdbl n a (x, y, z) = (x3, y3, md (2 * y * z) n)
+  where
+    yy = md (y * y) n
+    s = md (4 * x * yy) n
+    zz = md (z * z) n
+    m = md (3 * x * x + a * zz * zz) n
+    x3 = md (m * m - 2 * s) n
+    y3 = md (m * (s - x3) - 8 * yy * yy) n
+
+madd : Integer -> (Integer, Integer, Integer) -> (Integer, Integer) -> (Integer, Integer, Integer)
+madd n (x1, y1, z1) (x2, y2) = (x3, y3, md (z1 * h) n)
+  where
+    zz = md (z1 * z1) n
+    h = md (x2 * zz - x1) n
+    r = md (y2 * zz * z1 - y1) n
+    hh = md (h * h) n
+    hhh = md (hh * h) n
+    x3 = md (r * r - hhh - 2 * x1 * hh) n
+    y3 = md (r * (x1 * hh - x3) - y1 * hhh) n
+
+// [k]P for k >= 1, from k's top bit.
+mulJ : Integer -> Integer -> (Integer, Integer) -> Integer -> (Integer, Integer, Integer)
+mulJ n a p k = if k <= 1 then (p.0, p.1, 1)
+               else if k % 2 == 1 then madd n d p
+               else d
+  where d = jdbl n a (mulJ n a p (k / 2))
+
+// A step's q.
+qOf : Step -> Integer
+qOf (n, t, s, _, _, _, _) = (n + 1 - t) / s
+
+stepOK : Step -> Bit
+stepOK (n, t, s, a, x, y, w) =
+    n > 1 /\ gcdI n 6 == 1 /\ gcdI (md (4 * a * a * a + 27 * b * b) n) n == 1
+    /\ s >= 1 /\ m % s == 0 /\ m >= 2
+    /\ w * w >= n /\ q - 1 - w > 0 /\ (q - 1 - w) * (q - 1 - w) > 4 * w
+    /\ gcdI r.2 n == 1 /\ md (r.0 - x * zz) n == 0 /\ md (r.1 + y * zz * r.2) n == 0
+    /\ gcdI u.2 n == 1
+  where
+    b = md (y * y - x * x * x - a * x) n
+    m = n + 1 - t
+    q = m / s
+    r = mulJ n a (x, y) (m - 1)
+    zz = md (r.2 * r.2) n
+    u = mulJ n a (x, y) s
+
+// A chain: every step holds, each step's q is the next step's N, and the
+// last q is the last number of a Pocklington certificate list.
+chainOK : {k, j, m} (fin k, k >= 1, fin j, j >= 1, fin m) => [k]Step -> [j](Integer, Integer, [m]Integer) -> Bit
+chainOK steps small =
+    and [ stepOK st | st <- steps ]
+    /\ and [ qOf st == nx.0 | st <- steps | nx <- drop`{1} steps ]
+    /\ qOf (last steps) == (last small).0 /\ certOK small

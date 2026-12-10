@@ -22,20 +22,18 @@
  * P256Ecdh.cry's forms and statements at P-521's sizes, over P-521's field
  * (fmul is fx_mont with the special flag, p521_mul at u64[9]); 66 bytes
  * are 528 bits in 576 bits of limbs (P521Limbs.cry's fromBe66, toBe66).
- *
- * The lemmas P-256's and P-384's ecdhOK is proved through are still to be
- * stated here at these sizes (proofs/p521_ecdh_fips.saw, not written).
  */
 module P521Ecdh where
 
 import P521Limbs
 import EcLimbs (load64, store64, fxAdd)
 import MontProof (valN)
-import P521Proof (P, mv, canon, fz)
+import P521Proof (P, mv, canon, fz, cR, zr)
 import P521Point (Pt, fAdd, zmul, zadd)
-import P521Pow (invE, powBits, expBits, powWin521, KInv)
+import P521Pow (invE, powBits, expBits, expBitsK, powWin521, KInv, oneL)
 import P521Mul
 import P521Ec
+import P521Smul (sSmall)
 import P521Group (bP, proj, onCurve)
 import Poly1305Proof (ti)
 
@@ -214,3 +212,207 @@ ecdhOK sk peer out0 = c.0 == s.0 /\ (if s.0 then c.1 == s.1 else c.1 == out0)
   where
     c = ecdhC sk peer out0
     s = ecdhSpec sk peer
+
+/* -- the lemmas ecdhOK is proved through (proofs/p521_ecdh_fips.saw) ---------------- */
+
+// Bytes and limbs: 66 bytes are the low 528 of the limbs' 576 bits.
+inBytes : [66][8] -> Bit
+inBytes s = val32 (fromBe66 s) == zext (join s)
+
+outBytes : L8 -> Bit
+outBytes x = toBe66 x == split (drop`{48} (val32 x))
+
+ldSt : Fe -> Bit
+ldSt f = load64 (store64 f) == f
+
+stLd : L8 -> Bit
+stLd x = store64 (load64 x) == x
+
+loadJoin : L8 -> Bit
+loadJoin x = join (reverse (load64 x)) == val32 x
+
+// Eighteen limbs below p are canonical when paired, and their value.
+canon8 : L8 -> Bit
+canon8 x = (val32 x < `P) == canon (load64 x) /\ valN (load64 x) == ti (val32 x)
+
+// Below p as words and as integers.
+ltTi : [576] -> Bit
+ltTi x = (x < `P) == (ti x < `P)
+
+// The curve's constants paired, and their values.
+consts8 : Bit
+consts8 = load64 r2pC == oneL /\ load64 oneC == oneL /\ load64 oneM == oneL /\ load64 pC == pLimbs /\ pm2C == invE
+    /\ canon (load64 aC) /\ canon (load64 bC) /\ canon (load64 oneM)
+    /\ mv (load64 aC) == fromInteger (`P - 3) /\ mv (load64 bC) == bP /\ mv (load64 oneM) == 1
+
+// fadd is fx_add_mod on the paired limbs, for canonical inputs.
+faddEq : L8 -> L8 -> Bit
+faddEq a b = (val32 a < `P /\ val32 b < `P) ==> faddC a b == store64 (fAdd (load64 a) (load64 b))
+
+// The operations on eighteen limbs in Z p.
+fmul8 : L8 -> L8 -> Bit
+fmul8 a b = (canon (load64 a) /\ canon (load64 b)) ==>
+    (canon (load64 r) /\ mv (load64 r) == zmul (mv (load64 a)) (mv (load64 b)))
+  where r = fmulC a b
+
+fadd8 : L8 -> L8 -> Bit
+fadd8 a b = (canon (load64 a) /\ canon (load64 b)) ==>
+    (canon (load64 r) /\ mv (load64 r) == zadd (mv (load64 a)) (mv (load64 b)))
+  where r = faddC a b
+
+// P-521's to_mont and from_mont are products by 1 (R = 1): mv is fz.
+mvIsFz : Fe -> Bit
+mvIsFz f = mv f == fz f
+
+toMont8 : L8 -> Bit
+toMont8 x = canon (load64 x) ==> (canon (load64 r) /\ mv (load64 r) == fz (load64 x))
+  where r = toMontC x
+
+fromMont8 : L8 -> Bit
+fromMont8 x = canon (load64 x) ==> (canon (load64 r) /\ fz (load64 r) == mv (load64 x))
+  where r = fromMontC x
+
+// Canonical limbs are equal exactly when their elements are.
+canonEq : Fe -> Fe -> Bit
+canonEq f g = (canon f /\ canon g) ==> ((f == g) == (mv f == mv g))
+
+canonEq8 : L8 -> L8 -> Bit
+canonEq8 a b = (canon (load64 a) /\ canon (load64 b)) ==> ((a == b) == (mv (load64 a) == mv (load64 b)))
+
+// A canonical element's fromZ is its limbs' value.
+fzVal : Fe -> Bit
+fzVal f = canon f ==> fromZ (fz f) == valN f
+
+// proj at z = 1.
+projOne : Z P -> Z P -> Bit
+projOne x y = proj (x, y) 1 == (x, y, 1)
+
+// The curve's equation as ec_rhs computes it.
+curveEq : Z P -> Z P -> Bit
+curveEq x y = onCurve (x, y) == (zmul y y == zadd (zadd (zmul (zmul x x) x) (zmul (fromInteger (`P - 3)) x)) bP)
+
+// ec_decode: the point and its verdict are SEC 1's.
+decodeOK : [133][8] -> Bit
+decodeOK s = c.1 == d.0 /\ (c.1 ==> repLP (load64 c.0.0, load64 c.0.1, load64 c.0.2) d.1)
+  where
+    c = decodeC s
+    d = decodePoint s
+
+// ec_scalar: 1 <= d < n, and the limbs' value.
+scalarOK : [66][8] -> Bit
+scalarOK sk = c.1 == (1 <= os2i sk /\ os2i sk < `N) /\ toInteger (scalarBits c.0) == os2i sk
+  where c = scalarC sk
+
+// An accepted scalar is below 2^521 (below n), as fx_mul_jac's theorem
+// takes it (P521Smul.cry's sSmall).
+scalarSmall : [66][8] -> Bit
+scalarSmall sk = c.1 ==> sSmall c.0
+  where c = scalarC sk
+
+// ec_affine on EcPoint's coordinates standing for a: false at infinity;
+// otherwise x, canonical, in normal form.
+affineOK : Pt -> Aff -> Bit
+affineOK r a = repLP r a ==> (c.2 == ~ a.0 /\ (~ a.0 ==> (canon (load64 c.0) /\ fz (load64 c.0) == a.1)))
+  where c = affineC (store64 r.0, store64 r.1, store64 r.2)
+
+// The x-coordinate's bytes.
+outOK : L8 -> Bit
+outOK x = canon (load64 x) ==> toBe66 x == i2os (fromZ (fz (load64 x)))
+
+// x Z (1/Z) = x.
+cancelZ : Z P -> Z P -> Bit
+cancelZ x z = z != 0 ==> zmul (zmul x z) (inv z) == x
+
+cancelId : Z P -> Z P -> Z P -> Bit
+cancelId x z u = zmul (zmul x z) u == x + zmul x (z * u - 1)
+
+// toInteger is one-to-one on words.
+tiInj : [576] -> [576] -> Bit
+tiInj x y = ti x == ti y ==> x == y
+
+// canonEq's three steps.
+mvFz : Fe -> Fe -> Bit
+mvFz f g = mv f == mv g ==> fz f == fz g
+
+fzValEq : Fe -> Fe -> Bit
+fzValEq f g = (canon f /\ canon g /\ fz f == fz g) ==> valN f == valN g
+
+valEq : Fe -> Fe -> Bit
+valEq f g = valN f == valN g ==> f == g
+
+// fz from mv: times R, which is 1 here (named, so that equal arguments
+// give equal results to the solvers).
+timesR : Z P -> Z P
+timesR x = x * cR
+
+fzMv : Fe -> Bit
+fzMv f = fz f == timesR (mv f)
+
+// decodeOK's pieces: a coordinate's range check and value; the curve
+// check; the point in EcPoint's coordinates.
+coordOK : [66][8] -> Bit
+coordOK b = (ltC x pC == 1) == (os2i b < `P) /\ ((ltC x pC == 1) ==> (canon (load64 x) /\ fz (load64 x) == fromInteger (os2i b)))
+  where x = fromBe66 b
+
+curveOK : L8 -> L8 -> Bit
+curveOK x y = (canon (load64 x) /\ canon (load64 y)) ==>
+    ((eqC (fmulC ym ym) (rhsC xm) == 1) == onCurve (fz (load64 x), fz (load64 y)))
+  where
+    xm = toMontC x
+    ym = toMontC y
+
+pointOK : L8 -> L8 -> Bit
+pointOK x y = (canon (load64 x) /\ canon (load64 y)) ==>
+    repLP (load64 (toMontC x), load64 (toMontC y), load64 oneM) (False, fz (load64 x), fz (load64 y))
+
+// An octet string's integer, as the 576-bit word's.
+os2iTi : [66][8] -> Bit
+os2iTi b = os2i b == ti (zext (join b) : [576])
+
+// Ranges in words and in integers.
+rangeTi : [576] -> Bit
+rangeTi x = (x < drop nP) == (ti x < `N) /\ (x != 0) == (1 <= ti x)
+
+// fromInteger undoes toInteger.
+fromTi : [576] -> Bit
+fromTi x = (fromInteger (ti x) : [576]) == x
+
+// proj's definition.
+projDef : Z P -> Z P -> Z P -> Bit
+projDef x y z = proj (x, y) z == (zmul x z, zmul y z, z)
+
+// load64 and store64 of zero.
+zeroLS : Bit
+zeroLS = load64 (zero : L8) == zero /\ store64 (zero : Fe) == zero /\ fz (zero : Fe) == 0
+
+// inv by definition.
+invDef : Z P -> Bit
+invDef x = inv x == powBits x (expBitsK`{KInv} invE)
+
+// scalarOK with toInteger named.
+scalarOKti : [66][8] -> Bit
+scalarOKti sk = c.1 == (1 <= ti w /\ ti w < `N) /\ ti (scalarBits c.0) == ti w
+  where
+    c = scalarC sk
+    w = zext (join sk) : [576]
+
+// affineOK's pieces: Z out of Montgomery form; the infinity test; 1/Z
+// into it; x Z (1/Z) out of it.
+affZ : Fe -> Bit
+affZ rz = canon rz ==> (canon (load64 z) /\ fz (load64 z) == mv rz)
+  where z = fromMontC (store64 rz)
+
+affOk : L8 -> Bit
+affOk z = canon (load64 z) ==> ((isZeroC z == 0) == (fz (load64 z) != 0))
+
+affInv : L8 -> Bit
+affInv z = canon (load64 z) ==> (canon (load64 zi) /\ mv (load64 zi) == inv (fz (load64 z)))
+  where zi = toMontC (finvC z)
+
+affX : Fe -> L8 -> Bit
+affX rx zi = (canon rx /\ canon (load64 zi)) ==> (canon (load64 x) /\ fz (load64 x) == zmul (mv rx) (mv (load64 zi)))
+  where x = fromMontC (fmulC (store64 rx) zi)
+
+// The low 528 bits' bytes.
+i2osTi : [576] -> Bit
+i2osTi w = i2os (ti w) == split (drop`{48} w)

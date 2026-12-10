@@ -28,10 +28,11 @@
  *     n G = inf and the Hasse bound's window 2n > p + 1 + 2 sqrt p are
  *     checked by evaluation (P521Prime.cry), from which the group's order
  *     being n follows by Lagrange's and Hasse's theorems for n prime.
- *     That n is prime is FIPS 186-5's statement and is NOT checked here
- *     (as P-256's and P-384's n are): n - 1's factorization is not known
- *     to this repository's tools and SafeCurves publishes no chain for
- *     it; a certificate for it (ECPP) is still to be added.
+ *     That n is prime is checked too (P521Prime.cry's nPrime): by an
+ *     elliptic-curve primality certificate (Ecpp.cry, P521NCert.cry),
+ *     where P-256's and P-384's n have Pocklington certificates (n - 1
+ *     has a large factor not factored here, and SafeCurves publishes no
+ *     chain for P-521's n).
  *
  * The rest is proved. The point formulas (P521Point.cry's Z p forms) are
  * related to the law through polynomial identities in Z p, with the
