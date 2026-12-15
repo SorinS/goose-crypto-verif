@@ -1,7 +1,7 @@
 // Keccak-f[1600] as goose-crypto computes it, exported for SAW: one state,
 // and two at once (keccak_f2, for ML-KEM's paired SHAKE streams).
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.8";
+import crypto from "SorinS/goose-crypto@v0.9.9";
 import crypto.bignum;
 import crypto.bignum.sha3;
 

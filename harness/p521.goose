@@ -8,7 +8,7 @@
 // stays a function for the proofs' overrides; a harness of its own so
 // that the other curves' _g6_N names do not move.
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.8";
+import crypto from "SorinS/goose-crypto@v0.9.9";
 import crypto.bignum;
 import crypto.bignum.ec;
 

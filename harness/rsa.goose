@@ -9,7 +9,7 @@
 // A harness of its own, so that build/mont.bc's instance names, which
 // proofs/mont*.saw use, stay as they are.
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.8";
+import crypto from "SorinS/goose-crypto@v0.9.9";
 import crypto.bignum;
 import crypto.bignum.mont;
 import crypto.bignum.rsa;

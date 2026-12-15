@@ -3,7 +3,7 @@
 // SHA-512 instructions nor AVX2, called directly so that no CPU check is in
 // the way. SHA-384, SHA-512/224 and SHA-512/256 compress with it too.
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.8";
+import crypto from "SorinS/goose-crypto@v0.9.9";
 import crypto.bignum;
 import crypto.bignum.sha512;
 

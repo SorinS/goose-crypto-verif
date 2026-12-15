@@ -72,7 +72,7 @@ is proved and what is assumed.
 ## Layout
 
 - `harness/`: Goose programs that export the goose-crypto functions under
-  proof (`export fn`), importing goose-crypto v0.9.8 as a package
+  proof (`export fn`), importing goose-crypto v0.9.9 as a package
   (`harness/rsa.goose`: RSA and finite-field DH above the Montgomery
   arithmetic, a harness of its own so that `build/mont.bc`'s instance
   names stay as the Montgomery proofs use them).
@@ -898,10 +898,13 @@ pieces of ChaCha20, SHA-256, the SHA-512 family and SHA-1, and X25519's field ar
 - **The C shim.** The proofs are about goose-crypto's Goose code. On
   hardware that has them, goose-crypto runs C kernels instead: SHA-NI and
   ARMv8 SHA for SHA-256, SHA-512 and SHA-1 (and their AVX2 kernels), AVX2
-  and NEON for ChaCha20, AES-NI and ARMv8 AES,
-  PCLMULQDQ and PMULL for GHASH. Those are checked by test vectors,
-  Wycheproof and goose-crypto's tests that compare each kernel with the
-  Goose path (`hw_paths`), not proved. (The Goose four-block paths
+  and NEON for ChaCha20, AES-NI and ARMv8 AES (from v0.9.9 also the AES
+  modes whole, CTR, CBC, CFB, OFB and XTS, which `goose run` and arm64
+  Linux take), PCLMULQDQ and PMULL for GHASH; on arm64 Linux the
+  instructions are found at run time and reached through inline assembly.
+  Those are checked by test vectors, Wycheproof and goose-crypto's tests
+  that compare each kernel with the Goose path (`hw_paths`,
+  `aes_mode_kernels`), not proved. (The Goose four-block paths
   `sha256_blocks4` and `sha512_blocks4`, which x86-64 takes without those,
   are proved.)
 - **The rest of each proved algorithm.** ChaCha20: lengths other than those

@@ -3,7 +3,7 @@
 // with the message given (no randomness), and the pieces under them that
 // the proofs take one at a time.
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.8";
+import crypto from "SorinS/goose-crypto@v0.9.9";
 import crypto.bignum;
 import crypto.bignum.sha3;
 import crypto.bignum.mlkem;
