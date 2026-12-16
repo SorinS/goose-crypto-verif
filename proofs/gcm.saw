@@ -115,9 +115,9 @@ let update_spec n = do {
 let gz3 = w4_unint_z3 ["bmul64", "rev64", "ghashAcc", "ghashReduce", "ghashMul", "powerOps"];
 bmul64 <- gstep "bmul64" (llvm_verify m "bignum_bmul64_g6" [] true bmul64_spec z3_);
 rev64 <- gstep "rev64" (llvm_verify m "bignum_rev64_g6" [] true rev64_spec z3_);
-acc <- gstep "ghash_acc" (llvm_verify m "bignum_ghash_acc_g6_113" [bmul64, rev64] true acc_spec (w4_unint_z3 ["bmul64", "rev64"]));
+acc <- gstep "ghash_acc" (llvm_verify m "bignum_ghash_acc_g6_121" [bmul64, rev64] true acc_spec (w4_unint_z3 ["bmul64", "rev64"]));
 reduce <- gstep "ghash_reduce" (llvm_verify m "bignum_ghash_reduce_g6" [rev64] true reduce_spec (w4_unint_z3 ["rev64"]));
-mul <- gstep "ghash_mul" (llvm_verify m "bignum_ghash_mul_g6_112" [acc, reduce] true mul_spec (w4_unint_z3 ["ghashAcc", "ghashReduce"]));
+mul <- gstep "ghash_mul" (llvm_verify m "bignum_ghash_mul_g6_120" [acc, reduce] true mul_spec (w4_unint_z3 ["ghashAcc", "ghashReduce"]));
 set_power <- gstep "ghash_set_power" (llvm_verify m "bignum_ghash_set_power_g6" [rev64] true set_power_spec (w4_unint_z3 ["rev64"]));
 
 // (gcm_ovs, per number of rounds: gcm_mul_h, gcm_finish, gcm_ghash at
@@ -131,7 +131,7 @@ let data_lens = [0, 1, 16, 17, 64, 65, 128, 129];
 let gcm_lens = [(0, 0), (13, 0), (0, 1), (13, 1), (13, 16), (13, 17), (0, 64), (13, 64), (13, 65), (13, 128), (13, 129)];
 
 updates <- for [0, 13, 1, 16, 17, 64, 65, 128, 129] (\n ->
-    gstep (str_concat "ghash_update, bytes: " (show n)) (llvm_verify m "bignum_ghash_update_g6_126" [acc, reduce, mul] true (update_spec n) gz3));
+    gstep (str_concat "ghash_update, bytes: " (show n)) (llvm_verify m "bignum_ghash_update_g6_134" [acc, reduce, mul] true (update_spec n) gz3));
 
 /* -- the counter mode ------------------------------------------------------------- */
 
@@ -280,18 +280,18 @@ barrier <- llvm_unsafe_assume_spec m "bignum_ct_barrier_u32_g6" barrier_spec;
 let ghz3 = w4_unint_z3 ["ghashUpdate", "ghashMul", "encryptBlockSk", "encrypt4", "bitslice", "unbitslice"];
 gcm_ovs <- for [10, 14] (\nr -> do {
     print (str_concat "== rounds: " (show nr));
-    j0 <- gstep "gcm_j0" (llvm_verify m "bignum_gcm_j0_g6_119" [] true (j0_spec nr) z3_);
+    j0 <- gstep "gcm_j0" (llvm_verify m "bignum_gcm_j0_g6_127" [] true (j0_spec nr) z3_);
     ghashes <- for (concat aad_lens data_lens) (\n ->
-        gstep (str_concat "gcm_ghash, bytes: " (show n)) (llvm_verify m "bignum_gcm_ghash_g6_120" updates true (ghash_spec nr n) gz3));
-    mul_h <- gstep "gcm_mul_h" (llvm_verify m "bignum_gcm_mul_h_g6_129" [mul] true (mul_h_spec nr) gz3);
-    finish <- gstep "gcm_finish" (llvm_verify m "bignum_gcm_finish_g6_135" [mul_h, encb_at nr] true (finish_spec nr) ghz3);
+        gstep (str_concat "gcm_ghash, bytes: " (show n)) (llvm_verify m "bignum_gcm_ghash_g6_128" updates true (ghash_spec nr n) gz3));
+    mul_h <- gstep "gcm_mul_h" (llvm_verify m "bignum_gcm_mul_h_g6_137" [mul] true (mul_h_spec nr) gz3);
+    finish <- gstep "gcm_finish" (llvm_verify m "bignum_gcm_finish_g6_143" [mul_h, encb_at nr] true (finish_spec nr) ghz3);
     let ctrs = nth ctr32 (eval_int {{ (`nr - 10) / 4 : [64] }});
     encs <- for gcm_lens (\(a, n) ->
         gstep (str_concat "gcm_encrypt, aad and data bytes: " (show (eval_int {{ `a * 1000 + `n : [64] }})))
-          (llvm_verify m "bignum_gcm_encrypt_g6_117" (concat [j0, inc, mul_h, finish] (concat ghashes ctrs)) true (encrypt_spec nr a n) ghz3));
+          (llvm_verify m "bignum_gcm_encrypt_g6_125" (concat [j0, inc, mul_h, finish] (concat ghashes ctrs)) true (encrypt_spec nr a n) ghz3));
     decs <- for gcm_lens (\(a, n) ->
         gstep (str_concat "gcm_decrypt, aad and data bytes: " (show (eval_int {{ `a * 1000 + `n : [64] }})))
-          (llvm_verify m "bignum_gcm_decrypt_g6_138" (concat [j0, inc, mul_h, finish, barrier] (concat ghashes ctrs)) true (decrypt_spec nr a n) ghz3));
+          (llvm_verify m "bignum_gcm_decrypt_g6_146" (concat [j0, inc, mul_h, finish, barrier] (concat ghashes ctrs)) true (decrypt_spec nr a n) ghz3));
     return (mul_h, finish, ghashes, ctrs, encs, decs);
 });
 
