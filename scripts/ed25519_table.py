@@ -12,12 +12,12 @@
 #   scripts/ed25519_table.py [path/to/bignum/ed25519.goose]
 #
 # The default path is goose's package cache at the version the harnesses
-# import (SorinS/goose-crypto@v0.9.8).
+# import (SorinS/goose-crypto@v0.9.9).
 import os
 import re
 import sys
 
-VERSION = 'v0.9.8'
+VERSION = 'v0.9.9'
 
 
 def fe(text, name):

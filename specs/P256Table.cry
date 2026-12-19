@@ -1,5 +1,5 @@
 /*
- * goose-crypto's P256_G_TABLE (bignum/p256_table.goose, v0.9.8), written
+ * goose-crypto's P256_G_TABLE (bignum/p256_table.goose, v0.9.9), written
  * out by scripts/p256_table.py: entry 32 i + j (i < 43, j < 32) is meant
  * to be (j + 1) 2^(6 i) G, affine, x then y, each in Montgomery form as
  * four 64-bit limbs, least significant first. P256TableCheck.cry checks

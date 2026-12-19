@@ -1,5 +1,5 @@
 /*
- * goose-crypto's ED_BTAB (bignum/ed25519.goose, v0.9.8), written out by
+ * goose-crypto's ED_BTAB (bignum/ed25519.goose, v0.9.9), written out by
  * scripts/ed25519_table.py: entry 8 i + j (i < 32, j < 8) is meant to be
  * (j + 1) 256^i B as EdNiels (y + x, y - x, 2 d x y), each five 51-bit
  * limbs, least significant first; and the base point B as the source
