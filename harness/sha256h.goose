@@ -4,7 +4,7 @@
 // picks. Built at goose's -O0 (GOOSE_FLAGS="--no-inline-fns -O0") so that
 // every function stays a function for the proofs' overrides.
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.9";
+import crypto from "SorinS/goose-crypto@v1.0.0";
 import crypto.bignum;
 import crypto.bignum.sha256;
 import crypto.bignum.hmac;

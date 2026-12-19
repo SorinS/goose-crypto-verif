@@ -16,17 +16,17 @@ let fe_val x = llvm_struct_value [llvm_struct_value [llvm_term x]];
 let rot_value = llvm_struct_value [ llvm_term {{ 14 : [32] }}, llvm_term {{ 18 : [32] }}, llvm_term {{ 41 : [32] }},
                                     llvm_term {{ 28 : [32] }}, llvm_term {{ 34 : [32] }}, llvm_term {{ 39 : [32] }} ];
 let frame_fixed = do {
-    llvm_points_to (llvm_field (glob "bignum_SHA512_K_g6") "e") (llvm_term {{ K }});
-    llvm_points_to (llvm_field (glob "bignum_SHA512_IV_g6") "e") (llvm_term {{ H0_512 }});
-    llvm_points_to (glob "bignum_SHA512_ROT_MEM_g6") rot_value;
-    llvm_points_to (llvm_field (glob "bignum_SC_L_g6") "e") (llvm_term {{ scL }});
-    llvm_points_to (glob "bignum_SC_M0I_g6") (llvm_term {{ scM0I }});
-    llvm_points_to (llvm_field (glob "bignum_SC_R_g6") "e") (llvm_term {{ scR }});
-    llvm_points_to (llvm_field (glob "bignum_SC_R2_g6") "e") (llvm_term {{ scR2 }});
-    llvm_points_to (glob "bignum_ED_D_g6") (fe_val {{ edD }});
-    llvm_points_to (glob "bignum_ED_SQRTM1_g6") (fe_val {{ edSqrtM1 }});
-    llvm_points_to (glob "bignum_ED_D2_g6") (fe_val {{ edD2 }});
-    llvm_points_to (llvm_field (glob "bignum_ED_L_g6") "e") (llvm_term {{ edL }});
+    llvm_points_to (llvm_field (glob "bignum_detail_SHA512_K_g13") "e") (llvm_term {{ K }});
+    llvm_points_to (llvm_field (glob "bignum_detail_SHA512_IV_g13") "e") (llvm_term {{ H0_512 }});
+    llvm_points_to (glob "bignum_detail_SHA512_ROT_MEM_g13") rot_value;
+    llvm_points_to (llvm_field (glob "bignum_detail_SC_L_g13") "e") (llvm_term {{ scL }});
+    llvm_points_to (glob "bignum_detail_SC_M0I_g13") (llvm_term {{ scM0I }});
+    llvm_points_to (llvm_field (glob "bignum_detail_SC_R_g13") "e") (llvm_term {{ scR }});
+    llvm_points_to (llvm_field (glob "bignum_detail_SC_R2_g13") "e") (llvm_term {{ scR2 }});
+    llvm_points_to (glob "bignum_detail_ED_D_g13") (fe_val {{ edD }});
+    llvm_points_to (glob "bignum_detail_ED_SQRTM1_g13") (fe_val {{ edSqrtM1 }});
+    llvm_points_to (glob "bignum_detail_ED_D2_g13") (fe_val {{ edD2 }});
+    llvm_points_to (llvm_field (glob "bignum_detail_ED_L_g13") "e") (llvm_term {{ edL }});
 };
 // The software-only switch (either value) and the tables ED_BTAB,
 // ED_BNAF and ED_BNAF128 (any contents; verification reads the last two).
@@ -34,20 +34,20 @@ let frame_pre = do {
     llvm_alloc_global "gs_globals_main";
     frame_fixed;
     soft <- llvm_fresh_var "soft" (llvm_int 8);
-    llvm_points_to (glob "bignum_sha512_soft_only_g6") (llvm_term soft);
+    llvm_points_to (glob "bignum_detail_sha512_soft_only_g13") (llvm_term soft);
     tab <- llvm_fresh_var "tab" (llvm_array 3840 (llvm_int 64));
-    llvm_points_to (glob "bignum_ED_BTAB_g6") (llvm_struct_value [llvm_term tab]);
+    llvm_points_to (glob "bignum_detail_ED_BTAB_g13") (llvm_struct_value [llvm_term tab]);
     bn <- llvm_fresh_var "bnaf" (llvm_array 960 (llvm_int 64));
-    llvm_points_to (glob "bignum_ED_BNAF_g6") (llvm_struct_value [llvm_term bn]);
+    llvm_points_to (glob "bignum_detail_ED_BNAF_g13") (llvm_struct_value [llvm_term bn]);
     bn128 <- llvm_fresh_var "bnaf128" (llvm_array 960 (llvm_int 64));
-    llvm_points_to (glob "bignum_ED_BNAF128_g6") (llvm_struct_value [llvm_term bn128]);
+    llvm_points_to (glob "bignum_detail_ED_BNAF128_g13") (llvm_struct_value [llvm_term bn128]);
     return (soft, tab, bn, bn128);
 };
 let frame_post soft tab bn bn128 = do {
     frame_fixed;
-    llvm_points_to (glob "bignum_sha512_soft_only_g6") (llvm_term soft);
-    llvm_points_to (glob "bignum_ED_BTAB_g6") (llvm_struct_value [llvm_term tab]);
-    llvm_points_to (glob "bignum_ED_BNAF_g6") (llvm_struct_value [llvm_term bn]);
-    llvm_points_to (glob "bignum_ED_BNAF128_g6") (llvm_struct_value [llvm_term bn128]);
+    llvm_points_to (glob "bignum_detail_sha512_soft_only_g13") (llvm_term soft);
+    llvm_points_to (glob "bignum_detail_ED_BTAB_g13") (llvm_struct_value [llvm_term tab]);
+    llvm_points_to (glob "bignum_detail_ED_BNAF_g13") (llvm_struct_value [llvm_term bn]);
+    llvm_points_to (glob "bignum_detail_ED_BNAF128_g13") (llvm_struct_value [llvm_term bn128]);
 };
 

@@ -108,11 +108,11 @@ let decompress_poly_spec d = do {
     llvm_points_to f_p (llvm_term {{ map decompressBV`{d} (decodeBV`{d} b) }});
 };
 
-canon <- llvm_verify m "bignum_mlkem_canon_g6" [] true canon_spec (w4_unint_z3 []);
-compress    <- for [4, 5, 10, 11] (\d -> llvm_verify m "bignum_mlkem_compress_g6" [] true (compress_spec d) (w4_unint_z3 []));
-decompress  <- for [4, 5, 10, 11] (\d -> llvm_verify m "bignum_mlkem_decompress_g6" [] true (decompress_spec d) (w4_unint_z3 []));
-pack        <- for [4, 5, 10, 11, 12] (\d -> llvm_verify m "bignum_mlkem_pack_g6" [] true (pack_spec d) (w4_unint_z3 []));
-unpack      <- for [4, 5, 10, 11, 12] (\d -> llvm_verify m "bignum_mlkem_unpack_g6" [] true (unpack_spec d) (w4_unint_z3 []));
+canon <- llvm_verify m "bignum_detail_mlkem_canon_g13" [] true canon_spec (w4_unint_z3 []);
+compress    <- for [4, 5, 10, 11] (\d -> llvm_verify m "bignum_detail_mlkem_compress_g13" [] true (compress_spec d) (w4_unint_z3 []));
+decompress  <- for [4, 5, 10, 11] (\d -> llvm_verify m "bignum_detail_mlkem_decompress_g13" [] true (decompress_spec d) (w4_unint_z3 []));
+pack        <- for [4, 5, 10, 11, 12] (\d -> llvm_verify m "bignum_detail_mlkem_pack_g13" [] true (pack_spec d) (w4_unint_z3 []));
+unpack      <- for [4, 5, 10, 11, 12] (\d -> llvm_verify m "bignum_detail_mlkem_unpack_g13" [] true (unpack_spec d) (w4_unint_z3 []));
 
 llvm_verify m "encode12_g" (concat [canon] pack) true encode12_spec (w4_unint_z3 ["canon", "encodeBV"]);
 llvm_verify m "decode12_g" unpack true decode12_spec (w4_unint_z3 ["decodeBV"]);

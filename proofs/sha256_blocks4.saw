@@ -40,17 +40,17 @@ let blocks4_spec q = do {
     globals_post soft;
 };
 
-round <- llvm_verify m "bignum_sha256_round_g6" [] true round_spec (w4_unint_z3 []);
-eight8 <- llvm_verify m "bignum_sha256_8_g6" [round] true eight_spec (w4_unint_z3 ["newA", "newE"]);
-s0_ov <- llvm_verify m "bignum_sha256_s0_g6" [] true (sigma_spec {{ s0 }}) (w4_unint_z3 []);
-s1_ov <- llvm_verify m "bignum_sha256_s1_g6" [] true (sigma_spec {{ s1 }}) (w4_unint_z3 []);
+round <- llvm_verify m "bignum_detail_sha256_round_g13" [] true round_spec (w4_unint_z3 []);
+eight8 <- llvm_verify m "bignum_detail_sha256_8_g13" [round] true eight_spec (w4_unint_z3 ["newA", "newE"]);
+s0_ov <- llvm_verify m "bignum_detail_sha256_s0_g13" [] true (sigma_spec {{ s0 }}) (w4_unint_z3 []);
+s1_ov <- llvm_verify m "bignum_detail_sha256_s1_g13" [] true (sigma_spec {{ s1 }}) (w4_unint_z3 []);
 // The schedule's sums and the round constants' come out of the simulator
 // as What4 builds them (a sum's terms in its own order); the specification's,
 // built by What4 too with s0 and s1 uninterpreted, come out the same.
 let b4_tactic = w4_unint_z3 ["eight", "s0", "s1"];
 b4_ovs <- for [1, 2] (\q ->
     step (str_concat "sha256_blocks4, blocks: " (show (eval_int {{ 4 * `q : [16] }})))
-        (llvm_verify m "bignum_sha256_blocks4_g6_27" [eight8, s0_ov, s1_ov] true (blocks4_spec q) b4_tactic));
+        (llvm_verify m "bignum_detail_sha256_blocks4_g13_27" [eight8, s0_ov, s1_ov] true (blocks4_spec q) b4_tactic));
 
 /* -- the dispatcher and the hasher, four blocks or more -------------------------- */
 
@@ -58,18 +58,18 @@ b4_ovs <- for [1, 2] (\q ->
 // the rotation counts from memory, sha256_blocks4 over the first 4 (n / 4)
 // blocks and sha256_blocks1 over the rest; on the other, sha256_blocks1
 // over all n. The CPU queries ASSUMED as in proofs/sha256_hash.saw.
-sixt <- llvm_verify m "bignum_sha256_16_g6" [eight8] true sixteen_spec (w4_unint_z3 ["eight"]);
-sched <- llvm_verify m "bignum_sha256_sched_g6" [] true sched_spec (w4_unint_z3 []);
+sixt <- llvm_verify m "bignum_detail_sha256_16_g13" [eight8] true sixteen_spec (w4_unint_z3 ["eight"]);
+sched <- llvm_verify m "bignum_detail_sha256_sched_g13" [] true sched_spec (w4_unint_z3 []);
 let ns = [1, 2, 4, 5, 6, 8];
 // (The path that reads the counts from memory passes the C a pointer to
 // a copy of them, which the spec with the counts in a local matches.)
 b1_ovs <- step "sha256_blocks1" (for ns (\n ->
-    llvm_verify m "bignum_sha256_blocks1_g6_16" [sixt, sched] true (blocks1_spec n false) (w4_unint_z3 ["sixteen", "schedImpl"])));
+    llvm_verify m "bignum_detail_sha256_blocks1_g13_16" [sixt, sched] true (blocks1_spec n false) (w4_unint_z3 ["sixteen", "schedImpl"])));
 no_sha <- llvm_unsafe_assume_spec m "cpu_hardware_sha256_g3" no_sha_spec;
 no_avx2 <- for ns (\n -> llvm_unsafe_assume_spec m "cpu_sha256_blocks_avx2_g3_12" (no_avx2_spec n));
-rot_counts <- llvm_unsafe_assume_spec m "bignum_sha_rot_counts_g6" rot_counts_spec;
+rot_counts <- llvm_unsafe_assume_spec m "bignum_detail_sha_rot_counts_g13" rot_counts_spec;
 blocks_ovs <- step "sha256_blocks" (for ns (\n ->
-    llvm_verify m "bignum_sha256_blocks_g6_5" (concat [no_sha, rot_counts] (concat no_avx2 (concat b4_ovs b1_ovs))) true (blocks_spec n) (w4_unint_z3 ["compressImpl"])));
+    llvm_verify m "bignum_detail_sha256_blocks_g13_5" (concat [no_sha, rot_counts] (concat no_avx2 (concat b4_ovs b1_ovs))) true (blocks_spec n) (w4_unint_z3 ["compressImpl"])));
 
 // sha256(data) for an n-byte message, into out (as in proofs/sha256_hash.saw).
 let hash_spec n = do {

@@ -31,24 +31,24 @@ let byte = llvm_int 8;
 let ec_tac = w4_unint_z3 ["mulWide", "addCarry", "feMac", "reduceWide", "carryLimbs", "mul128"];
 dmw <- cstep "cpu::mul_wide" (llvm_verify md "cpu_mul_wide_g3" [] true mul_wide_spec (w4_unint_z3 []));
 dac <- cstep "cpu::add_carry" (llvm_verify md "cpu_add_carry_g3" [] true add_carry_spec (w4_unint_z3 []));
-dmac <- cstep "fe_mac" (llvm_verify md "bignum_fe_mac_g6" [dmw, dac] true mac_spec (w4_unint_z3 ["mulWide", "addCarry"]));
-dred <- cstep "fe_reduce_wide" (llvm_verify md "bignum_fe_reduce_wide_g6" [dac] true reduce_spec (w4_unint_z3 ["addCarry"]));
-dfmul <- cstep "fe_mul" (llvm_verify md "bignum_fe_mul_g6" [dmw, dmac, dred] true (fe2_spec {{ feMul }}) ec_tac);
-dfsq <- cstep "fe_sq" (llvm_verify md "bignum_fe_sq_g6" [dmw, dmac, dred] true (fe1_spec {{ feSq }}) ec_tac);
-dfadd <- cstep "fe_add" (llvm_verify md "bignum_fe_add_g6" [] true (fe2_spec {{ feAdd }}) ec_tac);
-dcl <- cstep "fe_carry_limbs" (llvm_verify md "bignum_fe_carry_limbs_g6" [] true carry_limbs_spec (w4_unint_z3 []));
-dfsub <- cstep "fe_sub" (llvm_verify md "bignum_fe_sub_g6" [dcl] true (fe2_spec {{ feSub }}) ec_tac);
-dfcarry <- cstep "fe_carry" (llvm_verify md "bignum_fe_carry_g6" [dcl] true carry_spec ec_tac);
-dffrom <- cstep "fe_from_bytes" (llvm_verify md "bignum_fe_from_bytes_g6" [] true from_bytes_spec ec_tac);
-dfto <- cstep "fe_to_bytes" (llvm_verify md "bignum_fe_to_bytes_g6" [dfcarry] true to_bytes_spec ec_tac);
+dmac <- cstep "fe_mac" (llvm_verify md "bignum_detail_fe_mac_g13" [dmw, dac] true mac_spec (w4_unint_z3 ["mulWide", "addCarry"]));
+dred <- cstep "fe_reduce_wide" (llvm_verify md "bignum_detail_fe_reduce_wide_g13" [dac] true reduce_spec (w4_unint_z3 ["addCarry"]));
+dfmul <- cstep "fe_mul" (llvm_verify md "bignum_detail_fe_mul_g13" [dmw, dmac, dred] true (fe2_spec {{ feMul }}) ec_tac);
+dfsq <- cstep "fe_sq" (llvm_verify md "bignum_detail_fe_sq_g13" [dmw, dmac, dred] true (fe1_spec {{ feSq }}) ec_tac);
+dfadd <- cstep "fe_add" (llvm_verify md "bignum_detail_fe_add_g13" [] true (fe2_spec {{ feAdd }}) ec_tac);
+dcl <- cstep "fe_carry_limbs" (llvm_verify md "bignum_detail_fe_carry_limbs_g13" [] true carry_limbs_spec (w4_unint_z3 []));
+dfsub <- cstep "fe_sub" (llvm_verify md "bignum_detail_fe_sub_g13" [dcl] true (fe2_spec {{ feSub }}) ec_tac);
+dfcarry <- cstep "fe_carry" (llvm_verify md "bignum_detail_fe_carry_g13" [dcl] true carry_spec ec_tac);
+dffrom <- cstep "fe_from_bytes" (llvm_verify md "bignum_detail_fe_from_bytes_g13" [] true from_bytes_spec ec_tac);
+dfto <- cstep "fe_to_bytes" (llvm_verify md "bignum_detail_fe_to_bytes_g13" [dfcarry] true to_bytes_spec ec_tac);
 dfsqns <- for [2, 5, 10, 20, 50, 100] (\n ->
-    cstep (str_concat "fe_sqn, n = " (show n)) (llvm_verify md "bignum_fe_sqn_g6" [dfsq] true (sqn_spec n) (w4_unint_z3 ["feSq"])));
+    cstep (str_concat "fe_sqn, n = " (show n)) (llvm_verify md "bignum_detail_fe_sqn_g13" [dfsq] true (sqn_spec n) (w4_unint_z3 ["feSq"])));
 let chain_ovs = concat [dfsq, dfmul] dfsqns;
-dfinv <- cstep "fe_invert" (llvm_verify md "bignum_fe_invert_g6" chain_ovs true (fe1_spec {{ feInvert }}) (w4_unint_z3 ["feSq", "feMul", "feSqn"]));
+dfinv <- cstep "fe_invert" (llvm_verify md "bignum_detail_fe_invert_g13" chain_ovs true (fe1_spec {{ feInvert }}) (w4_unint_z3 ["feSq", "feMul", "feSqn"]));
 // fe_pow22523: the inversion chain's values to z^(2^250 - 1), then two
 // squarings and a product.
-dfpow <- cstep "fe_pow22523" (llvm_verify md "bignum_fe_pow22523_g6" chain_ovs true (fe1_spec {{ fePow22523 }}) (w4_unint_z3 ["feSq", "feMul", "feSqn"]));
-dfneg <- cstep "fe_neg" (llvm_verify md "bignum_fe_neg_g6" [dfsub] true (fe1_spec {{ feNeg }}) (w4_unint_z3 ["feSub"]));
+dfpow <- cstep "fe_pow22523" (llvm_verify md "bignum_detail_fe_pow22523_g13" chain_ovs true (fe1_spec {{ fePow22523 }}) (w4_unint_z3 ["feSq", "feMul", "feSqn"]));
+dfneg <- cstep "fe_neg" (llvm_verify md "bignum_detail_fe_neg_g13" [dfsub] true (fe1_spec {{ feNeg }}) (w4_unint_z3 ["feSub"]));
 
 /* -- assumed: memcmp ------------------------------------------------------------------- */
 
@@ -80,8 +80,8 @@ let odd_spec = do {
     llvm_execute_func [fp];
     llvm_return (llvm_term {{ feIsOdd f }});
 };
-dfeq <- cstep "fe_eq" (llvm_verify md "bignum_fe_eq_g6" [dfto, dmemcmp] true eq_spec (w4_unint_z3 ["feToBytes"]));
-dfodd <- cstep "fe_is_odd" (llvm_verify md "bignum_fe_is_odd_g6" [dfto] true odd_spec (w4_unint_z3 ["feToBytes"]));
+dfeq <- cstep "fe_eq" (llvm_verify md "bignum_detail_fe_eq_g13" [dfto, dmemcmp] true eq_spec (w4_unint_z3 ["feToBytes"]));
+dfodd <- cstep "fe_is_odd" (llvm_verify md "bignum_detail_fe_is_odd_g13" [dfto] true odd_spec (w4_unint_z3 ["feToBytes"]));
 
 /* -- ed_encode, ed_decode ------------------------------------------------------------- */
 
@@ -109,8 +109,8 @@ denc <- cstep "ed_encode" (llvm_verify md "bignum_ed_encode_g6_1" [dfinv, dfmul,
 // source's limbs, and restated after the call.
 let glob f = llvm_field (llvm_global "gs_globals_main") f;
 let consts = do {
-    llvm_points_to (glob "bignum_ED_D_g6") (fe_val {{ edD }});
-    llvm_points_to (glob "bignum_ED_SQRTM1_g6") (fe_val {{ edSqrtM1 }});
+    llvm_points_to (glob "bignum_detail_ED_D_g13") (fe_val {{ edD }});
+    llvm_points_to (glob "bignum_detail_ED_SQRTM1_g13") (fe_val {{ edSqrtM1 }});
 };
 let decode_spec = do {
     llvm_alloc_global "gs_globals_main";

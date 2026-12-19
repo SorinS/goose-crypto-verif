@@ -9,7 +9,7 @@
 // A harness of its own, so that build/mont.bc's instance names, which
 // proofs/mont*.saw use, stay as they are.
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.9";
+import crypto from "SorinS/goose-crypto@v1.0.0";
 import crypto.bignum;
 import crypto.bignum.mont;
 import crypto.bignum.rsa;
@@ -30,12 +30,12 @@ export "verif_mont_modexp" fn modexp(r: u32[:], x: const u32[:], e: const u32[:]
 // r = x^e mod m for a public e.
 export "verif_mont_modexp_public" fn modexp_public(r: u32[:], x: const u32[:], e: const u32[:], m: const u32[:],
                                                    m0i: u32, r2: const u32[:]) {
-    bignum::mont_modexp_public(r, x, e, m, m0i, r2);
+    bignum_detail::mont_modexp_public(r, x, e, m, m0i, r2);
 }
 
 // r = x mod m for x of up to 2 m.len limbs.
 export "verif_mont_reduce" fn reduce(r: u32[:], x: const u32[:], m: const u32[:], m0i: u32, r2: const u32[:]) {
-    bignum::mont_reduce(r, x, m, m0i, r2);
+    bignum_detail::mont_reduce(r, x, m, m0i, r2);
 }
 
 // -1/m mod 2^32.
@@ -43,24 +43,24 @@ export "verif_mont_m0i" fn m0i(m0: u32) -> u32 { bignum::mont_m0i(m0) }
 
 // RSA's raw public operation x^e mod n, on k-byte strings.
 export "verif_rsa_public_op" fn public_op(key: const bignum::RsaPublicKey&, x: const u8[:], out: u8[:]) -> bool {
-    let r, ok = bignum::rsa_public_op_ct(key, x);
+    let r, ok = bignum::rsa_public_op(key, x);
     if ok { for i in out.len { out[i] = r[i]; } }
     return ok;
 }
 
 // The CRT: mb = cb^d mod n through p and q.
 export "verif_rsa_crt" fn crt(key: const bignum::RsaPrivateKey&, mb: u32[:], cb: const u32[:]) {
-    bignum::rsa_crt(key, mb, cb);
+    bignum_detail::rsa_crt(key, mb, cb);
 }
 
 // The checked private operation: out = c^d mod n, and whether out^e == c.
 export "verif_rsa_private_checked" fn private_checked(key: const bignum::RsaPrivateKey&, out: u32[:], c: const u32[:]) -> u32 {
-    return bignum::rsa_private_checked(key, out, c);
+    return bignum_detail::rsa_private_checked(key, out, c);
 }
 
 // EMSA-PKCS1-v1_5's encoding of a digest.
 export "verif_pkcs1_encode" fn pkcs1_encode(em: u8[:], bits: i64, digest: const u8[:]) {
-    bignum::pkcs1_encode(em, bits, digest);
+    bignum_detail::pkcs1_encode(em, bits, digest);
 }
 
 // base^x mod p on big-endian bytes.
@@ -90,18 +90,18 @@ export "verif_rsa_sign_pss_digest_with_salt" fn sign_pss_digest(key: const bignu
     return ok;
 }
 export "verif_rsa_verify_pss_digest" fn verify_pss_digest(key: const bignum::RsaPublicKey&, digest: const u8[:], sig: const u8[:]) -> bool {
-    return bignum::rsa_verify_pss_digest(key, digest, sig, 32, 256);
+    return bignum::rsa_verify_pss_digest(key, digest, sig, 256, 32);
 }
 
 // RSAES-OAEP with SHA-256 and MGF1-SHA-256, the empty label: encryption with
 // the seed given, and decryption (the message's length, or -1).
 export "verif_rsa_encrypt_oaep_with_seed" fn encrypt_oaep(key: const bignum::RsaPublicKey&, msg: const u8[:], seed: const u8[:],
                                                           out: u8[:]) {
-    let c = bignum::rsa_encrypt_oaep_with_seed(key, msg, "", seed, 256, 0);
+    let c = bignum::rsa_encrypt_oaep_with_seed(key, msg, seed, 256, "", 0);
     for i in out.len { out[i] = c[i]; }
 }
 export "verif_rsa_decrypt_oaep" fn decrypt_oaep(key: const bignum::RsaPrivateKey&, ct: const u8[:], out: u8[:]) -> i64 {
-    let m, ok = bignum::rsa_decrypt_oaep(key, ct, "", 256, 0);
+    let m, ok = bignum::rsa_decrypt_oaep(key, ct, 256, "", 0);
     if !ok { return -1; }
     for i in m.len { if i < out.len { out[i] = m[i]; } }
     return m.len;

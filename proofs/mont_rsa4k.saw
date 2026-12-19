@@ -14,11 +14,11 @@ include "mont_common.saw";
 
 (mmw48, mmm48) <- mont_proofs 48;
 (mmw64, mmm64) <- mont_proofs 64;
-(cs48, mm48) <- width 48 "bignum_mont_mul64_g6_79" "bignum_cond_sub64_g6_80";
-(cs64, mm64) <- width 64 "bignum_mont_mul64_g6_88" "bignum_cond_sub64_g6_89";
+(cs48, mm48) <- width 48 "bignum_detail_mont_mul64_g13_79" "bignum_detail_cond_sub64_g13_80";
+(cs64, mm64) <- width 64 "bignum_detail_mont_mul64_g13_88" "bignum_detail_cond_sub64_g13_89";
 (sqw48, sqm48) <- sqr_proofs 48;
 (sqw64, sqm64) <- sqr_proofs 64;
-sq48 <- width_sqr 48 "bignum_mont_sqr64_g6_82" cs48;
-sq64 <- width_sqr 64 "bignum_mont_sqr64_g6_91" cs64;
+sq48 <- width_sqr 48 "bignum_detail_mont_sqr64_g13_82" cs48;
+sq64 <- width_sqr 64 "bignum_detail_mont_sqr64_g13_91" cs64;
 
 print "Proved: the C of mont_mul64 (with cond_sub64) and of mont_sqr64 at 48 and 64 limbs computes MontLimbs.cry's montMul64 and montSqr64, which are a b / R and a^2 / R mod m below m (MontProof.cry's montMulMod, montMulW, montSqrMod, montSqrW), given mulInt";

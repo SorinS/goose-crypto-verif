@@ -53,11 +53,11 @@ let bytes_in name n = do {
 // The constants, in goose's struct of globals (pre and post).
 let glob f = llvm_field (llvm_global "gs_globals_main") f;
 let consts = do {
-    llvm_points_to (llvm_field (glob "bignum_SC_L_g6") "e") (llvm_term {{ scL }});
-    llvm_points_to (glob "bignum_SC_M0I_g6") (llvm_term {{ scM0I }});
-    llvm_points_to (llvm_field (glob "bignum_SC_R_g6") "e") (llvm_term {{ scR }});
-    llvm_points_to (llvm_field (glob "bignum_SC_R2_g6") "e") (llvm_term {{ scR2 }});
-    llvm_points_to (llvm_field (glob "bignum_ED_L_g6") "e") (llvm_term {{ edL }});
+    llvm_points_to (llvm_field (glob "bignum_detail_SC_L_g13") "e") (llvm_term {{ scL }});
+    llvm_points_to (glob "bignum_detail_SC_M0I_g13") (llvm_term {{ scM0I }});
+    llvm_points_to (llvm_field (glob "bignum_detail_SC_R_g13") "e") (llvm_term {{ scR }});
+    llvm_points_to (llvm_field (glob "bignum_detail_SC_R2_g13") "e") (llvm_term {{ scR2 }});
+    llvm_points_to (llvm_field (glob "bignum_detail_ED_L_g13") "e") (llvm_term {{ edL }});
 };
 let globals_pre = do { llvm_alloc_global "gs_globals_main"; consts; };
 
@@ -161,21 +161,21 @@ smw <- cstep "cpu::mul_wide" (llvm_verify md "cpu_mul_wide_g3" [] true mul_wide_
 sac <- cstep "cpu::add_carry" (llvm_verify md "cpu_add_carry_g3" [] true (carry_spec {{ addCarry3 }}) (w4_unint_z3 []));
 ssb <- cstep "cpu::sub_borrow" (llvm_verify md "cpu_sub_borrow_g3" [] true (carry_spec {{ subBorrow3 }}) (w4_unint_z3 []));
 let c_tac = w4_unint_z3 ["mulWide", "addCarry3", "subBorrow3", "scCondSub", "scMontMul", "scAdd", "scLoad", "scStore"];
-scs <- cstep "sc_cond_sub" (llvm_verify md "bignum_sc_cond_sub_g6" [ssb] true cond_sub_spec (w4_unint_z3 ["subBorrow3"]));
+scs <- cstep "sc_cond_sub" (llvm_verify md "bignum_detail_sc_cond_sub_g13" [ssb] true cond_sub_spec (w4_unint_z3 ["subBorrow3"]));
 let row_tac = w4_unint_z3 ["mulWide", "addCarry3", "subBorrow3", "condSub64"];
-smm <- cstep "sc_mont_mul" (llvm_verify md "bignum_sc_mont_mul_g6_30" [smw, sac, scs] true (limbs2_spec {{ scMontMul }}) row_tac);
-smm_r <- cstep "sc_mont_mul by SC_R" (llvm_verify md "bignum_sc_mont_mul_g6_30" [smw, sac, scs] true (mul_glob_spec "bignum_SC_R_g6" {{ scR }}) row_tac);
-smm_r2 <- cstep "sc_mont_mul by SC_R2" (llvm_verify md "bignum_sc_mont_mul_g6_30" [smw, sac, scs] true (mul_glob_spec "bignum_SC_R2_g6" {{ scR2 }}) row_tac);
-sadd <- cstep "sc_add" (llvm_verify md "bignum_sc_add_g6" [sac, scs] true (limbs2_spec {{ scAdd }}) row_tac);
-sld <- cstep "sc_load" (llvm_verify md "bignum_sc_load_g6_29" [] true load_spec (w4_unint_z3 []));
-sst <- cstep "sc_store" (llvm_verify md "bignum_sc_store_g6" [] true store_spec (w4_unint_z3 []));
+smm <- cstep "sc_mont_mul" (llvm_verify md "bignum_detail_sc_mont_mul_g13_30" [smw, sac, scs] true (limbs2_spec {{ scMontMul }}) row_tac);
+smm_r <- cstep "sc_mont_mul by SC_R" (llvm_verify md "bignum_detail_sc_mont_mul_g13_30" [smw, sac, scs] true (mul_glob_spec "bignum_detail_SC_R_g13" {{ scR }}) row_tac);
+smm_r2 <- cstep "sc_mont_mul by SC_R2" (llvm_verify md "bignum_detail_sc_mont_mul_g13_30" [smw, sac, scs] true (mul_glob_spec "bignum_detail_SC_R2_g13" {{ scR2 }}) row_tac);
+sadd <- cstep "sc_add" (llvm_verify md "bignum_detail_sc_add_g13" [sac, scs] true (limbs2_spec {{ scAdd }}) row_tac);
+sld <- cstep "sc_load" (llvm_verify md "bignum_detail_sc_load_g13_29" [] true load_spec (w4_unint_z3 []));
+sst <- cstep "sc_store" (llvm_verify md "bignum_detail_sc_store_g13" [] true store_spec (w4_unint_z3 []));
 // At 32 bytes the high half is zero, and SAW evaluates sc_mont_mul's
 // override at it: its value, by evaluation.
 zero_hi <- cstep "the high half of 32 bytes, times R^2 / R" (prove_print (w4_unint_z3 []) {{ scMontMul (scLoad zero) scR2 == zero }});
 sred <- for [32, 64] (\n -> cstep (str_concat "ed_reduce, bytes: " (show n))
     (llvm_verify md "bignum_ed_reduce_g6_28" [smm_r, smm_r2, sadd, sld, sst] true (reduce_spec n) (do { goal_insert zero_hi; c_tac; })));
-smuladd <- cstep "ed_muladd" (llvm_verify md "bignum_ed_muladd_g6_37" [smm, smm_r2, sadd, sld, sst] true muladd_spec c_tac);
-slel <- cstep "le_limbs" (llvm_verify md "bignum_le_limbs_g6" [] true le_limbs_spec (w4_unint_z3 []));
+smuladd <- cstep "ed_muladd" (llvm_verify md "bignum_detail_ed_muladd_g13_37" [smm, smm_r2, sadd, sld, sst] true muladd_spec c_tac);
+slel <- cstep "le_limbs" (llvm_verify md "bignum_detail_le_limbs_g13" [] true le_limbs_spec (w4_unint_z3 []));
 sctlt <- cstep "ct_lt" (llvm_verify md "bignum_ct_lt_g6" [] true ct_lt_spec (w4_unint_z3 []));
 
 /* -- part 2: mod L ---------------------------------------------------------------- */

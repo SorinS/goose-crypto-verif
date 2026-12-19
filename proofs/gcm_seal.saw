@@ -1,10 +1,10 @@
-// AES-GCM's one-shot forms, as TLS calls them, in C: aes_gcm_seal (gcm_init,
-// the plaintext copied to the caller's data stack, gcm_encrypt on it, the
+// AES-GCM's one-shot forms, as TLS calls them, in C: aes_gcm_seal (aes_gcm_init,
+// the plaintext copied to the caller's data stack, aes_gcm_encrypt on it, the
 // tag appended) and aes_gcm_open (the key, nonce and length checks,
-// gcm_init, the ciphertext copied, gcm_decrypt; refused, the result empty)
+// aes_gcm_init, the ciphertext copied, aes_gcm_decrypt; refused, the result empty)
 // for 16- and 32-byte keys, 12-byte nonces and 16-byte tags, at
 // proofs/gcm.saw's lengths (included: its overrides): the ciphertext and
-// tag are gcmEncryptC's on gcm_init's state, the opened plaintext
+// tag are gcmEncryptC's on aes_gcm_init's state, the opened plaintext
 // gcmDecryptC's, which proofs/gcm_fips.saw proves to be SP 800-38D's
 // GCM-AE and GCM-AD.
 //
@@ -79,4 +79,4 @@ for [(4, 10), (8, 14)] (\(nk, nr) -> do {
     });
     return ();
 });
-print "Proved: aes_gcm_seal and aes_gcm_open (AES-128, AES-256, 12-byte nonces) compute gcmEncryptC and gcmDecryptC on gcm_init's state at the lengths above";
+print "Proved: aes_gcm_seal and aes_gcm_open (AES-128, AES-256, 12-byte nonces) compute gcmEncryptC and gcmDecryptC on aes_gcm_init's state at the lengths above";

@@ -370,9 +370,9 @@ let basemul_spec k = do {
     gammas_post;
 };
 
-mont_ov <- llvm_verify m "bignum_mlkem_mont_g6" [] true mont_spec (w4_unint_z3 []);
-barrett_ov <- llvm_verify m "bignum_mlkem_barrett_g6" [] true barrett_spec (w4_unint_z3 []);
-fqmul_ov <- llvm_verify m "bignum_mlkem_fqmul_g6" [mont_ov] true fqmul_spec (w4_unint_z3 ["montBV"]);
+mont_ov <- llvm_verify m "bignum_detail_mlkem_mont_g13" [] true mont_spec (w4_unint_z3 []);
+barrett_ov <- llvm_verify m "bignum_detail_mlkem_barrett_g13" [] true barrett_spec (w4_unint_z3 []);
+fqmul_ov <- llvm_verify m "bignum_detail_mlkem_fqmul_g13" [mont_ov] true fqmul_spec (w4_unint_z3 ["montBV"]);
 for [2, 3, 4] (\k -> do {
     print (str_concat "-- basemul_acc, k = " (show k));
     time (llvm_verify m "basemul_acc_g" [fqmul_ov, barrett_ov] true (basemul_spec k) (w4_unint_z3 ["fqmulBV", "barrettBV"]));

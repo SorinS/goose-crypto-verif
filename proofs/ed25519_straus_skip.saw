@@ -51,8 +51,8 @@ let naf_spec w = do {
     llvm_execute_func [out, kp, llvm_term {{ 32 : [64] }}, llvm_term {{ `w : [64] }}];
     llvm_points_to out (llvm_struct_value [llvm_term {{ nafL k `w }}]);
 };
-naf5 <- llvm_unsafe_assume_spec md "bignum_ed_naf_vartime_g6_141" (naf_spec 5);
-naf8 <- llvm_unsafe_assume_spec md "bignum_ed_naf_vartime_g6_141" (naf_spec 8);
+naf5 <- llvm_unsafe_assume_spec md "bignum_detail_ed_naf_vartime_g13_141" (naf_spec 5);
+naf8 <- llvm_unsafe_assume_spec md "bignum_detail_ed_naf_vartime_g13_141" (naf_spec 8);
 digits_ok <- cite "proofs/ed25519_naf_value.saw: the NAFs' digits index the tables in range" (norm {{ \k s -> digitsOK (nafL k 5) (nafL s 8) == True }});
 
 // ed_double_mul_tab_vartime(k, tab, s): k and s of 32 bytes below 2^255
@@ -74,7 +74,7 @@ let dm_spec = do {
     frame_post soft tab bn bn128;
     llvm_points_to out (ext_val {{ skipFrom t bn (nafL k 5) (nafL s 8) 255 }});
 };
-sdm <- cstep "ed_double_mul_tab_vartime" (llvm_verify md "bignum_ed_double_mul_tab_vartime_g6" [naf5, naf8, skip_top] true dm_spec
+sdm <- cstep "ed_double_mul_tab_vartime" (llvm_verify md "bignum_detail_ed_double_mul_tab_vartime_g13" [naf5, naf8, skip_top] true dm_spec
     (do { simplify (cryptol_ss ()); simplify (addsimps [digits_ok] empty_ss); w4_unint_z3 ["skipFrom", "nafL"]; }));
 
 print "Proved: the C of ed_double_mul_tab_vartime computes Ed25519Straus.cry's skipFrom over the NAFs of k (width 5) and s (width 8), each of its loops a pass at a time; given mulInt";

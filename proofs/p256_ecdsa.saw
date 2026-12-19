@@ -81,8 +81,8 @@ let mont_mul_spec = do {
 };
 ac3 <- cstep "cpu::add_carry (MontLimbs.cry's form)" (llvm_verify m "cpu_add_carry_g3" [] true (carry3_spec {{ addCarry3 }}) (w4_unint_z3 []));
 sb3 <- cstep "cpu::sub_borrow (MontLimbs.cry's form)" (llvm_verify m "cpu_sub_borrow_g3" [] true (carry3_spec {{ subBorrow3 }}) (w4_unint_z3 []));
-cs64 <- cstep "cond_sub64 (MontLimbs.cry's form)" (llvm_verify m "bignum_cond_sub64_g6_92" [sb3] true cond_sub64_spec (w4_unint_z3 ["subBorrow3"]));
-mm4 <- cstep "mont_mul64, limbs: 4" (llvm_verify m "bignum_mont_mul64_g6_93" [mw, ac3, cs64] true mont_mul_spec (w4_unint_z3 ["mulWide", "addCarry3", "subBorrow3", "condSub64"]));
+cs64 <- cstep "cond_sub64 (MontLimbs.cry's form)" (llvm_verify m "bignum_detail_cond_sub64_g13_92" [sb3] true cond_sub64_spec (w4_unint_z3 ["subBorrow3"]));
+mm4 <- cstep "mont_mul64, limbs: 4" (llvm_verify m "bignum_detail_mont_mul64_g13_93" [mw, ac3, cs64] true mont_mul_spec (w4_unint_z3 ["mulWide", "addCarry3", "subBorrow3", "condSub64"]));
 
 // fx_mont and fx_sqr at u64[4] with the special flag clear (the order's
 // arithmetic): mont_mul64, the square as a product of a value by itself.
@@ -103,8 +103,8 @@ let fx_sqr0_spec = do {
     llvm_execute_func [r, ap, mp, llvm_term m0i, llvm_term {{ 0 : [8] }}];
     llvm_points_to r (arr_val {{ montMul64 a a mm m0i }});
 };
-fxmont0 <- cstep "fx_mont at u64[4], the flag clear" (llvm_verify m "bignum_fx_mont_g6_87" [mm4] true fx_mont0_spec (w4_unint_z3 ["montMul64"]));
-fxsqr0 <- cstep "fx_sqr at u64[4], the flag clear" (llvm_verify m "bignum_fx_sqr_g6_167" [mm4] true fx_sqr0_spec (w4_unint_z3 ["montMul64"]));
+fxmont0 <- cstep "fx_mont at u64[4], the flag clear" (llvm_verify m "bignum_detail_fx_mont_g13_87" [mm4] true fx_mont0_spec (w4_unint_z3 ["montMul64"]));
+fxsqr0 <- cstep "fx_sqr at u64[4], the flag clear" (llvm_verify m "bignum_detail_fx_sqr_g13_167" [mm4] true fx_sqr0_spec (w4_unint_z3 ["montMul64"]));
 
 // fx_pow(x, n - 2, n, m0i, r2, false), for any x, m0i and r2.
 let pow0_spec = do {
@@ -119,7 +119,7 @@ let pow0_spec = do {
     llvm_execute_func [out, xp, ep, llvm_term {{ 8 : [64] }}, mp, llvm_term m0i, r2p, llvm_term {{ 0 : [8] }}];
     llvm_points_to out (arr_val {{ nPow x nm2C r2 (load64 nC) m0i }});
 };
-fpow_n <- cstep "fx_pow, e = n - 2, the flag clear" (llvm_verify m "bignum_fx_pow_g6_152" [fxmont0, fxsqr0] true pow0_spec (w4_unint_z3 ["montMul64"]));
+fpow_n <- cstep "fx_pow, e = n - 2, the flag clear" (llvm_verify m "bignum_detail_fx_pow_g13_152" [fxmont0, fxsqr0] true pow0_spec (w4_unint_z3 ["montMul64"]));
 
 /* -- fx_mul2_jac_vartime, cited ------------------------------------------------------ */
 
@@ -136,7 +136,7 @@ let mul2_spec = do {
     llvm_execute_func [out, kk, tabp, u1p, llvm_term {{ 8 : [64] }}, qp, u2p, llvm_term {{ 8 : [64] }}];
     llvm_points_to out (pt_val {{ mul2P one (ptsOf tabw) u1 (mul2Odd one (toJacL q)) (wnafSt u2 257).2 }});
 };
-mul2 <- cite_spec "bignum_fx_mul2_jac_vartime_g6_318" mul2_spec;
+mul2 <- cite_spec "bignum_detail_fx_mul2_jac_vartime_g13_318" mul2_spec;
 
 /* -- ecdsa_verify_digest ------------------------------------------------------------ */
 

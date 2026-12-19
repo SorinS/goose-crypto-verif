@@ -35,7 +35,7 @@
 // (64, 64, 8, 1) for 512:
 //   \key a b c -> hmac384_3IsSpec key a b c   (its first 48 bytes)
 //   \key a b c -> hmac512_3IsSpec key a b c
-// and, for hmac_sha384_48 and hmac_sha512_64, hmac384IsSpec at (48, 32),
+// and, for hmac_sha384 and hmac_sha512, hmac384IsSpec at (48, 32),
 // (48, 48), (48, 64), (128, 48) and hmac512IsSpec at (64, 32), (64, 64),
 // (128, 64) (with the other pairs below); for P-384 ECDSA signing's
 // HMAC-DRBG (RFC 6979 with HMAC-SHA-384, proofs/p384_ecdsa_sign.saw),
@@ -215,8 +215,8 @@ hmac384_long_at 200 32;
 
 /* -- hmac_sha512_3 and its callers (proofs/hmac_sha512_3.saw) --------------------- */
 
-// HMAC at proofs/hmac_sha512_3.saw's key and message lengths: hmac_sha384_48
-// and hmac_sha512_64's, and hmac_sha512_3's with the message a || b || c.
+// HMAC at proofs/hmac_sha512_3.saw's key and message lengths: hmac_sha384
+// and hmac_sha512's, and hmac_sha512_3's with the message a || b || c.
 h384s <- for [(48, 13), (48, 14), (48, 19), (48, 22), (48, 32), (48, 48), (48, 57), (48, 64), (48, 66), (48, 67), (48, 69), (48, 71), (128, 48)]
              (\(k, n) -> hmac384_at k n);
 h512s <- for [(64, 14), (64, 32), (64, 64), (64, 73), (64, 87), (128, 64)] (\(k, n) -> hmac512_at k n);
@@ -272,10 +272,10 @@ hmac3_at 512 64 64 8 1 (nth h512s 3);
 
 // P-384 ECDSA signing's deterministic k: a 48-byte K over V || round ||
 // int2octets(d) || bits2octets(h) (145 bytes), V (48) and V || 0x00 (49);
-// (48, 48) is among hmac_sha384_48's above.
+// (48, 48) is among hmac_sha384's above.
 for [(48, 145), (48, 49)] (\(k, n) -> hmac384_at k n);
 // P-521's (HMAC-SHA-512: a 64-byte K over V || round || int2octets(d) ||
 // bits2octets(h), 64 + 1 + 66 + 66 = 197 bytes, V (64: among
-// hmac_sha512_64's above) and V || 0x00 (65)).
+// hmac_sha512's above) and V || 0x00 (65)).
 for [(64, 197), (64, 65)] (\(k, n) -> hmac512_at k n);
 print "Proved: hash512I, hash384I, hash512_256I, hash512_224I, hmac512I, hmac384I, hmac512_3I and hmac384_3I (its first 48 bytes) are cryptol-specs' at the lengths proved in C, and hmac384I and hmac512I at RFC 6979's for P-384 and P-521";

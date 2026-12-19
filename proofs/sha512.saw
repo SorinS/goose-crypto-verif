@@ -33,7 +33,7 @@ let word name = do {
 
 // The rotation counts, a ShaRot passed by pointer (a copy, on arm64).
 let rot = do {
-    p <- llvm_alloc_readonly_aligned 1 (llvm_alias "struct.bignum_ShaRot_g6");
+    p <- llvm_alloc_readonly_aligned 1 (llvm_alias "struct.bignum_detail_ShaRot_g13");
     llvm_points_to p (llvm_struct_value [ llvm_term {{ 14 : [32] }}, llvm_term {{ 18 : [32] }}
                                         , llvm_term {{ 41 : [32] }}, llvm_term {{ 28 : [32] }}
                                         , llvm_term {{ 34 : [32] }}, llvm_term {{ 39 : [32] }} ]);
@@ -44,7 +44,7 @@ let rot = do {
 // fills; the proof puts them there.
 let with_constants = do {
     llvm_alloc_global "gs_globals_main";
-    llvm_points_to (llvm_field (llvm_field (llvm_global "gs_globals_main") "bignum_SHA512_K_g6") "e")
+    llvm_points_to (llvm_field (llvm_field (llvm_global "gs_globals_main") "bignum_detail_SHA512_K_g13") "e")
                    (llvm_term {{ K }});
 };
 
@@ -198,13 +198,13 @@ let harness_spec n = do {
     llvm_points_to st_p (llvm_term {{ compressBlocksImpl`{n} st (split data) }});
 };
 
-round   <- llvm_verify m "bignum_sha512_round_g6" [] true round_spec (w4_unint_z3 []);
-eight8  <- llvm_verify m "bignum_sha512_8_g6" [round] true eight_spec (w4_unint_z3 ["newA", "newE"]);
-sixt    <- llvm_verify m "bignum_sha512_16_g6" [eight8] true sixteen_spec (w4_unint_z3 ["eight"]);
-sched   <- llvm_verify m "bignum_sha512_sched_g6" [] true sched_spec (w4_unint_z3 []);
-blocks1 <- llvm_verify m "bignum_sha512_blocks1_g6" [sixt, sched] true (blocks1_spec 1)
+round   <- llvm_verify m "bignum_detail_sha512_round_g13" [] true round_spec (w4_unint_z3 []);
+eight8  <- llvm_verify m "bignum_detail_sha512_8_g13" [round] true eight_spec (w4_unint_z3 ["newA", "newE"]);
+sixt    <- llvm_verify m "bignum_detail_sha512_16_g13" [eight8] true sixteen_spec (w4_unint_z3 ["eight"]);
+sched   <- llvm_verify m "bignum_detail_sha512_sched_g13" [] true sched_spec (w4_unint_z3 []);
+blocks1 <- llvm_verify m "bignum_detail_sha512_blocks1_g13" [sixt, sched] true (blocks1_spec 1)
                        (w4_unint_z3 ["sixteen", "schedImpl"]);
-blocks2 <- llvm_verify m "bignum_sha512_blocks1_g6" [sixt, sched] true (blocks1_spec 2)
+blocks2 <- llvm_verify m "bignum_detail_sha512_blocks1_g13" [sixt, sched] true (blocks1_spec 2)
                        (w4_unint_z3 ["sixteen", "schedImpl"]);
 llvm_verify m "blocks1_g" [blocks1] true (harness_spec 1) (w4_unint_z3 ["compressImpl"]);
 llvm_verify m "blocks1_g" [blocks2] true (harness_spec 2) (w4_unint_z3 ["compressImpl"]);

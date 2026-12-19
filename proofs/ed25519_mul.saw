@@ -41,8 +41,8 @@ let select_spec = do {
     llvm_execute_func [out, fp, gp, llvm_term m];
     llvm_points_to out (fe_val {{ feSelect f g m }});
 };
-fsel <- cstep "fe_select" (llvm_verify me "bignum_fe_select_g6" [] true select_spec (w4_unint_z3 []));
-fneg <- cstep "fe_neg" (llvm_verify me "bignum_fe_neg_g6" [efsub] true (fe1_spec {{ feNeg }}) (w4_unint_z3 ["feSub"]));
+fsel <- cstep "fe_select" (llvm_verify me "bignum_detail_fe_select_g13" [] true select_spec (w4_unint_z3 []));
+fneg <- cstep "fe_neg" (llvm_verify me "bignum_detail_fe_neg_g13" [efsub] true (fe1_spec {{ feNeg }}) (w4_unint_z3 ["feSub"]));
 
 /* -- ed_mul_base -------------------------------------------------------------------------- */
 
@@ -61,12 +61,12 @@ let digits_spec = do {
     llvm_points_to out (llvm_struct_value [llvm_term {{ edDigits k }}]);
     llvm_postcond {{ all (\d -> d <=$ 8 /\ d >=$ -8) (edDigits k) }};
 };
-digits <- cstep "ed_digits" (llvm_verify me "bignum_ed_digits_g6" [] true digits_spec (w4_unint_bitwuzla []));
+digits <- cstep "ed_digits" (llvm_verify me "bignum_detail_ed_digits_g13" [] true digits_spec (w4_unint_bitwuzla []));
 
 // The table ED_BTAB, field 35 of the struct of globals, any contents: in
 // the pre-state, and restated in the post-state, so that it is known to
 // stay.
-let btab_ptr = llvm_field (llvm_global "gs_globals_main") "bignum_ED_BTAB_g6";
+let btab_ptr = llvm_field (llvm_global "gs_globals_main") "bignum_detail_ED_BTAB_g13";
 let base_select_spec i = do {
     llvm_alloc_global "gs_globals_main";
     tab <- llvm_fresh_var "tab" (llvm_array 3840 i64);
@@ -74,7 +74,7 @@ let base_select_spec i = do {
     e <- llvm_fresh_var "e" i64;
     llvm_precond {{ e <=$ 8 /\ e >=$ -8 }};
     gsp <- llvm_fresh_var "gs_sp" i64;
-    out <- llvm_alloc_aligned 1 (llvm_alias "struct.bignum_EdNiels_g6");
+    out <- llvm_alloc_aligned 1 (llvm_alias "struct.bignum_detail_EdNiels_g13");
     llvm_execute_func [out, llvm_term {{ `i : [64] }}, llvm_term e, llvm_term gsp];
     llvm_points_to btab_ptr (llvm_struct_value [llvm_term tab]);
     let r = {{ edBaseSelect tab `i e }};
@@ -83,7 +83,7 @@ let base_select_spec i = do {
 let rows = eval_list {{ [0 .. 31] : [32][8] }};
 bsels <- for rows (\ii -> do {
     let i = eval_int ii;
-    cstep (str_concat "ed_base_select, row " (show i)) (llvm_verify me "bignum_ed_base_select_g6" [cteq, fsel, fneg] true (base_select_spec i) (w4_unint_z3 ["ctEq", "feSelect", "feNeg"]));
+    cstep (str_concat "ed_base_select, row " (show i)) (llvm_verify me "bignum_detail_ed_base_select_g13" [cteq, fsel, fneg] true (base_select_spec i) (w4_unint_z3 ["ctEq", "feSelect", "feNeg"]));
 });
 
 let mul_unint = ["edMaddP1P1", "edAddP1P1", "edToP3", "edToP2", "edP3ToP2", "edDblP1P1", "edCached", "edDigits", "edBaseSelect", "cachedSelect", "ctEq"];
@@ -103,7 +103,7 @@ mulbase <- cstep "ed_mul_base" (llvm_verify me "bignum_ed_mul_base_g6" (concat [
 
 /* -- ed_mul ------------------------------------------------------------------------------ */
 
-let cached_t = "struct.bignum_EdCached_g6";
+let cached_t = "struct.bignum_detail_EdCached_g13";
 let cached_select_spec = do {
     a <- llvm_fresh_var "d0" (llvm_array 5 i64);
     b <- llvm_fresh_var "d1" (llvm_array 5 i64);
@@ -116,7 +116,7 @@ let cached_select_spec = do {
     llvm_execute_func [dp, sp, llvm_term m];
     llvm_points_to dp (ext_val {{ cachedSelect (a, b, c, d) s m }});
 };
-csel <- cstep "ed_cached_select" (llvm_verify me "bignum_ed_cached_select_g6" [fsel] true cached_select_spec (w4_unint_z3 ["feSelect"]));
+csel <- cstep "ed_cached_select" (llvm_verify me "bignum_detail_ed_cached_select_g13" [fsel] true cached_select_spec (w4_unint_z3 ["feSelect"]));
 
 let mul_spec = do {
     d2_pre;

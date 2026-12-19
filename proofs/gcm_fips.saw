@@ -1,6 +1,6 @@
 // AES-GCM as goose-crypto computes it is SP 800-38D's, at the Cryptol
 // level: specs/GcmImpl.cry's GHASH pieces are the GF(2^128) arithmetic of
-// SP 800-38D §6.3-6.4, and gcmEncryptC and gcmDecryptC on gcm_init's state
+// SP 800-38D §6.3-6.4, and gcmEncryptC and gcmDecryptC on aes_gcm_init's state
 // (the forms proofs/gcm.saw proves the C to compute) are GCM-AE and GCM-AD
 // (Algorithms 4 and 5) over AES-128 and AES-256, with 12-byte nonces and
 // 16-byte tags, at the lengths below; GcmCopy.cry's GCM_AE and GCM_AD are
@@ -8,7 +8,7 @@
 //
 // GHASH (specs/GcmProof.cry): bmul64 is a carry-less product (z3, a pair
 // of lanes at a time); a block times H^k on the C's operands, and four
-// blocks against gcm_init's powers H to H^4 with one reduction, are SAW's
+// blocks against aes_gcm_init's powers H to H^4 with one reduction, are SAW's
 // `rme` (Reed-Muller normal forms, exact for these GF(2) polynomial
 // identities) away from SP 800-38D's product and Horner's rule; over a
 // message, Horner's rule over its zero-padded blocks.
@@ -79,7 +79,7 @@ mul <- gf "ghash_mul on H's operands is the product" (eqn "mulL" {{ mulL }});
 
 // Four blocks against H^4 .. H (ghash_update's aggregated reduction), in
 // pieces: the one reduction is the sum of four products (z3, the products
-// and bit reversals uninterpreted); gcm_init's powers are H, H H, (H H) H,
+// and bit reversals uninterpreted); aes_gcm_init's powers are H, H H, (H H) H,
 // ((H H) H) H; and Horner's rule over four blocks is that sum, from
 // GF(2^128)'s associativity and distributivity (rme), by rewriting.
 acc <- step "ghash_acc adds a product in" (w4_unint_z3 ["bmul64", "rev64"]) (eqn "accL" {{ accL }});
@@ -108,7 +108,7 @@ horner4 <- step "Horner's rule over four blocks is the aggregated sum" (do {
     simplify (addsimps [assoc] empty_ss);
     w4_unint_z3 ["dot"];
   }) (eqn "horner4L" {{ horner4L }});
-powers <- step "gcm_init's powers" (do {
+powers <- step "aes_gcm_init's powers" (do {
     h1 <- goal_intro "h1";
     h0 <- goal_intro "h0";
     let hh = {{ (h1, h0) : ([64], [64]) }};

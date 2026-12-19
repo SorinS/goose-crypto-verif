@@ -5,7 +5,7 @@
 //
 //   1. the C computes specs/OAEP.cry's oaepEncryptC: lHash (hash_bits of
 //      the empty label), DB, the two masks (mgf1), EM on the data stack and
-//      the public operation (rsa_public_op_ct, its C proved again here at
+//      the public operation (rsa_public_op, its C proved again here at
 //      the stacks encryption gives it, over the dispatcher proved here too
 //      and the kernel cited from proofs/rsa_public.saw), its assertion that
 //      EM is below n never failing; SHA-256 as proofs/rsa_sha256.saw proves
@@ -32,7 +32,7 @@ let mlens = [0, 32, 190];
 
 /* -- part 1: the C ------------------------------------------------------------------- */
 
-// rsa_encrypt_oaep_with_seed(key, msg, "", seed, 256, 0) for an mlen-byte
+// rsa_encrypt_oaep_with_seed(key, msg, seed, 256, "", 0) for an mlen-byte
 // msg at gs_sp 0: stacks 0 (EM), 1 (lHash), 2 (the masks' blocks, then the
 // ciphertext), 3 .. 6 (the public operation's); the ciphertext on gs_dst.
 let oaep_spec mlen = do {
@@ -43,7 +43,7 @@ let oaep_spec mlen = do {
     (lbl, lp) <- slice_in 0 i8 "label";
     (seed, sdp) <- slice_in 32 i8 "seed";
     (dst, buf, rl) <- dest 256;
-    llvm_execute_func [kp, mp, len mlen, lp, len 0, sdp, len 32, llvm_term {{ 256 : [64] }}, llvm_term {{ 0 : [64] }}, dst, rl, llvm_term {{ 0 : [64] }}];
+    llvm_execute_func [kp, mp, len mlen, sdp, len 32, llvm_term {{ 256 : [64] }}, lp, len 0, llvm_term {{ 0 : [64] }}, dst, rl, llvm_term {{ 0 : [64] }}];
     llvm_points_to buf (llvm_term {{ oaepEncryptC`{mlen} n [65537] r2 msg seed }});
     llvm_points_to (llvm_elem dst 0) (llvm_elem buf 256);
     llvm_points_to rl (llvm_term {{ 256 : [64] }});
@@ -51,11 +51,11 @@ let oaep_spec mlen = do {
     globals_post soft;
 };
 
-kp32 <- cite_spec "bignum_mont_modexp_public64_g6_101" (modexp_pub64_spec 32 1 e65537);   // proofs/rsa_public.saw
+kp32 <- cite_spec "bignum_detail_mont_modexp_public64_g13_101" (modexp_pub64_spec 32 1 e65537);   // proofs/rsa_public.saw
 dp64 <- cstep "mont_modexp_public, limbs: 64, e = 65537, at gs_sp 6"
-    (llvm_verify m "bignum_mont_modexp_public_g6_94" [kp32] true (modexp_public_spec 32 1 e65537 6) (w4_unint_z3 ["modExpPub64"]));
-pub_ok <- cstep "rsa_public_op_ct, r2 cached, x below n, result on stack 2, at gs_sp 3"
-    (llvm_verify m "bignum_rsa_public_op_ct_g6_115" [dp64, barrier] true (public_op_spec_at true 2 3 true true) (w4_unint_z3 ["modExpPub64"]));
+    (llvm_verify m "bignum_detail_mont_modexp_public_g13_94" [kp32] true (modexp_public_spec 32 1 e65537 6) (w4_unint_z3 ["modExpPub64"]));
+pub_ok <- cstep "rsa_public_op, r2 cached, x below n, result on stack 2, at gs_sp 3"
+    (llvm_verify m "bignum_rsa_public_op_g6_115" [dp64, barrier] true (public_op_spec_at true 2 3 true true) (w4_unint_z3 ["modExpPub64"]));
 // rsa_size(key) for a public key with a 2048-bit n: 256 (an override, so
 // that EM's length and the loops over it are concrete).
 let pub_size_spec = do {

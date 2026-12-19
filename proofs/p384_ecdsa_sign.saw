@@ -117,7 +117,7 @@ let hmac_spec dsti sp n = do {
 
 /* -- SHA-384 and hmac ------------------------------------------------------------- */
 
-blocks_ovs <- sha512_blocks_ovs "bignum_sha512_blocks1_g6_1059" "cpu_sha512_blocks_avx2_g3_1057" "bignum_sha512_blocks_g6_1051" [1, 2];
+blocks_ovs <- sha512_blocks_ovs "bignum_detail_sha512_blocks1_g13_1059" "cpu_sha512_blocks_avx2_g3_1057" "bignum_detail_sha512_blocks_g13_1051" [1, 2];
 let un = ["compressImpl"];
 hmacs <- for [(4, 5, 145), (5, 6, 48), (5, 6, 49), (6, 7, 48)] (\(dsti, sp, n) ->
     step (str_concat "hmac, dst, sp, message bytes: " (show (eval_int {{ (`dsti : [32]) * 10000 + `sp * 1000 + `n }})))
@@ -155,7 +155,7 @@ let nadd_spec = do {
     llvm_execute_func [out, c, ap, llvm_term {{ 12 : [64] }}, bp, llvm_term {{ 12 : [64] }}];
     llvm_points_to out (l18_val {{ naddC a b }});
 };
-nadd <- step "nadd" (llvm_verify m384 "bignum_nadd_g6" [barrier] true nadd_spec (w4_unint_bitwuzla []));
+nadd <- step "nadd" (llvm_verify m384 "bignum_detail_nadd_g13" [barrier] true nadd_spec (w4_unint_bitwuzla []));
 
 
 /* -- the retry loop, cut at its head ------------------------------------------------ */

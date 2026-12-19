@@ -6,7 +6,7 @@
 // function for the proofs' overrides. A harness of its own, so that
 // sha256h's function names (their _g6_N suffixes) stay as they are.
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.9";
+import crypto from "SorinS/goose-crypto@v1.0.0";
 import crypto.bignum;
 import crypto.bignum.sha256;
 import crypto.bignum.hmac;

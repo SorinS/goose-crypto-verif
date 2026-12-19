@@ -71,19 +71,19 @@ let modexp_public_spec n l e = do {
 
 // The kernels, as the files named prove them.
 let cite_exp n l name = cite_spec name (modexp64_spec n l);
-k8_1 <- cite_exp 8 1 "bignum_mont_modexp64_g6_36";      // proofs/mont_exp.saw
-k8_16 <- cite_exp 8 16 "bignum_mont_modexp64_g6_36";    // proofs/mont_exp.saw
-k16_32 <- cite_exp 16 32 "bignum_mont_modexp64_g6_50";  // proofs/mont_exp_rsa_c.saw
-k32_8 <- cite_exp 32 8 "bignum_mont_modexp64_g6_68";    // proofs/mont_exp_rsa_c.saw
-k32_64 <- cite_exp 32 64 "bignum_mont_modexp64_g6_68";  // proofs/mont_exp_rsa_c.saw
+k8_1 <- cite_exp 8 1 "bignum_detail_mont_modexp64_g13_36";      // proofs/mont_exp.saw
+k8_16 <- cite_exp 8 16 "bignum_detail_mont_modexp64_g13_36";    // proofs/mont_exp.saw
+k16_32 <- cite_exp 16 32 "bignum_detail_mont_modexp64_g13_50";  // proofs/mont_exp_rsa_c.saw
+k32_8 <- cite_exp 32 8 "bignum_detail_mont_modexp64_g13_68";    // proofs/mont_exp_rsa_c.saw
+k32_64 <- cite_exp 32 64 "bignum_detail_mont_modexp64_g13_68";  // proofs/mont_exp_rsa_c.saw
 let e65537 = {{ [65537] : [1][32] }};
-kp8 <- cite_spec "bignum_mont_modexp_public64_g6_105" (modexp_pub64_spec 8 1 e65537);   // proofs/mont_exp.saw
-kp32 <- cite_spec "bignum_mont_modexp_public64_g6_114" (modexp_pub64_spec 32 1 e65537); // proofs/mont_exp_pub.saw
+kp8 <- cite_spec "bignum_detail_mont_modexp_public64_g13_105" (modexp_pub64_spec 8 1 e65537);   // proofs/mont_exp.saw
+kp32 <- cite_spec "bignum_detail_mont_modexp_public64_g13_114" (modexp_pub64_spec 32 1 e65537); // proofs/mont_exp_pub.saw
 
 let dispatch n l k = cstep (str_concat (str_concat "mont_modexp, limbs: " (show (eval_int {{ 2 * `n : [64] }}))) (str_concat ", exponent limbs: " (show l)))
     (llvm_verify m "bignum_mont_modexp_g6" [k] true (modexp_spec n l) (w4_unint_z3 ["modExp64"]));
 let dispatch_pub n k = cstep (str_concat "mont_modexp_public, e = 65537, limbs: " (show (eval_int {{ 2 * `n : [64] }})))
-    (llvm_verify m "bignum_mont_modexp_public_g6" [k] true (modexp_public_spec n 1 e65537) (w4_unint_z3 ["modExpPub64"]));
+    (llvm_verify m "bignum_detail_mont_modexp_public_g13" [k] true (modexp_public_spec n 1 e65537) (w4_unint_z3 ["modExpPub64"]));
 
 d16_1 <- dispatch 8 1 k8_1;
 d16_16 <- dispatch 8 16 k8_16;

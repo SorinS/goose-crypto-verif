@@ -2,7 +2,7 @@
  * goose-crypto's RSA operations (bignum/rsa.goose) above the exponentiation,
  * as the C computes them, and what they compute (RFC 8017).
  *
- * The raw public operation (rsa_public_op_ct, under encryption and
+ * The raw public operation (rsa_public_op, under encryption and
  * signature verification) on a k-byte string x, k the modulus' size: x's
  * big-endian bytes as limbs (OS2IP), refused unless below n (RSAEP's and
  * RSAVP1's range check), x^e mod n by mont_modexp_public, back to k
@@ -43,7 +43,7 @@ ctLtBV a b = ctLt a b == (if wide a < wide b then 1 else 0)
 
 /* -- the public operation --------------------------------------------------------------- */
 
-// rsa_public_op_ct(key, x) for a key with n of 2N limbs, its top bit set
+// rsa_public_op(key, x) for a key with n of 2N limbs, its top bit set
 // (so k = 8 N bytes), exponent e, and r2 its R^2 (cached, or mont_r2's):
 // the result for x below n.
 rsaPublicC : {N, L} (fin N, N >= 1, fin L, L >= 1) => [2 * N][32] -> [L][32] -> [2 * N][32] -> [8 * N][8] -> [8 * N][8]

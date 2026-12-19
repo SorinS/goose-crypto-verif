@@ -18,7 +18,7 @@ j0Hash hp nonce = split r.0 # split r.1
   where y = ghashUpdate (0, 0) hp nonce
         r = ghashMul (y.0, y.1 ^ `k * 8) (power hp 0)
 
-// gcm_encrypt and gcm_decrypt with such a nonce.
+// aes_gcm_encrypt and aes_gcm_decrypt with such a nonce.
 gcmEncryptN : {nr, k, a, n} (fin nr, nr >= 2, nr <= 14, fin k, width k <= 60, fin a, width a <= 60, fin n, width n <= 60) =>
               [nr + 1]Planes -> [24][64] -> [k][8] -> [a][8] -> [n][8] -> ([n][8], [16][8])
 gcmEncryptN sk hp nonce aad data = (ct, gcmFinish sk hp j0 y2 `a `n)

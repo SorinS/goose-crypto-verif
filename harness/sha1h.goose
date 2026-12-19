@@ -5,14 +5,14 @@
 // "--no-inline-fns -O0") so that every function stays a function for the
 // proofs' overrides.
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.9";
+import crypto from "SorinS/goose-crypto@v1.0.0";
 import crypto.bignum;
 import crypto.bignum.sha1;
 import crypto.bignum.hmac;
 
 // The compression over the blocks of data.
 export "verif_sha1_blocks" fn blocks(st: u32[5]&, data: const u8[:]) {
-    bignum::sha1_blocks(st, data);
+    bignum_detail::sha1_blocks(st, data);
 }
 
 // SHA-1 of data.

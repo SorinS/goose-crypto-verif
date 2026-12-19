@@ -5,8 +5,8 @@
 //   1. the C computes specs/PSS.cry's forms: mgf1 (bignum/hmac.goose) is
 //      mgf1C, the mask from hash2(256, seed, counter) a block at a time;
 //      pss_hash is hashI (0^8 || mHash || salt); rsa_verify_pss_digest is
-//      pssVerifyC, over the public operation (rsa_public_op over
-//      rsa_public_op_ct, cited from proofs/rsa_pkcs1.saw at the same
+//      pssVerifyC, over the public operation (rsa_public_op_vartime over
+//      rsa_public_op, cited from proofs/rsa_pkcs1.saw at the same
 //      stacks), SHA-256 as proofs/rsa_sha256.saw proves its C here (the CPU
 //      queries ASSUMED as in proofs/sha256_hash.saw) and ct_eq_bytes;
 //   2. pssVerifyC is RFC 8017 §8.1.2's RSASSA-PSS-VERIFY with §9.1.2's
@@ -29,10 +29,10 @@ include "rsa_sha256.saw";
 /* -- part 1: the C ------------------------------------------------------------------- */
 
 // The public operation at gs_sp 1, its result on stack 0 (as verify calls it).
-pub_ok <- cite_spec "bignum_rsa_public_op_ct_g6_115" (public_op_spec_at true 0 1 true true);    // proofs/rsa_pkcs1.saw
-pub_no <- cite_spec "bignum_rsa_public_op_ct_g6_115" (public_op_spec_at true 0 1 true false);   // proofs/rsa_pkcs1.saw
-pubw <- cstep "rsa_public_op, at gs_sp 1, result on stack 0" (for [true, false] (\b ->
-    llvm_verify m "bignum_rsa_public_op_g6" [pub_ok, pub_no] true (public_op_spec_at true 0 1 true b) (w4_unint_z3 ["rsaPublicC"])));
+pub_ok <- cite_spec "bignum_rsa_public_op_g6_115" (public_op_spec_at true 0 1 true true);    // proofs/rsa_pkcs1.saw
+pub_no <- cite_spec "bignum_rsa_public_op_g6_115" (public_op_spec_at true 0 1 true false);   // proofs/rsa_pkcs1.saw
+pubw <- cstep "rsa_public_op_vartime, at gs_sp 1, result on stack 0" (for [true, false] (\b ->
+    llvm_verify m "bignum_rsa_public_op_vartime_g6" [pub_ok, pub_no] true (public_op_spec_at true 0 1 true b) (w4_unint_z3 ["rsaPublicC"])));
 
 // rsa_verify_pss_digest(key, digest, sig, 32, 256) at gs_sp = 0: stacks 0
 // (m), 1 (DB; the public operation's 1 .. 4), 2 (the mask's blocks, then
@@ -54,7 +54,7 @@ mgf_v <- cstep "mgf1, SHA-256, 223 bytes from a 32-byte seed, at gs_sp 2"
     (llvm_verify m "bignum_mgf1_g6_521" [h2m] true (mgf1_spec 223 32 2) (w4_unint_z3 ["hashI"]));
 hb72 <- hash_bits_c 72 2 4;
 psh <- cstep "pss_hash, SHA-256, a 32-byte salt, at gs_sp 3"
-    (llvm_verify m "bignum_pss_hash_g6_328" [hb72] true (pss_hash_spec 2 3) (w4_unint_z3 ["hashI"]));
+    (llvm_verify m "bignum_detail_pss_hash_g13_328" [hb72] true (pss_hash_spec 2 3) (w4_unint_z3 ["hashI"]));
 ver <- cstep "rsa_verify_pss_digest, RSA-2048, e = 65537, SHA-256, salt 32"
     (llvm_verify m "bignum_rsa_verify_pss_digest_g6" (concat pubw [mgf_v, psh, barrier]) false verify_spec
         (w4_unint_z3 ["rsaPublicC", "hashI", "mgf1C"]));

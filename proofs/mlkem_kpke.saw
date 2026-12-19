@@ -468,42 +468,42 @@ let decrypt_spec k du dv = do {
 };
 
 let step name thing = do { print (str_concat "-- " name); time thing; };
-mont_ov <- llvm_verify m "bignum_mlkem_mont_g6" [] true mont_spec (w4_unint_z3 []);
-barrett_ov <- llvm_verify m "bignum_mlkem_barrett_g6" [] true barrett_spec (w4_unint_z3 []);
-barrett_r_ov <- llvm_verify m "bignum_mlkem_barrett_g6" [] true barrett_r_spec (w4_unint_bitwuzla []);
-fqmul_ov <- llvm_verify m "bignum_mlkem_fqmul_g6" [mont_ov] true fqmul_spec (w4_unint_z3 ["montBV"]);
+mont_ov <- llvm_verify m "bignum_detail_mlkem_mont_g13" [] true mont_spec (w4_unint_z3 []);
+barrett_ov <- llvm_verify m "bignum_detail_mlkem_barrett_g13" [] true barrett_spec (w4_unint_z3 []);
+barrett_r_ov <- llvm_verify m "bignum_detail_mlkem_barrett_g13" [] true barrett_r_spec (w4_unint_bitwuzla []);
+fqmul_ov <- llvm_verify m "bignum_detail_mlkem_fqmul_g13" [mont_ov] true fqmul_spec (w4_unint_z3 ["montBV"]);
 fwd_ovs <- for [(128, 1), (64, 2), (32, 4), (16, 8), (8, 16), (4, 32), (2, 64)] (\(len, k) ->
-    llvm_verify m "bignum_mlkem_ntt_layer_g6" [fqmul_ov] true (layer_spec len k) (w4_unint_z3 ["fqmulBV"]));
+    llvm_verify m "bignum_detail_mlkem_ntt_layer_g13" [fqmul_ov] true (layer_spec len k) (w4_unint_z3 ["fqmulBV"]));
 inv_ovs <- for [(2, 127), (4, 63), (8, 31), (16, 15), (32, 7), (64, 3), (128, 1)] (\(len, k) ->
-    llvm_verify m "bignum_mlkem_ntt_inv_layer_g6" [fqmul_ov, barrett_ov] true (inv_layer_spec len k)
+    llvm_verify m "bignum_detail_mlkem_ntt_inv_layer_g13" [fqmul_ov, barrett_ov] true (inv_layer_spec len k)
         (w4_unint_z3 ["fqmulBV", "barrettBV"]));
-ntt_ov <- step "ntt" (llvm_verify m "bignum_mlkem_ntt_g6" (concat fwd_ovs [barrett_r_ov]) true ntt_spec (w4_unint_z3 ["nttLayerBV", "barrettBV"]));
-inv_ov <- step "ntt_inv" (llvm_verify m "bignum_mlkem_ntt_inv_g6" (concat inv_ovs [fqmul_ov]) true ntt_inv_spec (w4_unint_z3 ["invLayerBV", "fqmulBV"]));
-bm_ovs <- step "basemul" (for [2, 3, 4] (\k -> llvm_verify m "bignum_mlkem_basemul_acc_g6_42" [fqmul_ov, barrett_ov] true (basemul_spec k) (w4_unint_z3 ["fqmulBV", "barrettBV"])));
-canon_ov <- llvm_verify m "bignum_mlkem_canon_g6" [] true canon_spec (w4_unint_z3 []);
-compress_ovs <- for [1, 4, 5, 10, 11] (\d -> llvm_verify m "bignum_mlkem_compress_g6" [] true (compress_spec d) (w4_unint_z3 []));
-decompress_ovs <- for [4, 5, 10, 11] (\d -> llvm_verify m "bignum_mlkem_decompress_g6" [] true (decompress_spec d) (w4_unint_z3 []));
-pack_ovs <- for [4, 5, 10, 11, 12] (\d -> llvm_verify m "bignum_mlkem_pack_g6" [] true (pack_spec d) (w4_unint_z3 []));
-unpack_ovs <- for [4, 5, 10, 11, 12] (\d -> llvm_verify m "bignum_mlkem_unpack_g6" [] true (unpack_spec d) (w4_unint_z3 []));
-encode12_ov <- step "encode12" (llvm_verify m "bignum_mlkem_encode12_g6" (concat [canon_ov] pack_ovs) true encode12_spec (w4_unint_z3 ["P::canon", "P::encodeBV"]));
-decode12_ov <- llvm_verify m "bignum_mlkem_decode12_g6" unpack_ovs true decode12_spec (w4_unint_z3 ["P::decodeBV"]);
-cpoly_ovs <- step "compress_poly" (for [4, 5, 10, 11] (\d -> llvm_verify m "bignum_mlkem_compress_poly_g6" (concat (concat [canon_ov] compress_ovs) pack_ovs) true (compress_poly_spec d) (w4_unint_z3 ["P::canon", "P::compressBV", "P::encodeBV"])));
-dpoly_ovs <- for [4, 5, 10, 11] (\d -> llvm_verify m "bignum_mlkem_decompress_poly_g6" (concat decompress_ovs unpack_ovs) true (decompress_poly_spec d) (w4_unint_z3 ["P::decodeBV"]));
+ntt_ov <- step "ntt" (llvm_verify m "bignum_detail_mlkem_ntt_g13" (concat fwd_ovs [barrett_r_ov]) true ntt_spec (w4_unint_z3 ["nttLayerBV", "barrettBV"]));
+inv_ov <- step "ntt_inv" (llvm_verify m "bignum_detail_mlkem_ntt_inv_g13" (concat inv_ovs [fqmul_ov]) true ntt_inv_spec (w4_unint_z3 ["invLayerBV", "fqmulBV"]));
+bm_ovs <- step "basemul" (for [2, 3, 4] (\k -> llvm_verify m "bignum_detail_mlkem_basemul_acc_g13_42" [fqmul_ov, barrett_ov] true (basemul_spec k) (w4_unint_z3 ["fqmulBV", "barrettBV"])));
+canon_ov <- llvm_verify m "bignum_detail_mlkem_canon_g13" [] true canon_spec (w4_unint_z3 []);
+compress_ovs <- for [1, 4, 5, 10, 11] (\d -> llvm_verify m "bignum_detail_mlkem_compress_g13" [] true (compress_spec d) (w4_unint_z3 []));
+decompress_ovs <- for [4, 5, 10, 11] (\d -> llvm_verify m "bignum_detail_mlkem_decompress_g13" [] true (decompress_spec d) (w4_unint_z3 []));
+pack_ovs <- for [4, 5, 10, 11, 12] (\d -> llvm_verify m "bignum_detail_mlkem_pack_g13" [] true (pack_spec d) (w4_unint_z3 []));
+unpack_ovs <- for [4, 5, 10, 11, 12] (\d -> llvm_verify m "bignum_detail_mlkem_unpack_g13" [] true (unpack_spec d) (w4_unint_z3 []));
+encode12_ov <- step "encode12" (llvm_verify m "bignum_detail_mlkem_encode12_g13" (concat [canon_ov] pack_ovs) true encode12_spec (w4_unint_z3 ["P::canon", "P::encodeBV"]));
+decode12_ov <- llvm_verify m "bignum_detail_mlkem_decode12_g13" unpack_ovs true decode12_spec (w4_unint_z3 ["P::decodeBV"]);
+cpoly_ovs <- step "compress_poly" (for [4, 5, 10, 11] (\d -> llvm_verify m "bignum_detail_mlkem_compress_poly_g13" (concat (concat [canon_ov] compress_ovs) pack_ovs) true (compress_poly_spec d) (w4_unint_z3 ["P::canon", "P::compressBV", "P::encodeBV"])));
+dpoly_ovs <- for [4, 5, 10, 11] (\d -> llvm_verify m "bignum_detail_mlkem_decompress_poly_g13" (concat decompress_ovs unpack_ovs) true (decompress_poly_spec d) (w4_unint_z3 ["P::decodeBV"]));
 
-round_ov <- llvm_verify m "bignum_keccak_round_g6" [] true round_spec (w4_unint_z3 []);
-xf0_ov <- llvm_verify m "bignum_keccak_xor_f_g6_11" [round_ov] true xor_f0_spec (w4_unint_z3 ["roundImpl"]);
-kf_ov <- llvm_verify m "bignum_keccak_f_g6" [xf0_ov] true keccak_f_spec (w4_unint_z3 ["keccakImpl"]);
-f2_ov <- step "keccak_f2" (llvm_verify m "bignum_keccak_f2_g6" [round_ov] true f2_spec (w4_unint_z3 ["roundImpl"]));
-prf_ov <- llvm_verify m "bignum_mlkem_prf_init_g6_33" [] true prf_init_spec (w4_unint_z3 []);
-e2_ov <- llvm_verify m "bignum_mlkem_cbd_eta2_g6_34" [] true eta2_spec (w4_unint_z3 []);
-e3_ov <- llvm_verify m "bignum_mlkem_cbd_eta3_g6_35" [] true eta3_spec (w4_unint_z3 []);
+round_ov <- llvm_verify m "bignum_detail_keccak_round_g13" [] true round_spec (w4_unint_z3 []);
+xf0_ov <- llvm_verify m "bignum_detail_keccak_xor_f_g13_11" [round_ov] true xor_f0_spec (w4_unint_z3 ["roundImpl"]);
+kf_ov <- llvm_verify m "bignum_detail_keccak_f_g13" [xf0_ov] true keccak_f_spec (w4_unint_z3 ["keccakImpl"]);
+f2_ov <- step "keccak_f2" (llvm_verify m "bignum_detail_keccak_f2_g13" [round_ov] true f2_spec (w4_unint_z3 ["roundImpl"]));
+prf_ov <- llvm_verify m "bignum_detail_mlkem_prf_init_g13_33" [] true prf_init_spec (w4_unint_z3 []);
+e2_ov <- llvm_verify m "bignum_detail_mlkem_cbd_eta2_g13_34" [] true eta2_spec (w4_unint_z3 []);
+e3_ov <- llvm_verify m "bignum_detail_mlkem_cbd_eta3_g13_35" [] true eta3_spec (w4_unint_z3 []);
 let cbd_un = ["keccakImpl", "prfInit", "cbdEta2", "cbdEta3"];
-cbd_ovs <- step "cbd" (for [2, 3] (\eta -> llvm_verify m "bignum_mlkem_cbd_g6_36" [kf_ov, xf0_ov, prf_ov, e2_ov, e3_ov] true (cbd_spec eta) (w4_unint_z3 cbd_un)));
-cbd2_ovs <- step "cbd2" (for [2, 3] (\eta -> llvm_verify m "bignum_mlkem_cbd2_g6_32" [f2_ov, prf_ov, e2_ov, e3_ov] true (cbd2_spec eta) (w4_unint_z3 cbd_un)));
+cbd_ovs <- step "cbd" (for [2, 3] (\eta -> llvm_verify m "bignum_detail_mlkem_cbd_g13_36" [kf_ov, xf0_ov, prf_ov, e2_ov, e3_ov] true (cbd_spec eta) (w4_unint_z3 cbd_un)));
+cbd2_ovs <- step "cbd2" (for [2, 3] (\eta -> llvm_verify m "bignum_detail_mlkem_cbd2_g13_32" [f2_ov, prf_ov, e2_ov, e3_ov] true (cbd2_spec eta) (w4_unint_z3 cbd_un)));
 let samp_un = ["cbdPoly", "sampleBV"];
 // ASSUMED: the rejection-sampling loop (proofs/mlkem_rej.saw).
-s1_ov <- llvm_unsafe_assume_spec m "bignum_mlkem_sample_ntt_g6_23" sample_spec;
-s2_ov <- llvm_unsafe_assume_spec m "bignum_mlkem_sample_ntt2_g6_27" sample2_spec;
+s1_ov <- llvm_unsafe_assume_spec m "bignum_detail_mlkem_sample_ntt_g13_23" sample_spec;
+s2_ov <- llvm_unsafe_assume_spec m "bignum_detail_mlkem_sample_ntt2_g13_27" sample2_spec;
 
 let pke_un = ["nttBV", "invBV", "basemulBV", "P::decodeBV", "P::decompressBV", "barrettBV", "fqmulBV",
               "P::canon", "P::compressBV", "cbdPoly", "sampleBV", "encode12BV", "compressPolyBV"];
@@ -516,13 +516,13 @@ let base_ovs = concat [ntt_ov, inv_ov, encode12_ov, decode12_ov, barrett_r_ov, f
 let pke k eta1 du dv = do {
     print (str_concat "== k = " (show k));
     noise_ovs <- step "noise" (for [(eval_int {{ 2 * `k : [8] }}, eval_int {{ 2 * `k : [8] }}), (eval_int {{ 2 * `k + 1 : [8] }}, k)] (\(c, f) ->
-        llvm_verify m "bignum_mlkem_noise_g6" (concat cbd_ovs cbd2_ovs) true (noise_spec c f eta1) (w4_unint_z3 ["cbdPoly"])));
-    mat_ovs <- step "matrix" (for [0, 1] (\t -> llvm_verify m "bignum_mlkem_matrix_g6_22" [s1_ov, s2_ov] true (matrix_spec k t) (w4_unint_z3 ["sampleBV"])));
+        llvm_verify m "bignum_detail_mlkem_noise_g13" (concat cbd_ovs cbd2_ovs) true (noise_spec c f eta1) (w4_unint_z3 ["cbdPoly"])));
+    mat_ovs <- step "matrix" (for [0, 1] (\t -> llvm_verify m "bignum_detail_mlkem_matrix_g13_22" [s1_ov, s2_ov] true (matrix_spec k t) (w4_unint_z3 ["sampleBV"])));
     let ovs = concat base_ovs (concat noise_ovs mat_ovs);
-    step "kpke_keygen_with" (llvm_verify m "bignum_kpke_keygen_with_g6" ovs true (keygen_with_spec k eta1) (w4_unint_z3 pke_un));
-    for [("bignum_kpke_encrypt_g6_61", 4, 1), ("bignum_kpke_encrypt_g6_80", 7, 6)] (\(f, sp, di) ->
+    step "kpke_keygen_with" (llvm_verify m "bignum_detail_kpke_keygen_with_g13" ovs true (keygen_with_spec k eta1) (w4_unint_z3 pke_un));
+    for [("bignum_detail_kpke_encrypt_g13_61", 4, 1), ("bignum_detail_kpke_encrypt_g13_80", 7, 6)] (\(f, sp, di) ->
         step f (llvm_verify m f ovs true (encrypt_spec k eta1 du dv sp di) (w4_unint_z3 pke_un)));
-    step "kpke_decrypt" (llvm_verify m "bignum_kpke_decrypt_g6" ovs true (decrypt_spec k du dv) (w4_unint_z3 dec_un));
+    step "kpke_decrypt" (llvm_verify m "bignum_detail_kpke_decrypt_g13" ovs true (decrypt_spec k du dv) (w4_unint_z3 dec_un));
     return ();
 };
 pke 2 3 10 4;

@@ -50,9 +50,9 @@ let cite file goal = prove_print (admit file) goal;
 mw6 <- cstep "cpu::mul_wide" (llvm_verify m384 "cpu_mul_wide_g3" [] true mul_wide_spec (w4_unint_z3 []));
 ac6 <- cstep "cpu::add_carry" (llvm_verify m384 "cpu_add_carry_g3" [] true (carry_spec {{ addCarry3 }}) (w4_unint_z3 []));
 sb6 <- cstep "cpu::sub_borrow" (llvm_verify m384 "cpu_sub_borrow_g3" [] true (carry_spec {{ subBorrow3 }}) (w4_unint_z3 []));
-cs6 <- cstep "cond_sub64, limbs: 6" (llvm_verify m384 "bignum_cond_sub64_g6_100" [sb6] true (cond_sub_spec 6) (w4_unint_z3 ["subBorrow3"]));
-mm6 <- cstep "mont_mul64, limbs: 6" (llvm_verify m384 "bignum_mont_mul64_g6_99" [mw6, ac6, cs6] true (mont_mul_spec 6) c_tac);
-sq6 <- cstep "mont_sqr64, limbs: 6" (llvm_verify m384 "bignum_mont_sqr64_g6_137" [mw6, ac6, cs6] true (mont_sqr_spec 6) c_tac);
+cs6 <- cstep "cond_sub64, limbs: 6" (llvm_verify m384 "bignum_detail_cond_sub64_g13_100" [sb6] true (cond_sub_spec 6) (w4_unint_z3 ["subBorrow3"]));
+mm6 <- cstep "mont_mul64, limbs: 6" (llvm_verify m384 "bignum_detail_mont_mul64_g13_99" [mw6, ac6, cs6] true (mont_mul_spec 6) c_tac);
+sq6 <- cstep "mont_sqr64, limbs: 6" (llvm_verify m384 "bignum_detail_mont_sqr64_g13_137" [mw6, ac6, cs6] true (mont_sqr_spec 6) c_tac);
 
 // fx_mont(r, a, b, m, m0i, special) at u64[6], the generic one (special
 // not read), and fx_sqr(r, a, m, m0i, special) at u64[6], special clear
@@ -76,8 +76,8 @@ let fx_sqr_spec = do {
     llvm_points_to rp (limbs_val {{ montSqr64 a mm m0i }});
 };
 let m_tac = w4_unint_z3 ["mulWide", "addCarry3", "subBorrow3", "condSub64", "montMul64", "montSqr64"];
-fxmont <- cstep "fx_mont at u64[6]" (llvm_verify m384 "bignum_fx_mont_g6_98" [mm6] true fx_mont_spec m_tac);
-fxsqr <- cstep "fx_sqr at u64[6], special clear" (llvm_verify m384 "bignum_fx_sqr_g6_136" [sq6] true fx_sqr_spec m_tac);
+fxmont <- cstep "fx_mont at u64[6]" (llvm_verify m384 "bignum_detail_fx_mont_g13_98" [mm6] true fx_mont_spec m_tac);
+fxsqr <- cstep "fx_sqr at u64[6], special clear" (llvm_verify m384 "bignum_detail_fx_sqr_g13_136" [sq6] true fx_sqr_spec m_tac);
 
 // fx_add_mod(r, a, b, p) and fx_sub_mod(r, a, b, p) at u64[6], for any p.
 let addsub_spec f = do {
@@ -88,8 +88,8 @@ let addsub_spec f = do {
     llvm_execute_func [rp, ap, bp, pp];
     llvm_points_to rp (limbs_val {{ f a b p }});
 };
-fadd <- cstep "fx_add_mod at u64[6]" (llvm_verify m384 "bignum_fx_add_mod_g6_140" [ac6, cs6] true (addsub_spec {{ fxAdd }}) m_tac);
-fsub <- cstep "fx_sub_mod at u64[6]" (llvm_verify m384 "bignum_fx_sub_mod_g6_142" [ac6, sb6] true (addsub_spec {{ fxSub }}) m_tac);
+fadd <- cstep "fx_add_mod at u64[6]" (llvm_verify m384 "bignum_detail_fx_add_mod_g13_140" [ac6, cs6] true (addsub_spec {{ fxAdd }}) m_tac);
+fsub <- cstep "fx_sub_mod at u64[6]" (llvm_verify m384 "bignum_detail_fx_sub_mod_g13_142" [ac6, sb6] true (addsub_spec {{ fxSub }}) m_tac);
 
 // The conversions, at P-384's widths: limbs_from_be(dst, s) and
 // be_from_limbs(out, src) with 12 limbs and 48 bytes, load64(dst, src)
@@ -128,8 +128,8 @@ let store_spec = do {
 };
 fbe <- cstep "limbs_from_be, 48 bytes" (llvm_verify m384 "bignum_limbs_from_be_g6_144" [] true from_be_spec (w4_unint_z3 []));
 tbe <- cstep "be_from_limbs, 48 bytes" (llvm_verify m384 "bignum_be_from_limbs_g6_146" [] true to_be_spec (w4_unint_z3 []));
-ld <- cstep "load64 at u64[6]" (llvm_verify m384 "bignum_load64_g6_148" [] true load_spec (w4_unint_z3 []));
-st <- cstep "store64 at u64[6]" (llvm_verify m384 "bignum_store64_g6_150" [] true store_spec (w4_unint_z3 []));
+ld <- cstep "load64 at u64[6]" (llvm_verify m384 "bignum_detail_load64_g13_148" [] true load_spec (w4_unint_z3 []));
+st <- cstep "store64 at u64[6]" (llvm_verify m384 "bignum_detail_store64_g13_150" [] true store_spec (w4_unint_z3 []));
 
 // fx_pow(x, e, p, -1/p, r2, false) at e = p - 2 (finv) and (p + 1) / 4
 // (ec_decode_compressed's square root), for any x and r2.
@@ -146,8 +146,8 @@ let pow_spec e = do {
 };
 let pm2 = {{ reverse (split (`P - 2 : [384])) : [12][32] }};
 let sqrt_e = {{ reverse (split ((`P + 1) / 4 : [384])) : [12][32] }};
-fpow_inv <- cstep "fx_pow at u64[6], e = p - 2" (llvm_verify m384 "bignum_fx_pow_g6_152" [fxmont, fxsqr] true (pow_spec pm2) m_tac);
-fpow_sqrt <- cstep "fx_pow at u64[6], e = (p + 1) / 4" (llvm_verify m384 "bignum_fx_pow_g6_152" [fxmont, fxsqr] true (pow_spec sqrt_e) m_tac);
+fpow_inv <- cstep "fx_pow at u64[6], e = p - 2" (llvm_verify m384 "bignum_detail_fx_pow_g13_152" [fxmont, fxsqr] true (pow_spec pm2) m_tac);
+fpow_sqrt <- cstep "fx_pow at u64[6], e = (p + 1) / 4" (llvm_verify m384 "bignum_detail_fx_pow_g13_152" [fxmont, fxsqr] true (pow_spec sqrt_e) m_tac);
 
 /* -- part 2: the limb forms mod p ----------------------------------------------------- */
 

@@ -30,8 +30,8 @@ import "../specs/P256Group.cry";
 
 /* -- part 1: the C ---------------------------------------------------------------- */
 
-let fcurve_t = llvm_alias "struct.bignum_FCurve_g6_a4_u64";
-let fpoint_t = llvm_alias "struct.bignum_FPoint_g6_a4_u64";
+let fcurve_t = llvm_alias "struct.bignum_detail_FCurve_g13_a4_u64";
+let fpoint_t = llvm_alias "struct.bignum_detail_FPoint_g13_a4_u64";
 let pt_val p = llvm_struct_value [arr_val {{ p.0 }}, arr_val {{ p.1 }}, arr_val {{ p.2 }}];
 
 // The curve as the field operations read it (fxm and fxq read p, p0i and
@@ -84,7 +84,7 @@ let add_alias_spec = do {
     llvm_execute_func [r, ap, ap, pp];
     llvm_points_to r (arr_val {{ fxAdd a a p }});
 };
-fadd2 <- cstep "fx_add_mod, a = b" (llvm_verify m "bignum_fx_add_mod_g6_139" [ac, csub] true add_alias_spec (c_tac ["condSub"]));
+fadd2 <- cstep "fx_add_mod, a = b" (llvm_verify m "bignum_detail_fx_add_mod_g13_139" [ac, csub] true add_alias_spec (c_tac ["condSub"]));
 
 // fxm, fxq, fxa, fxs: the field operations with the curve's p.
 let fop2_spec f = do {
@@ -110,11 +110,11 @@ let fsqr_spec = do {
     llvm_points_to r (arr_val {{ fSqr a }});
 };
 let f_tac = c_tac ["p256Mul", "p256Sqr", "fxAdd", "fxSub"];
-fxm <- cstep "fxm" (llvm_verify m "bignum_fxm_g6_182" [fxmont] true (fop2_spec {{ fMul }}) f_tac);
-fxq <- cstep "fxq" (llvm_verify m "bignum_fxq_g6_177" [fxsqr] true fsqr_spec f_tac);
-fxa <- cstep "fxa" (llvm_verify m "bignum_fxa_g6_188" [fadd] true (fop2_spec {{ fAdd }}) f_tac);
-fxa2 <- cstep "fxa, a = b" (llvm_verify m "bignum_fxa_g6_188" [fadd2] true (fop2_alias_spec {{ fAdd }}) f_tac);
-fxs <- cstep "fxs" (llvm_verify m "bignum_fxs_g6_186" [fsub] true (fop2_spec {{ fSub }}) f_tac);
+fxm <- cstep "fxm" (llvm_verify m "bignum_detail_fxm_g13_182" [fxmont] true (fop2_spec {{ fMul }}) f_tac);
+fxq <- cstep "fxq" (llvm_verify m "bignum_detail_fxq_g13_177" [fxsqr] true fsqr_spec f_tac);
+fxa <- cstep "fxa" (llvm_verify m "bignum_detail_fxa_g13_188" [fadd] true (fop2_spec {{ fAdd }}) f_tac);
+fxa2 <- cstep "fxa, a = b" (llvm_verify m "bignum_detail_fxa_g13_188" [fadd2] true (fop2_alias_spec {{ fAdd }}) f_tac);
+fxs <- cstep "fxs" (llvm_verify m "bignum_detail_fxs_g13_186" [fsub] true (fop2_spec {{ fSub }}) f_tac);
 
 let fops = [fxm, fxq, fxa, fxa2, fxs];
 let p_tac fs = w4_unint_z3 (concat ["fMul", "fSqr", "fAdd", "fSub"] fs);
@@ -158,14 +158,14 @@ let jmadd_hr_spec = do {
     llvm_execute_func [out, k, pp, z1z1p, hp, r1p];
     llvm_points_to out (pt_val {{ jmaddHrL p z1z1 h r1 }});
 };
-jdbl <- cstep "fx_jdbl" (llvm_verify m "bignum_fx_jdbl_g6_176" fops true (pt1_spec {{ jdblL }}) (p_tac []));
-jhr <- cstep "fx_jadd_hr" (llvm_verify m "bignum_fx_jadd_hr_g6_211" fops true jadd_hr_spec (p_tac []));
-jadd <- cstep "fx_jadd" (llvm_verify m "bignum_fx_jadd_g6_206" (concat [jhr, barrier] fops) true (pt2_spec {{ jaddL }}) (p_tac ["jaddHrL"]));
-jcomp <- cstep "fx_jadd_complete" (llvm_verify m "bignum_fx_jadd_complete_g6_230" (concat [jadd, jdbl, barrier] fops) true (pt2_spec {{ jaddCompleteL }}) (p_tac ["jaddL", "jdblL"]));
-jmhr <- cstep "fx_jmadd_hr" (llvm_verify m "bignum_fx_jmadd_hr_g6_238" fops true jmadd_hr_spec (p_tac []));
-jmadd <- cstep "fx_jmadd" (llvm_verify m "bignum_fx_jmadd_g6_235" (concat [jmhr, barrier] fops) true (pt2_spec {{ jmaddL }}) (p_tac ["jmaddHrL"]));
-tojac <- cstep "fx_to_jac" (llvm_verify m "bignum_fx_to_jac_g6_240" fops true (pt1_spec {{ toJacL }}) (p_tac []));
-fromjac <- cstep "fx_from_jac" (llvm_verify m "bignum_fx_from_jac_g6_245" fops true (pt1_spec {{ fromJacL }}) (p_tac []));
+jdbl <- cstep "fx_jdbl" (llvm_verify m "bignum_detail_fx_jdbl_g13_176" fops true (pt1_spec {{ jdblL }}) (p_tac []));
+jhr <- cstep "fx_jadd_hr" (llvm_verify m "bignum_detail_fx_jadd_hr_g13_211" fops true jadd_hr_spec (p_tac []));
+jadd <- cstep "fx_jadd" (llvm_verify m "bignum_detail_fx_jadd_g13_206" (concat [jhr, barrier] fops) true (pt2_spec {{ jaddL }}) (p_tac ["jaddHrL"]));
+jcomp <- cstep "fx_jadd_complete" (llvm_verify m "bignum_detail_fx_jadd_complete_g13_230" (concat [jadd, jdbl, barrier] fops) true (pt2_spec {{ jaddCompleteL }}) (p_tac ["jaddL", "jdblL"]));
+jmhr <- cstep "fx_jmadd_hr" (llvm_verify m "bignum_detail_fx_jmadd_hr_g13_238" fops true jmadd_hr_spec (p_tac []));
+jmadd <- cstep "fx_jmadd" (llvm_verify m "bignum_detail_fx_jmadd_g13_235" (concat [jmhr, barrier] fops) true (pt2_spec {{ jmaddL }}) (p_tac ["jmaddHrL"]));
+tojac <- cstep "fx_to_jac" (llvm_verify m "bignum_detail_fx_to_jac_g13_240" fops true (pt1_spec {{ toJacL }}) (p_tac []));
+fromjac <- cstep "fx_from_jac" (llvm_verify m "bignum_detail_fx_from_jac_g13_245" fops true (pt1_spec {{ fromJacL }}) (p_tac []));
 
 /* -- part 2: in Z p --------------------------------------------------------------- */
 

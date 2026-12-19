@@ -107,13 +107,13 @@ let blocks4_spec = do {
     llvm_points_to ks_p (llvm_term {{ blocks4 s counter }});
 };
 
-qr     <- llvm_verify m "bignum_chacha_qr_g6" [] true qr_spec (w4_unint_z3 []);
-dround <- llvm_verify m "bignum_chacha_dround_g6" [qr] true dround_spec (w4_unint_z3 []);
+qr     <- llvm_verify m "bignum_detail_chacha_qr_g13" [] true qr_spec (w4_unint_z3 []);
+dround <- llvm_verify m "bignum_detail_chacha_dround_g13" [qr] true dround_spec (w4_unint_z3 []);
 // With the double round's proof in place of its calls, the C and the spec
 // apply cdround the same ten times: kept uninterpreted, the solver need
 // only see that, not the rounds themselves.
 llvm_verify m "bignum_chacha20_block_g6" [dround] true block_spec (w4_unint_z3 ["cdround"]);
-llvm_verify m "bignum_chacha20_blocks4_g6" [dround] true blocks4_spec (w4_unint_z3 ["cdround"]);
+llvm_verify m "bignum_detail_chacha20_blocks4_g13" [dround] true blocks4_spec (w4_unint_z3 ["cdround"]);
 
 // The four-block kernel's words, laid out as chacha20_xor reads them, are
 // RFC 8439's keystream from block `counter` (ChaCha20Words.cry).

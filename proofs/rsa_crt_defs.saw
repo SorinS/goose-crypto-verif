@@ -92,11 +92,11 @@ let crt_c_at sp kernel = do {
     mm32 <- cite_spec "bignum_mont_mul_g6_47" (mont_mul32_spec 32);    // proofs/mont32.saw
     let sh k = eval_int {{ `sp + `k : [64] }};
     rds <- for [(64, sh 5), (64, sh 7), (32, sh 8)] (\(k, s) -> cstep (str_concat (str_concat "mont_reduce, limbs: 32, x limbs: " (show k)) (str_concat ", gs_sp " (show s)))
-        (llvm_verify m "bignum_mont_reduce_g6_108" [mm32, madd] true (mont_reduce_spec 32 k s) (w4_unint_z3 ["montMul32", "ctModAdd"])));
+        (llvm_verify m "bignum_detail_mont_reduce_g13_108" [mm32, madd] true (mont_reduce_spec 32 k s) (w4_unint_z3 ["montMul32", "ctModAdd"])));
     dps <- for [sh 5, sh 7] (\s -> cstep (str_concat "mont_modexp, limbs: 32, exponent limbs: 32, gs_sp " (show s))
         (llvm_verify m "bignum_mont_modexp_g6_50" [kernel] true (modexp_spec 16 32 s) (w4_unint_z3 ["modExp64"])));
     cstep (str_concat "rsa_crt, RSA-2048, r2p and r2q cached, gs_sp " (show sp))
-        (llvm_verify m "bignum_rsa_crt_g6_156" (concat [msub, cmul, mm32, barrier] (concat rds dps)) true (rsa_crt_spec_at sp)
+        (llvm_verify m "bignum_detail_rsa_crt_g13_156" (concat [msub, cmul, mm32, barrier] (concat rds dps)) true (rsa_crt_spec_at sp)
             (w4_unint_z3 ["montReduceC", "modExp64", "ctModSub", "montMul32", "ctMulC"]));
 };
 let crt_c kernel = crt_c_at 0 kernel;

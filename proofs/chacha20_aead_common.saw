@@ -127,12 +127,12 @@ let xor_spec n = do {
 let glob f = llvm_field (llvm_global "gs_globals_main") f;
 let masks_pre = do {
     llvm_alloc_global "gs_globals_main";
-    llvm_points_to (glob "bignum_POLY_M44_g6") (llvm_term {{ M44 }});
-    llvm_points_to (glob "bignum_POLY_M42_g6") (llvm_term {{ M42 }});
+    llvm_points_to (glob "bignum_detail_POLY_M44_g13") (llvm_term {{ M44 }});
+    llvm_points_to (glob "bignum_detail_POLY_M42_g13") (llvm_term {{ M42 }});
 };
 let masks_post = do {
-    llvm_points_to (glob "bignum_POLY_M44_g6") (llvm_term {{ M44 }});
-    llvm_points_to (glob "bignum_POLY_M42_g6") (llvm_term {{ M42 }});
+    llvm_points_to (glob "bignum_detail_POLY_M44_g13") (llvm_term {{ M44 }});
+    llvm_points_to (glob "bignum_detail_POLY_M42_g13") (llvm_term {{ M42 }});
 };
 // The AEAD's length limit as well, which it reads before anything else.
 let aead_pre = do {
@@ -318,13 +318,13 @@ let ct_eq_spec n = do {
 
 /* -- the overrides that do not depend on a length ------------------------------------ */
 
-qr     <- llvm_verify m "bignum_chacha_qr_g6" [] true qr_spec (w4_unint_z3 []);
-dround <- llvm_verify m "bignum_chacha_dround_g6" [qr] true dround_spec (w4_unint_z3 []);
-b4     <- llvm_verify m "bignum_chacha20_blocks4_g6" [dround] true blocks4_spec (w4_unint_z3 ["cdround"]);
+qr     <- llvm_verify m "bignum_detail_chacha_qr_g13" [] true qr_spec (w4_unint_z3 []);
+dround <- llvm_verify m "bignum_detail_chacha_dround_g13" [qr] true dround_spec (w4_unint_z3 []);
+b4     <- llvm_verify m "bignum_detail_chacha20_blocks4_g13" [dround] true blocks4_spec (w4_unint_z3 ["cdround"]);
 mw <- llvm_verify m "cpu_mul_wide_g3" [] true mul_wide_spec (w4_unint_z3 []);
 ac <- llvm_verify m "cpu_add_carry_g3" [] true add_carry_spec (w4_unint_z3 []);
-a128 <- llvm_verify m "bignum_poly_add128_g6" [ac] true add128_spec (w4_unint_z3 []);
-d3 <- llvm_verify m "bignum_poly_dot3_g6" [mw, a128] true dot3_spec (w4_unint_z3 ["mul128"]);
+a128 <- llvm_verify m "bignum_detail_poly_add128_g13" [ac] true add128_spec (w4_unint_z3 []);
+d3 <- llvm_verify m "bignum_detail_poly_dot3_g13" [mw, a128] true dot3_spec (w4_unint_z3 ["mul128"]);
 block_ov <- llvm_verify m "bignum_chacha20_block_g6" [dround] true block_spec (w4_unint_z3 ["cdround"]);
 final_ov <- llvm_verify m "bignum_poly1305_final_g6" [] true final_spec (w4_unint_z3 []);
 barrier <- llvm_unsafe_assume_spec m "bignum_ct_barrier_u32_g6" barrier_spec;
@@ -340,7 +340,7 @@ let xor_ovs_at lengths = do {
         step (str_concat "chacha20_xor, bytes: " (show n)) (llvm_verify m "bignum_chacha20_xor_g6" (concat [b4] no_simd) true (xor_spec n) (w4_unint_z3 ["blocks4"])));
 };
 let blocks_ovs_at counts = step "poly1305_blocks" (for counts (\n ->
-    llvm_verify m "bignum_poly1305_blocks_g6_17" [d3, a128] true (blocks_spec n) (w4_unint_z3 ["dot3", "add128"])));
+    llvm_verify m "bignum_detail_poly1305_blocks_g13_17" [d3, a128] true (blocks_spec n) (w4_unint_z3 ["dot3", "add128"])));
 let aead_ovs_at sizes xor_ovs pb_ovs = do {
     no_kernel <- for sizes (\(a, n) -> llvm_unsafe_assume_spec m "cpu_chacha20_poly1305_g3" (no_kernel_spec a n));
     return (concat [block_ov, barrier, ct_eq, final_ov] (concat no_kernel (concat xor_ovs pb_ovs)));

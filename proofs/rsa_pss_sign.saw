@@ -64,7 +64,7 @@ ctl <- cstep "ct_lt, 64 limbs" (llvm_verify m "bignum_ct_lt_g6" [] true ct_lt_sp
 
 hb72 <- hash_bits_c 72 0 2;
 psh <- cstep "pss_hash, SHA-256, a 32-byte salt, at gs_sp 1"
-    (llvm_verify m "bignum_pss_hash_g6_328" [hb72] true (pss_hash_spec 0 1) (w4_unint_z3 ["hashI"]));
+    (llvm_verify m "bignum_detail_pss_hash_g13_328" [hb72] true (pss_hash_spec 0 1) (w4_unint_z3 ["hashI"]));
 h2m <- hash2_c 32 4 1 2;
 mgf_s <- cstep "mgf1, SHA-256, 223 bytes from a 32-byte seed, at gs_sp 1"
     (llvm_verify m "bignum_mgf1_g6_521" [h2m] true (mgf1_spec 223 32 1) (w4_unint_z3 ["hashI"]));

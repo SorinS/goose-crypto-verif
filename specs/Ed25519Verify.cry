@@ -1,7 +1,7 @@
 /*
  * Ed25519 verification as goose-crypto computes it, as far as it is
  * proved: the public key's decoding into Ed25519PublicKey
- * (ed25519_public_key: the encoding, the odd multiples of -A that
+ * (ed25519_verifying_key: the encoding, the odd multiples of -A that
  * verification adds, whether A decoded, whether it is of small order), and
  * the refusals ed_verify_key_dom makes before its double multiplication
  * (a key that did not decode, a signature not of 64 bytes, an R that does
@@ -36,7 +36,7 @@ smallOrderL : Ext -> Bit
 smallOrderL p = feToBytes p8.0 == zero /\ feEq p8.1 p8.2
   where p8 = edDbl (edDbl (edDbl p))
 
-// ed25519_public_key of 32 bytes: (pk, neg_a, ok, small_order).
+// ed25519_verifying_key of 32 bytes: (pk, neg_a, ok, small_order).
 cachedIdL : Ext
 cachedIdL = (feOneL, feOneL, feOneL, feZeroL)
 

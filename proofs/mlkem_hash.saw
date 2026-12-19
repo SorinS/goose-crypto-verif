@@ -93,13 +93,13 @@ let xor_fa_spec n at = do {
     tables_post;
 };
 
-round_ov <- llvm_verify m "bignum_keccak_round_g6" [] true round_spec (w4_unint_z3 []);
-xf0_ov <- llvm_verify m "bignum_keccak_xor_f_g6_11" [round_ov] true xor_f0_spec (w4_unint_z3 ["roundImpl"]);
-kf_ov <- llvm_verify m "bignum_keccak_f_g6" [xf0_ov] true keccak_f_spec (w4_unint_z3 ["keccakImpl"]);
+round_ov <- llvm_verify m "bignum_detail_keccak_round_g13" [] true round_spec (w4_unint_z3 []);
+xf0_ov <- llvm_verify m "bignum_detail_keccak_xor_f_g13_11" [round_ov] true xor_f0_spec (w4_unint_z3 ["roundImpl"]);
+kf_ov <- llvm_verify m "bignum_detail_keccak_f_g13" [xf0_ov] true keccak_f_spec (w4_unint_z3 ["keccakImpl"]);
 // Whole blocks of 136 bytes in n bytes: at 0, 136, ..., while 136 more fit.
 let offsets n = eval_list {{ [ 136 * i | i <- [0 .. n / 136 - 1] ] : [n / 136][16] }};
 xfa_ovs <- step "keccak_xor_f, a block" (for [800, 1120, 1184, 1568, 1600] (\n ->
-    for (offsets n) (\at -> llvm_verify m "bignum_keccak_xor_f_g6_11" [round_ov] true (xor_fa_spec n (eval_int at)) (w4_unint_z3 ["roundImpl"]))));
+    for (offsets n) (\at -> llvm_verify m "bignum_detail_keccak_xor_f_g13_11" [round_ov] true (xor_fa_spec n (eval_int at)) (w4_unint_z3 ["roundImpl"]))));
 
 /* -- sha3 and shake -------------------------------------------------------- */
 

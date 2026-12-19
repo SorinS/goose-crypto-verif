@@ -69,7 +69,7 @@ let word name = do {
 
 // The rotation counts, a ShaRot passed by pointer (a copy, on arm64).
 let rot = do {
-    p <- llvm_alloc_readonly_aligned 1 (llvm_alias "struct.bignum_ShaRot_g6");
+    p <- llvm_alloc_readonly_aligned 1 (llvm_alias "struct.bignum_detail_ShaRot_g13");
     llvm_points_to p rot_value;
     return p;
 };
@@ -202,7 +202,7 @@ let blocks1_spec n mem = do {
     st_p <- llvm_alloc_aligned 1 (llvm_array 8 i64);
     llvm_points_to st_p (llvm_term st);
     (data, data_p) <- array_in "data" (eval_int {{ `n * 128 : [64] }}) byte;
-    rp <- if mem then return (glob "bignum_SHA512_ROT_MEM_g6") else rot;
+    rp <- if mem then return (glob "bignum_detail_SHA512_ROT_MEM_g13") else rot;
     llvm_execute_func [st_p, data_p, llvm_term {{ `n * 128 : [64] }}, rp];
     llvm_points_to st_p (llvm_term {{ compressBlocksImpl`{n} st (split data) }});
     frame_post soft tab bn bn128;
@@ -238,17 +238,17 @@ let blocks_spec n = do {
     llvm_points_to st_p (llvm_term {{ compressBlocksImpl`{n} st (split data) }});
     frame_post soft tab bn bn128;
 };
-srnd <- cstep "sha512_round" (llvm_verify md "bignum_sha512_round_g6" [] true round_spec (w4_unint_z3 []));
-s8 <- cstep "sha512_8" (llvm_verify md "bignum_sha512_8_g6" [srnd] true eight_spec (w4_unint_z3 ["newA", "newE"]));
-s16 <- cstep "sha512_16" (llvm_verify md "bignum_sha512_16_g6" [s8] true sixteen_spec (w4_unint_z3 ["eight"]));
-ssched <- cstep "sha512_sched" (llvm_verify md "bignum_sha512_sched_g6" [] true sched_spec (w4_unint_z3 []));
+srnd <- cstep "sha512_round" (llvm_verify md "bignum_detail_sha512_round_g13" [] true round_spec (w4_unint_z3 []));
+s8 <- cstep "sha512_8" (llvm_verify md "bignum_detail_sha512_8_g13" [srnd] true eight_spec (w4_unint_z3 ["newA", "newE"]));
+s16 <- cstep "sha512_16" (llvm_verify md "bignum_detail_sha512_16_g13" [s8] true sixteen_spec (w4_unint_z3 ["eight"]));
+ssched <- cstep "sha512_sched" (llvm_verify md "bignum_detail_sha512_sched_g13" [] true sched_spec (w4_unint_z3 []));
 sb1 <- for [(1, false), (2, false), (3, false), (1, true), (2, true), (3, true)] (\(n, mem) ->
-    cstep (str_concat "sha512_blocks1, blocks: " (show n)) (llvm_verify md "bignum_sha512_blocks1_g6_58" [s16, ssched] true (blocks1_spec n mem) (w4_unint_z3 ["sixteen", "schedImpl"])));
+    cstep (str_concat "sha512_blocks1, blocks: " (show n)) (llvm_verify md "bignum_detail_sha512_blocks1_g13_58" [s16, ssched] true (blocks1_spec n mem) (w4_unint_z3 ["sixteen", "schedImpl"])));
 no_sha <- llvm_unsafe_assume_spec md "cpu_hardware_sha512_g3" no_sha_spec;
 no_avx2 <- for [1, 2, 3] (\n -> llvm_unsafe_assume_spec md "cpu_sha512_blocks_avx2_g3_54" (no_avx2_spec n));
-rot_counts <- llvm_unsafe_assume_spec md "bignum_sha_rot_counts_g6" rot_counts_spec;
+rot_counts <- llvm_unsafe_assume_spec md "bignum_detail_sha_rot_counts_g13" rot_counts_spec;
 sblocks <- for [1, 2, 3] (\n -> cstep (str_concat "sha512_blocks, blocks: " (show n))
-    (llvm_verify md "bignum_sha512_blocks_g6_47" (concat [no_sha, rot_counts] (concat no_avx2 sb1)) true (blocks_spec n) (w4_unint_z3 ["compressImpl"])));
+    (llvm_verify md "bignum_detail_sha512_blocks_g13_47" (concat [no_sha, rot_counts] (concat no_avx2 sb1)) true (blocks_spec n) (w4_unint_z3 ["compressImpl"])));
 
 // Results that come back through goose's data stacks (gs_stks), from 0
 // up; each top is restored.
@@ -273,7 +273,7 @@ let stacks_post n stks bufs = do {
 /* -- ed_mul_base and the point formulas under it ----------------------------------- */
 
 // As proofs/ed25519_point.saw and ed25519_mul.saw specify them.
-dfsubl <- cstep "fe_sub_lazy" (llvm_verify md "bignum_fe_sub_lazy_g6" [] true (fe2_spec {{ feSubLazy }}) ec_tac);
+dfsubl <- cstep "fe_sub_lazy" (llvm_verify md "bignum_detail_fe_sub_lazy_g13" [] true (fe2_spec {{ feSubLazy }}) ec_tac);
 let ext_t name = llvm_alias name;
 let ext_in_t sname name = do {
     a <- llvm_fresh_var (str_concat name "0") (llvm_array 5 i64);
@@ -294,7 +294,7 @@ let three_in sname name = do {
 };
 let three_val r = llvm_struct_value [fe_val {{ r.0 }}, fe_val {{ r.1 }}, fe_val {{ r.2 }}];
 let pt = "struct.bignum_EdPoint_g6";
-let p1p1 = "struct.bignum_EdP1P1_g6";
+let p1p1 = "struct.bignum_detail_EdP1P1_g13";
 let to_p3_spec = do {
     (x, xp) <- ext_in_t p1p1 "p";
     out <- llvm_alloc_aligned 1 (ext_t pt);
@@ -303,36 +303,36 @@ let to_p3_spec = do {
 };
 let p3_to_p2_spec = do {
     (x, xp) <- ext_in_t pt "p";
-    out <- llvm_alloc_aligned 1 (ext_t "struct.bignum_EdP2_g6");
+    out <- llvm_alloc_aligned 1 (ext_t "struct.bignum_detail_EdP2_g13");
     llvm_execute_func [out, xp];
     llvm_points_to out (three_val {{ edP3ToP2 x }});
 };
 let dbl_p1p1_spec = do {
-    (x, xp) <- three_in "struct.bignum_EdP2_g6" "p";
+    (x, xp) <- three_in "struct.bignum_detail_EdP2_g13" "p";
     out <- llvm_alloc_aligned 1 (ext_t p1p1);
     llvm_execute_func [out, xp];
     llvm_points_to out (ext_val {{ edDblP1P1 x }});
 };
 let to_p2_spec = do {
     (x, xp) <- ext_in_t p1p1 "p";
-    out <- llvm_alloc_aligned 1 (ext_t "struct.bignum_EdP2_g6");
+    out <- llvm_alloc_aligned 1 (ext_t "struct.bignum_detail_EdP2_g13");
     llvm_execute_func [out, xp];
     llvm_points_to out (three_val {{ edToP2 x }});
 };
 let mix_spec f = do {
     (x, xp) <- ext_in_t pt "p";
-    (y, yp) <- three_in "struct.bignum_EdNiels_g6" "q";
+    (y, yp) <- three_in "struct.bignum_detail_EdNiels_g13" "q";
     out <- llvm_alloc_aligned 1 (ext_t p1p1);
     llvm_execute_func [out, xp, yp];
     llvm_points_to out (ext_val {{ f x y }});
 };
 let e_ops = ["feAdd", "feSq", "feSubLazy", "feSub", "feMul"];
 let fe_ovs = [dfmul, dfsq, dfadd, dfsub, dfsubl];
-stop3 <- cstep "ed_to_p3" (llvm_verify md "bignum_ed_to_p3_g6" fe_ovs true to_p3_spec (w4_unint_z3 e_ops));
-sp3p2 <- cstep "ed_p3_to_p2" (llvm_verify md "bignum_ed_p3_to_p2_g6" [] true p3_to_p2_spec (w4_unint_z3 []));
-sdblp <- cstep "ed_dbl_p1p1" (llvm_verify md "bignum_ed_dbl_p1p1_g6" fe_ovs true dbl_p1p1_spec (w4_unint_z3 e_ops));
-stop2 <- cstep "ed_to_p2" (llvm_verify md "bignum_ed_to_p2_g6" fe_ovs true to_p2_spec (w4_unint_z3 e_ops));
-smaddp <- cstep "ed_madd_p1p1" (llvm_verify md "bignum_ed_madd_p1p1_g6_92" fe_ovs true (mix_spec {{ edMaddP1P1 }}) (w4_unint_z3 e_ops));
+stop3 <- cstep "ed_to_p3" (llvm_verify md "bignum_detail_ed_to_p3_g13" fe_ovs true to_p3_spec (w4_unint_z3 e_ops));
+sp3p2 <- cstep "ed_p3_to_p2" (llvm_verify md "bignum_detail_ed_p3_to_p2_g13" [] true p3_to_p2_spec (w4_unint_z3 []));
+sdblp <- cstep "ed_dbl_p1p1" (llvm_verify md "bignum_detail_ed_dbl_p1p1_g13" fe_ovs true dbl_p1p1_spec (w4_unint_z3 e_ops));
+stop2 <- cstep "ed_to_p2" (llvm_verify md "bignum_detail_ed_to_p2_g13" fe_ovs true to_p2_spec (w4_unint_z3 e_ops));
+smaddp <- cstep "ed_madd_p1p1" (llvm_verify md "bignum_detail_ed_madd_p1p1_g13_92" fe_ovs true (mix_spec {{ edMaddP1P1 }}) (w4_unint_z3 e_ops));
 
 // ct_barrier_u32: ASSUMED to return its input (an empty inline asm).
 let barrier_spec = do {
@@ -353,7 +353,7 @@ let select_spec = do {
     llvm_execute_func [out, fp, gp, llvm_term mm];
     llvm_points_to out (fe_val {{ feSelect f g mm }});
 };
-sfsel <- cstep "fe_select" (llvm_verify md "bignum_fe_select_g6" [] true select_spec (w4_unint_z3 []));
+sfsel <- cstep "fe_select" (llvm_verify md "bignum_detail_fe_select_g13" [] true select_spec (w4_unint_z3 []));
 let scalar_in name = do {
     k <- llvm_fresh_var name (llvm_array 32 byte);
     kp <- llvm_alloc_readonly_aligned 1 (llvm_array 32 byte);
@@ -368,20 +368,20 @@ let digits_spec = do {
     llvm_points_to out (llvm_struct_value [llvm_term {{ edDigits k }}]);
     llvm_postcond {{ all (\d -> d <=$ 8 /\ d >=$ -8) (edDigits k) }};
 };
-sdigits <- cstep "ed_digits" (llvm_verify md "bignum_ed_digits_g6" [] true digits_spec (w4_unint_bitwuzla []));
+sdigits <- cstep "ed_digits" (llvm_verify md "bignum_detail_ed_digits_g13" [] true digits_spec (w4_unint_bitwuzla []));
 let base_select_spec i = do {
     (soft, tab, bn, bn128) <- frame_pre;
     e <- llvm_fresh_var "e" i64;
     llvm_precond {{ e <=$ 8 /\ e >=$ -8 }};
     gsp <- llvm_fresh_var "gs_sp" i64;
-    out <- llvm_alloc_aligned 1 (llvm_alias "struct.bignum_EdNiels_g6");
+    out <- llvm_alloc_aligned 1 (llvm_alias "struct.bignum_detail_EdNiels_g13");
     llvm_execute_func [out, llvm_term {{ `i : [64] }}, llvm_term e, llvm_term gsp];
     frame_post soft tab bn bn128;
     llvm_points_to out (three_val {{ edBaseSelect tab `i e }});
 };
 sbsels <- for (eval_list {{ [0 .. 31] : [32][8] }}) (\ii -> do {
     let i = eval_int ii;
-    cstep (str_concat "ed_base_select, row " (show i)) (llvm_verify md "bignum_ed_base_select_g6" [scteq, sfsel, dfneg] true (base_select_spec i) (w4_unint_z3 ["ctEq", "feSelect", "feNeg"]));
+    cstep (str_concat "ed_base_select, row " (show i)) (llvm_verify md "bignum_detail_ed_base_select_g13" [scteq, sfsel, dfneg] true (base_select_spec i) (w4_unint_z3 ["ctEq", "feSelect", "feNeg"]));
 });
 let mul_unint = ["edMaddP1P1", "edToP3", "edToP2", "edP3ToP2", "edDblP1P1", "edDigits", "edBaseSelect", "ctEq"];
 let mul_base_spec = do {
@@ -477,35 +477,35 @@ let muladd_spec = do {
 };
 let row_tac = w4_unint_z3 ["mulWide", "addCarry3", "subBorrow3", "condSub64"];
 let sc_tac = w4_unint_z3 ["mulWide", "addCarry3", "subBorrow3", "scCondSub", "scMontMul", "scAdd", "scLoad", "scStore"];
-sscs <- cstep "sc_cond_sub" (llvm_verify md "bignum_sc_cond_sub_g6" [ssb3] true cond_sub_spec (w4_unint_z3 ["subBorrow3"]));
-smm <- cstep "sc_mont_mul" (llvm_verify md "bignum_sc_mont_mul_g6_30" [dmw, sac3, sscs] true (limbs2_spec {{ scMontMul }}) row_tac);
-smm_r <- cstep "sc_mont_mul by SC_R" (llvm_verify md "bignum_sc_mont_mul_g6_30" [dmw, sac3, sscs] true (mul_glob_spec "bignum_SC_R_g6" {{ scR }}) row_tac);
-smm_r2 <- cstep "sc_mont_mul by SC_R2" (llvm_verify md "bignum_sc_mont_mul_g6_30" [dmw, sac3, sscs] true (mul_glob_spec "bignum_SC_R2_g6" {{ scR2 }}) row_tac);
-sadd <- cstep "sc_add" (llvm_verify md "bignum_sc_add_g6" [sac3, sscs] true (limbs2_spec {{ scAdd }}) row_tac);
-sld <- cstep "sc_load" (llvm_verify md "bignum_sc_load_g6_29" [] true load_spec (w4_unint_z3 []));
-sst <- cstep "sc_store" (llvm_verify md "bignum_sc_store_g6" [] true store_spec (w4_unint_z3 []));
+sscs <- cstep "sc_cond_sub" (llvm_verify md "bignum_detail_sc_cond_sub_g13" [ssb3] true cond_sub_spec (w4_unint_z3 ["subBorrow3"]));
+smm <- cstep "sc_mont_mul" (llvm_verify md "bignum_detail_sc_mont_mul_g13_30" [dmw, sac3, sscs] true (limbs2_spec {{ scMontMul }}) row_tac);
+smm_r <- cstep "sc_mont_mul by SC_R" (llvm_verify md "bignum_detail_sc_mont_mul_g13_30" [dmw, sac3, sscs] true (mul_glob_spec "bignum_detail_SC_R_g13" {{ scR }}) row_tac);
+smm_r2 <- cstep "sc_mont_mul by SC_R2" (llvm_verify md "bignum_detail_sc_mont_mul_g13_30" [dmw, sac3, sscs] true (mul_glob_spec "bignum_detail_SC_R2_g13" {{ scR2 }}) row_tac);
+sadd <- cstep "sc_add" (llvm_verify md "bignum_detail_sc_add_g13" [sac3, sscs] true (limbs2_spec {{ scAdd }}) row_tac);
+sld <- cstep "sc_load" (llvm_verify md "bignum_detail_sc_load_g13_29" [] true load_spec (w4_unint_z3 []));
+sst <- cstep "sc_store" (llvm_verify md "bignum_detail_sc_store_g13" [] true store_spec (w4_unint_z3 []));
 zero_hi <- cstep "the high half of 32 bytes, times R^2 / R" (prove_print (w4_unint_z3 []) {{ scMontMul (scLoad zero) scR2 == zero }});
 sred <- for [32, 64] (\n -> cstep (str_concat "ed_reduce, bytes: " (show n))
     (llvm_verify md "bignum_ed_reduce_g6_28" [smm_r, smm_r2, sadd, sld, sst] true (reduce_spec n) (do { goal_insert zero_hi; sc_tac; })));
-smuladd <- cstep "ed_muladd" (llvm_verify md "bignum_ed_muladd_g6_37" [smm, smm_r2, sadd, sld, sst] true muladd_spec sc_tac);
+smuladd <- cstep "ed_muladd" (llvm_verify md "bignum_detail_ed_muladd_g13_37" [smm, smm_r2, sadd, sld, sst] true muladd_spec sc_tac);
 
 /* -- ed_expand and ed_hram ----------------------------------------------------------- */
 
-// ed_expand(seed, &prefix, gs_sp): SHA-512 of the seed on data stack 0,
-// its halves, the first clamped.
+// ed_expand(seed, &prefix): SHA-512 of the seed (a fixed-size digest since
+// goose-crypto 1.0, so no data stack), its halves, the first clamped.
 let expand_spec = do {
     (soft, tab, bn, bn128) <- frame_pre;
     (stks, bufs) <- stacks 4 4096;
     (seed, sp) <- scalar_in "seed";
     out <- llvm_alloc_aligned 1 (llvm_alias "struct.a32_u8");
     pre <- llvm_alloc_aligned 1 (llvm_alias "struct.a32_u8");
-    llvm_execute_func [out, sp, llvm_term {{ 32 : [64] }}, pre, llvm_term {{ 0 : [64] }}];
+    llvm_execute_func [out, sp, llvm_term {{ 32 : [64] }}, pre];
     frame_post soft tab bn bn128;
     stacks_post 4 stks bufs;
     llvm_points_to (llvm_field out "e") (llvm_term {{ (expandL seed).0 }});
     llvm_points_to (llvm_field pre "e") (llvm_term {{ (expandL seed).1 }});
 };
-sexpand <- cstep "ed_expand" (llvm_verify md "bignum_ed_expand_g6" sblocks true expand_spec (w4_unint_z3 ["compressImpl"]));
+sexpand <- cstep "ed_expand" (llvm_verify md "bignum_detail_ed_expand_g13" sblocks true expand_spec (w4_unint_z3 ["compressImpl"]));
 
 // ed_hram's result is below L, so ed_mul_base's assert holds of r: a
 // postcondition of ed_hram, proved by rewriting with this (true for every
@@ -524,8 +524,7 @@ red_top <- step "  as a rewrite" (do { x <- goal_intro "x"; goal_insert_and_spec
 // A slice of n bytes; an empty one may point anywhere.
 let slice_in name n = if eval_bool {{ `n == (0 : [16]) }} then (do { p <- llvm_fresh_pointer byte; return ({{ zero : [n][8] }}, p); }) else array_in name n byte;
 
-// ed_hram(dom = "", a, b, c, gs_sp = 0): SHA-512 of a || b || c, reduced
-// mod L. Signing's two shapes: prefix || M ("" for c) and R || A || M.
+// ed_hram(dom = "", a, b, c): SHA-512 of a || b || c, reduced mod L. Signing's two shapes: prefix || M ("" for c) and R || A || M.
 let hram_spec na nb nc = do {
     (soft, tab, bn, bn128) <- frame_pre;
     (stks, bufs) <- stacks 4 4096;
@@ -535,7 +534,7 @@ let hram_spec na nb nc = do {
     (c, cp) <- slice_in "c" nc;
     out <- llvm_alloc_aligned 1 (llvm_alias "struct.a32_u8");
     llvm_execute_func [out, dp, llvm_term {{ 0 : [64] }}, ap, llvm_term {{ `na : [64] }}, bp, llvm_term {{ `nb : [64] }},
-                       cp, llvm_term {{ `nc : [64] }}, llvm_term {{ 0 : [64] }}];
+                       cp, llvm_term {{ `nc : [64] }}];
     frame_post soft tab bn bn128;
     stacks_post 4 stks bufs;
     let r = if eval_bool {{ `nc == (0 : [16]) }} then {{ edReduceL (hash512I (a # b)) }} else {{ edReduceL (hash512I (a # b # c)) }};
@@ -543,7 +542,7 @@ let hram_spec na nb nc = do {
     llvm_postcond (if eval_bool {{ `nc == (0 : [16]) }} then {{ redTop (hash512I (a # b)) }} else {{ redTop (hash512I (a # b # c)) }});
 };
 let hram_at na nb nc = cstep (str_concat "ed_hram, bytes: " (str_concat (show na) (str_concat " + " (str_concat (show nb) (str_concat " + " (show nc))))))
-    (llvm_verify md "bignum_ed_hram_g6_104" (concat sblocks sred) true (hram_spec na nb nc) (do { simplify (addsimps [red_top] empty_ss); goal_eval_unint ["compressImpl", "edReduceL"]; w4_unint_z3 ["compressImpl", "edReduceL"]; }));
+    (llvm_verify md "bignum_detail_ed_hram_g13_104" (concat sblocks sred) true (hram_spec na nb nc) (do { simplify (addsimps [red_top] empty_ss); goal_eval_unint ["compressImpl", "edReduceL"]; w4_unint_z3 ["compressImpl", "edReduceL"]; }));
 
 /* -- ed25519_public and ed25519_sign --------------------------------------------- */
 

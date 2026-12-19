@@ -23,7 +23,7 @@ let cstep name thing = do { print (str_concat "-- " name); time thing; };
 
 /* -- part 1: the C ---------------------------------------------------------------- */
 
-let fe_t = llvm_alias "struct.bignum_Fe_g6";
+let fe_t = llvm_alias "struct.bignum_detail_Fe_g13";
 let fe_val x = llvm_struct_value [llvm_struct_value [llvm_term x]];
 
 // A field element passed by value: clang passes a pointer to the caller's
@@ -136,19 +136,19 @@ let to_bytes_spec = do {
 let c_tac = w4_unint_z3 ["mulWide", "addCarry", "feMac", "reduceWide", "carryLimbs", "mul128"];
 mw <- cstep "cpu::mul_wide" (llvm_verify m "cpu_mul_wide_g3" [] true mul_wide_spec (w4_unint_z3 []));
 ac <- cstep "cpu::add_carry" (llvm_verify m "cpu_add_carry_g3" [] true add_carry_spec (w4_unint_z3 []));
-mac <- cstep "fe_mac" (llvm_verify m "bignum_fe_mac_g6" [mw, ac] true mac_spec (w4_unint_z3 ["mulWide", "addCarry"]));
-red <- cstep "fe_reduce_wide" (llvm_verify m "bignum_fe_reduce_wide_g6" [ac] true reduce_spec (w4_unint_z3 ["addCarry"]));
-fmul <- cstep "fe_mul" (llvm_verify m "bignum_fe_mul_g6" [mw, mac, red] true (fe2_spec {{ feMul }}) c_tac);
-fsq <- cstep "fe_sq" (llvm_verify m "bignum_fe_sq_g6" [mw, mac, red] true (fe1_spec {{ feSq }}) c_tac);
-fa24 <- cstep "fe_mul_a24" (llvm_verify m "bignum_fe_mul_a24_g6" [mw, red] true (fe1_spec {{ feMulA24 }}) c_tac);
-fadd <- cstep "fe_add" (llvm_verify m "bignum_fe_add_g6" [] true (fe2_spec {{ feAdd }}) c_tac);
-cl <- cstep "fe_carry_limbs" (llvm_verify m "bignum_fe_carry_limbs_g6" [] true carry_limbs_spec (w4_unint_z3 []));
-fsub <- cstep "fe_sub" (llvm_verify m "bignum_fe_sub_g6" [cl] true (fe2_spec {{ feSub }}) c_tac);
-fsubl <- cstep "fe_sub_lazy" (llvm_verify m "bignum_fe_sub_lazy_g6" [] true (fe2_spec {{ feSubLazy }}) c_tac);
-fcarry <- cstep "fe_carry" (llvm_verify m "bignum_fe_carry_g6_7" [cl] true carry_spec c_tac);
-fcswap <- cstep "fe_cswap" (llvm_verify m "bignum_fe_cswap_g6_21" [] true cswap_spec c_tac);
-ffrom <- cstep "fe_from_bytes" (llvm_verify m "bignum_fe_from_bytes_g6" [] true from_bytes_spec c_tac);
-fto <- cstep "fe_to_bytes" (llvm_verify m "bignum_fe_to_bytes_g6" [fcarry] true to_bytes_spec c_tac);
+mac <- cstep "fe_mac" (llvm_verify m "bignum_detail_fe_mac_g13" [mw, ac] true mac_spec (w4_unint_z3 ["mulWide", "addCarry"]));
+red <- cstep "fe_reduce_wide" (llvm_verify m "bignum_detail_fe_reduce_wide_g13" [ac] true reduce_spec (w4_unint_z3 ["addCarry"]));
+fmul <- cstep "fe_mul" (llvm_verify m "bignum_detail_fe_mul_g13" [mw, mac, red] true (fe2_spec {{ feMul }}) c_tac);
+fsq <- cstep "fe_sq" (llvm_verify m "bignum_detail_fe_sq_g13" [mw, mac, red] true (fe1_spec {{ feSq }}) c_tac);
+fa24 <- cstep "fe_mul_a24" (llvm_verify m "bignum_detail_fe_mul_a24_g13" [mw, red] true (fe1_spec {{ feMulA24 }}) c_tac);
+fadd <- cstep "fe_add" (llvm_verify m "bignum_detail_fe_add_g13" [] true (fe2_spec {{ feAdd }}) c_tac);
+cl <- cstep "fe_carry_limbs" (llvm_verify m "bignum_detail_fe_carry_limbs_g13" [] true carry_limbs_spec (w4_unint_z3 []));
+fsub <- cstep "fe_sub" (llvm_verify m "bignum_detail_fe_sub_g13" [cl] true (fe2_spec {{ feSub }}) c_tac);
+fsubl <- cstep "fe_sub_lazy" (llvm_verify m "bignum_detail_fe_sub_lazy_g13" [] true (fe2_spec {{ feSubLazy }}) c_tac);
+fcarry <- cstep "fe_carry" (llvm_verify m "bignum_detail_fe_carry_g13_7" [cl] true carry_spec c_tac);
+fcswap <- cstep "fe_cswap" (llvm_verify m "bignum_detail_fe_cswap_g13_21" [] true cswap_spec c_tac);
+ffrom <- cstep "fe_from_bytes" (llvm_verify m "bignum_detail_fe_from_bytes_g13" [] true from_bytes_spec c_tac);
+fto <- cstep "fe_to_bytes" (llvm_verify m "bignum_detail_fe_to_bytes_g13" [fcarry] true to_bytes_spec c_tac);
 // fe_sqn(f, n), at the n fe_invert passes, with fe_sq's proof for its
 // calls; then fe_invert with those, fe_sq's and fe_mul's.
 let sqn_spec n = do {
@@ -158,8 +158,8 @@ let sqn_spec n = do {
     llvm_points_to out (fe_val {{ feSqn`{n} f }});
 };
 fsqns <- for [2, 5, 10, 20, 50, 100] (\n ->
-    cstep (str_concat "fe_sqn, n = " (show n)) (llvm_verify m "bignum_fe_sqn_g6" [fsq] true (sqn_spec n) (w4_unint_z3 ["feSq"])));
-finv <- cstep "fe_invert" (llvm_verify m "bignum_fe_invert_g6" (concat [fsq, fmul] fsqns) true (fe1_spec {{ feInvert }}) (w4_unint_z3 ["feSq", "feMul", "feSqn"]));
+    cstep (str_concat "fe_sqn, n = " (show n)) (llvm_verify m "bignum_detail_fe_sqn_g13" [fsq] true (sqn_spec n) (w4_unint_z3 ["feSq"])));
+finv <- cstep "fe_invert" (llvm_verify m "bignum_detail_fe_invert_g13" (concat [fsq, fmul] fsqns) true (fe1_spec {{ feInvert }}) (w4_unint_z3 ["feSq", "feMul", "feSqn"]));
 
 /* -- part 2: the limb forms mod p ------------------------------------------------------- */
 

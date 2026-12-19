@@ -143,14 +143,14 @@ let cbd_spec eta post = do {
     llvm_points_to f (llvm_term {{ post s b }});
     llvm_points_to rc_ptr (llvm_term {{ KECCAK_RC }});
 };
-round_ov <- llvm_verify m "bignum_keccak_round_g6" [] true round_spec (w4_unint_z3 []);
-xf0 <- llvm_verify m "bignum_keccak_xor_f_g6_11" [round_ov] true xor_f0_spec (w4_unint_z3 ["roundImpl"]);
+round_ov <- llvm_verify m "bignum_detail_keccak_round_g13" [] true round_spec (w4_unint_z3 []);
+xf0 <- llvm_verify m "bignum_detail_keccak_xor_f_g13_11" [round_ov] true xor_f0_spec (w4_unint_z3 ["roundImpl"]);
 print "-- prf_init";
-prf_ov <- time (llvm_verify m "bignum_mlkem_prf_init_g6" [] true prf_init_spec (w4_unint_z3 []));
+prf_ov <- time (llvm_verify m "bignum_detail_mlkem_prf_init_g13" [] true prf_init_spec (w4_unint_z3 []));
 print "-- cbd_eta2";
-e2_ov <- time (llvm_verify m "bignum_mlkem_cbd_eta2_g6_34" [] true eta2_spec (w4_unint_z3 []));
+e2_ov <- time (llvm_verify m "bignum_detail_mlkem_cbd_eta2_g13_34" [] true eta2_spec (w4_unint_z3 []));
 print "-- cbd_eta3";
-e3_ov <- time (llvm_verify m "bignum_mlkem_cbd_eta3_g6_35" [] true eta3_spec (w4_unint_z3 []));
+e3_ov <- time (llvm_verify m "bignum_detail_mlkem_cbd_eta3_g13_35" [] true eta3_spec (w4_unint_z3 []));
 print "-- cbd, eta 2";
 time (llvm_verify m "cbd_g" [xf0, prf_ov, e2_ov, e3_ov] true (cbd_spec 2 cbd_post2) (w4_unint_z3 ["keccakImpl", "prfInit", "cbdEta2", "cbdEta3"]));
 print "-- cbd, eta 3";
@@ -174,7 +174,7 @@ let cbd2_spec eta post = do {
     llvm_points_to rc_ptr (llvm_term {{ KECCAK_RC }});
 };
 print "-- keccak_f2";
-f2_ov <- time (llvm_verify m "bignum_keccak_f2_g6" [round_ov] true f2_spec (w4_unint_z3 ["roundImpl"]));
+f2_ov <- time (llvm_verify m "bignum_detail_keccak_f2_g13" [round_ov] true f2_spec (w4_unint_z3 ["roundImpl"]));
 print "-- cbd2, eta 2";
 time (llvm_verify m "cbd2_g" [f2_ov, prf_ov, e2_ov, e3_ov] true (cbd2_spec 2 cbd_post2) (w4_unint_z3 ["keccakImpl", "prfInit", "cbdEta2", "cbdEta3"]));
 print "-- cbd2, eta 3";

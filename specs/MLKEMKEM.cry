@@ -1,6 +1,6 @@
 /*
  * ML-KEM's internal algorithms (FIPS 203 §6) as goose-crypto computes
- * them: mlkem_keys_from_seed, mlkem_encaps_with and mlkem_decaps_dk, over
+ * them: mlkem_key_from_seed, mlkem_encaps_with and mlkem_decaps_dk, over
  * MLKEMKPKE.cry's K-PKE forms and KeccakF.cry's lane sponges for G, H and
  * J. proofs/mlkem_kem.saw proves the C computes these, and
  * proofs/mlkem_kem_fips.saw that they are MLKEMFIPS.cry's KeyGen_internal,
@@ -12,7 +12,7 @@ import KeccakF (sha3_256L, sha3_512L, shake256L)
 import MLKEMKPKE
 import MLKEMPoly as P
 
-// mlkem_keys_from_seed(k, d || z): K-PKE.KeyGen from G(d || k), the matrix
+// mlkem_key_from_seed(k, d || z): K-PKE.KeyGen from G(d || k), the matrix
 // from rho; dk = dkPKE || ek || H(ek) || z.
 keysFromSeedBV : {k, eta1} (fin k, k >= 1, 127 >= k, 2 <= eta1, eta1 <= 3)
               => [64][8] -> ([384 * k + 32][8], [768 * k + 96][8])

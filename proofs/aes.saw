@@ -193,11 +193,11 @@ let no_aes_spec = do {
 let glob f = llvm_field (llvm_global "gs_globals_main") f;
 let globals_pre = do {
     llvm_alloc_global "gs_globals_main";
-    llvm_points_to (llvm_field (glob "bignum_AES_RCON_g6") "e") (llvm_term {{ AES_RCON }});
+    llvm_points_to (llvm_field (glob "bignum_detail_AES_RCON_g13") "e") (llvm_term {{ AES_RCON }});
     llvm_points_to (glob "bignum_GCM_MAX_g6") (llvm_term {{ 68719476704 : [64] }});
 };
 let globals_post = do {
-    llvm_points_to (llvm_field (glob "bignum_AES_RCON_g6") "e") (llvm_term {{ AES_RCON }});
+    llvm_points_to (llvm_field (glob "bignum_detail_AES_RCON_g13") "e") (llvm_term {{ AES_RCON }});
     llvm_points_to (glob "bignum_GCM_MAX_g6") (llvm_term {{ 68719476704 : [64] }});
 };
 
@@ -218,19 +218,19 @@ let init_spec nk = do {
 };
 
 let z3_ = w4_unint_z3 [];
-sbox64 <- step "aes_sbox_n<u64>" (llvm_verify m "bignum_aes_sbox_n_g6_40" [] true sbox64_spec z3_);
-sbox32 <- step "aes_sbox_n<u32>" (llvm_verify m "bignum_aes_sbox_n_g6_12" [] true sbox32_spec z3_);
-ortho <- step "aes_ortho" (llvm_verify m "bignum_aes_ortho_g6" [] true ortho_spec z3_);
-sub_word <- step "aes_sub_word" (llvm_verify m "bignum_aes_sub_word_g6" [ortho, sbox32] true sub_word_spec (w4_unint_z3 ["ortho", "sboxN"]));
-bitslice <- step "aes_bitslice" (llvm_verify m "bignum_aes_bitslice_g6" [] true (slice_spec {{ bitslice }}) z3_);
-unbitslice <- step "aes_unbitslice" (llvm_verify m "bignum_aes_unbitslice_g6" [] true (slice_spec {{ unbitslice }}) z3_);
-shift_rows64 <- step "aes_shift_rows64" (llvm_verify m "bignum_aes_shift_rows64_g6" [] true shift_rows64_spec z3_);
-shift_rows2 <- step "aes_shift_rows2" (llvm_verify m "bignum_aes_shift_rows2_g6" [] true (planes_fn_spec {{ shiftRows2 }}) z3_);
-rot64 <- step "aes_rot64" (llvm_verify m "bignum_aes_rot64_g6" [] true rot64_spec z3_);
-mix64 <- step "aes_mix64" (llvm_verify m "bignum_aes_mix64_g6" [rot64] true (mix_spec {{ mix64 }}) (w4_unint_z3 ["rot64"]));
-inv_mix64 <- step "aes_inv_mix64" (llvm_verify m "bignum_aes_inv_mix64_g6" [rot64] true (mix_spec {{ invMix64 }}) (w4_unint_z3 ["rot64"]));
-inv_linear <- step "aes_inv_linear64" (llvm_verify m "bignum_aes_inv_linear64_g6" [] true (planes_fn_spec {{ invLinear64 }}) z3_);
-inv_sbox <- step "aes_inv_sbox64" (llvm_verify m "bignum_aes_inv_sbox64_g6" [inv_linear, sbox64] true (planes_fn_spec {{ invSbox64 }}) (w4_unint_z3 ["invLinear64", "sboxN"]));
+sbox64 <- step "aes_sbox_n<u64>" (llvm_verify m "bignum_detail_aes_sbox_n_g13_40" [] true sbox64_spec z3_);
+sbox32 <- step "aes_sbox_n<u32>" (llvm_verify m "bignum_detail_aes_sbox_n_g13_12" [] true sbox32_spec z3_);
+ortho <- step "aes_ortho" (llvm_verify m "bignum_detail_aes_ortho_g13" [] true ortho_spec z3_);
+sub_word <- step "aes_sub_word" (llvm_verify m "bignum_detail_aes_sub_word_g13" [ortho, sbox32] true sub_word_spec (w4_unint_z3 ["ortho", "sboxN"]));
+bitslice <- step "aes_bitslice" (llvm_verify m "bignum_detail_aes_bitslice_g13" [] true (slice_spec {{ bitslice }}) z3_);
+unbitslice <- step "aes_unbitslice" (llvm_verify m "bignum_detail_aes_unbitslice_g13" [] true (slice_spec {{ unbitslice }}) z3_);
+shift_rows64 <- step "aes_shift_rows64" (llvm_verify m "bignum_detail_aes_shift_rows64_g13" [] true shift_rows64_spec z3_);
+shift_rows2 <- step "aes_shift_rows2" (llvm_verify m "bignum_detail_aes_shift_rows2_g13" [] true (planes_fn_spec {{ shiftRows2 }}) z3_);
+rot64 <- step "aes_rot64" (llvm_verify m "bignum_detail_aes_rot64_g13" [] true rot64_spec z3_);
+mix64 <- step "aes_mix64" (llvm_verify m "bignum_detail_aes_mix64_g13" [rot64] true (mix_spec {{ mix64 }}) (w4_unint_z3 ["rot64"]));
+inv_mix64 <- step "aes_inv_mix64" (llvm_verify m "bignum_detail_aes_inv_mix64_g13" [rot64] true (mix_spec {{ invMix64 }}) (w4_unint_z3 ["rot64"]));
+inv_linear <- step "aes_inv_linear64" (llvm_verify m "bignum_detail_aes_inv_linear64_g13" [] true (planes_fn_spec {{ invLinear64 }}) z3_);
+inv_sbox <- step "aes_inv_sbox64" (llvm_verify m "bignum_detail_aes_inv_sbox64_g13" [inv_linear, sbox64] true (planes_fn_spec {{ invSbox64 }}) (w4_unint_z3 ["invLinear64", "sboxN"]));
 
 let un0 = ["sboxN", "mix64", "invMix64", "invSbox64", "shiftRows2", "ark", "bitslice", "unbitslice"];
 let un = concat ["round64", "invRound64"] un0;
@@ -238,11 +238,11 @@ let un = concat ["round64", "invRound64"] un0;
 // encrypt_block, decrypt_block] (proofs/gcm.saw uses them).
 aes_ovs <- for [10, 12, 14] (\nr -> do {
     print (str_concat "== rounds: " (show nr));
-    ark <- step "aes_ark64" (llvm_verify m "bignum_aes_ark64_g6_38" [] true (ark_spec nr) z3_);
-    round <- step "aes_round64" (llvm_verify m "bignum_aes_round64_g6_39" [sbox64, mix64, ark] true (round_spec nr {{ round64 }}) (w4_unint_z3 un0));
-    inv_round <- step "aes_inv_round64" (llvm_verify m "bignum_aes_inv_round64_g6" [inv_sbox, inv_mix64, ark] true (round_spec nr {{ invRound64 }}) (w4_unint_z3 un0));
-    enc4 <- step "aes_encrypt4" (llvm_verify m "bignum_aes_encrypt4_g6_37" [round, sbox64, shift_rows2, ark] true (crypt4_spec nr {{ encrypt4`{nr} }}) (w4_unint_z3 un));
-    dec4 <- step "aes_decrypt4" (llvm_verify m "bignum_aes_decrypt4_g6" [inv_round, inv_sbox, shift_rows2, ark] true (crypt4_spec nr {{ decrypt4`{nr} }}) (w4_unint_z3 un));
+    ark <- step "aes_ark64" (llvm_verify m "bignum_detail_aes_ark64_g13_38" [] true (ark_spec nr) z3_);
+    round <- step "aes_round64" (llvm_verify m "bignum_detail_aes_round64_g13_39" [sbox64, mix64, ark] true (round_spec nr {{ round64 }}) (w4_unint_z3 un0));
+    inv_round <- step "aes_inv_round64" (llvm_verify m "bignum_detail_aes_inv_round64_g13" [inv_sbox, inv_mix64, ark] true (round_spec nr {{ invRound64 }}) (w4_unint_z3 un0));
+    enc4 <- step "aes_encrypt4" (llvm_verify m "bignum_detail_aes_encrypt4_g13_37" [round, sbox64, shift_rows2, ark] true (crypt4_spec nr {{ encrypt4`{nr} }}) (w4_unint_z3 un));
+    dec4 <- step "aes_decrypt4" (llvm_verify m "bignum_detail_aes_decrypt4_g13" [inv_round, inv_sbox, shift_rows2, ark] true (crypt4_spec nr {{ decrypt4`{nr} }}) (w4_unint_z3 un));
     encb <- step "aes_encrypt_block" (llvm_verify m "bignum_aes_encrypt_block_g6_24" [enc4, bitslice, unbitslice] true (block_spec nr {{ encryptBlockSk`{nr} }}) (w4_unint_z3 (concat ["encrypt4"] un)));
     decb <- step "aes_decrypt_block" (llvm_verify m "bignum_aes_decrypt_block_g6" [dec4, bitslice, unbitslice] true (block_spec nr {{ decryptBlockSk`{nr} }}) (w4_unint_z3 (concat ["decrypt4"] un)));
     return [ark, round, inv_round, enc4, dec4, encb, decb];

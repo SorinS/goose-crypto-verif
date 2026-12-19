@@ -69,6 +69,6 @@ let build_spec = do {
     llvm_points_to (llvm_field c "a_is_minus3_g") (llvm_term {{ 1 : [8] }});
 };
 print "-- ec_build_p521";
-time (llvm_verify m "bignum_ec_build_p521_g6" [barrier] true build_spec (w4_unint_z3 []));
+time (llvm_verify m "bignum_detail_ec_build_p521_g13" [barrier] true build_spec (w4_unint_z3 []));
 
 print "Proved: ec_build_p521 makes P-521's curve structure with the constants P521Ecdh.cry and P521Curve.cry state (p, r2p = 1, p - 2, n, R^2 mod n, n - 2, a, b, 3b, the comb's points); given ct_barrier_u32";

@@ -1,6 +1,6 @@
 // AES-GCM with nonces other than 12 bytes (SP 800-38D Algorithm 4 step 2:
 // J0 = GHASH(IV || 0^(s+64) || [len(IV)]_64)), in C and at the Cryptol
-// level: gcm_j0's GHASH branch, gcm_encrypt and gcm_decrypt with 8- and
+// level: gcm_j0's GHASH branch, aes_gcm_encrypt and aes_gcm_decrypt with 8- and
 // 16-byte nonces for AES-128 and AES-256 at (aad, data) lengths (0, 0)
 // and (13, 17) compute specs/GcmNonce.cry's forms (C, over
 // proofs/gcm.saw's overrides, included), and those are SP 800-38D's GCM-AE
@@ -27,7 +27,7 @@ let lens = [(0, 0), (13, 17)];
 /* -- the C ------------------------------------------------------------------------------- */
 
 // ghash_update and gcm_ghash at 8 bytes (16 is among gcm.saw's).
-upd8 <- gstep "ghash_update, bytes: 8" (llvm_verify m "bignum_ghash_update_g6_134" [acc, reduce, mul] true (update_spec 8) gz3);
+upd8 <- gstep "ghash_update, bytes: 8" (llvm_verify m "bignum_detail_ghash_update_g13_134" [acc, reduce, mul] true (update_spec 8) gz3);
 
 // gcm_j0(g, nonce, k), k not 12.
 let j0n_spec nr k = do {
@@ -64,16 +64,16 @@ let decn_spec nr k a n = do {
 
 for [10, 14] (\nr -> do {
     let (mul_h, finish, ghashes, ctrs, encs, decs) = nth gcm_ovs (eval_int {{ (`nr - 10) / 4 : [64] }});
-    gh8 <- gstep "gcm_ghash, bytes: 8" (llvm_verify m "bignum_gcm_ghash_g6_128" [upd8] true (ghash_spec nr 8) gz3);
+    gh8 <- gstep "gcm_ghash, bytes: 8" (llvm_verify m "bignum_detail_gcm_ghash_g13_128" [upd8] true (ghash_spec nr 8) gz3);
     let ghs = concat [gh8] ghashes;
     j0s <- for nonce_lens (\k ->
-        gstep (str_concat "gcm_j0, nonce bytes: " (show k)) (llvm_verify m "bignum_gcm_j0_g6_127" (concat [mul_h] ghs) true (j0n_spec nr k) ghz3));
+        gstep (str_concat "gcm_j0, nonce bytes: " (show k)) (llvm_verify m "bignum_detail_gcm_j0_g13_127" (concat [mul_h] ghs) true (j0n_spec nr k) ghz3));
     for nonce_lens (\k -> for lens (\(a, n) -> do {
         let l = show (eval_int {{ `nr * 1000000 + `k * 10000 + `a * 100 + `n : [64] }});
-        gstep (str_concat "gcm_encrypt, rounds, nonce, aad, data: " l)
-          (llvm_verify m "bignum_gcm_encrypt_g6_125" (concat (concat j0s [inc, mul_h, finish]) (concat ghs ctrs)) true (encn_spec nr k a n) ghz3);
-        gstep (str_concat "gcm_decrypt, rounds, nonce, aad, data: " l)
-          (llvm_verify m "bignum_gcm_decrypt_g6_146" (concat (concat j0s [inc, mul_h, finish, barrier]) (concat ghs ctrs)) true (decn_spec nr k a n) ghz3);
+        gstep (str_concat "aes_gcm_encrypt, rounds, nonce, aad, data: " l)
+          (llvm_verify m "bignum_aes_gcm_encrypt_g6_125" (concat (concat j0s [inc, mul_h, finish]) (concat ghs ctrs)) true (encn_spec nr k a n) ghz3);
+        gstep (str_concat "aes_gcm_decrypt, rounds, nonce, aad, data: " l)
+          (llvm_verify m "bignum_aes_gcm_decrypt_g6_146" (concat (concat j0s [inc, mul_h, finish, barrier]) (concat ghs ctrs)) true (decn_spec nr k a n) ghz3);
         return ();
     }));
     return ();

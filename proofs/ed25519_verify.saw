@@ -1,5 +1,5 @@
 // Ed25519 verification in C, as far as it is proved: goose-crypto's
-// ed25519_public_key (the public key decoded once: the encoding, the odd
+// ed25519_verifying_key (the public key decoded once: the encoding, the odd
 // multiples of -A, whether A decoded and whether it is of small order),
 // and ed25519_verify's refusals before its double multiplication: a key
 // that does not decode, a signature not of 64 bytes, an R that does not
@@ -36,7 +36,7 @@ include "ed25519_frame.saw";
 
 /* -- the point formulas and ed_decode, with the frame ------------------------------ */
 
-vfsubl <- cstep "fe_sub_lazy" (llvm_verify md "bignum_fe_sub_lazy_g6" [] true (fe2_spec {{ feSubLazy }}) ec_tac);
+vfsubl <- cstep "fe_sub_lazy" (llvm_verify md "bignum_detail_fe_sub_lazy_g13" [] true (fe2_spec {{ feSubLazy }}) ec_tac);
 let ext_t name = llvm_alias name;
 let ext_in_t sname name = do {
     a <- llvm_fresh_var (str_concat name "0") (llvm_array 5 i64);
@@ -57,8 +57,8 @@ let three_in sname name = do {
 };
 let three_val r = llvm_struct_value [fe_val {{ r.0 }}, fe_val {{ r.1 }}, fe_val {{ r.2 }}];
 let pt = "struct.bignum_EdPoint_g6";
-let p1p1 = "struct.bignum_EdP1P1_g6";
-let cch = "struct.bignum_EdCached_g6";
+let p1p1 = "struct.bignum_detail_EdP1P1_g13";
+let cch = "struct.bignum_detail_EdCached_g13";
 let op1_spec in_t out_t f = do {
     (x, xp) <- ext_in_t in_t "p";
     out <- llvm_alloc_aligned 1 (ext_t out_t);
@@ -82,24 +82,24 @@ let add_spec = do {
 };
 let p3_to_p2_spec = do {
     (x, xp) <- ext_in_t pt "p";
-    out <- llvm_alloc_aligned 1 (ext_t "struct.bignum_EdP2_g6");
+    out <- llvm_alloc_aligned 1 (ext_t "struct.bignum_detail_EdP2_g13");
     llvm_execute_func [out, xp];
     llvm_points_to out (three_val {{ edP3ToP2 x }});
 };
 let dbl_p1p1_spec = do {
-    (x, xp) <- three_in "struct.bignum_EdP2_g6" "p";
+    (x, xp) <- three_in "struct.bignum_detail_EdP2_g13" "p";
     out <- llvm_alloc_aligned 1 (ext_t p1p1);
     llvm_execute_func [out, xp];
     llvm_points_to out (ext_val {{ edDblP1P1 x }});
 };
 let e_ops = ["feAdd", "feSq", "feSubLazy", "feSub", "feMul"];
 let fe_ovs = [dfmul, dfsq, dfadd, dfsub, vfsubl];
-vcached <- cstep "ed_cached" (llvm_verify md "bignum_ed_cached_g6" fe_ovs true cached_spec (w4_unint_z3 e_ops));
-vaddp <- cstep "ed_add_p1p1" (llvm_verify md "bignum_ed_add_p1p1_g6_134" fe_ovs true add_spec (w4_unint_z3 e_ops));
-vtop3 <- cstep "ed_to_p3" (llvm_verify md "bignum_ed_to_p3_g6" fe_ovs true (op1_spec p1p1 pt {{ edToP3 }}) (w4_unint_z3 e_ops));
-vp3p2 <- cstep "ed_p3_to_p2" (llvm_verify md "bignum_ed_p3_to_p2_g6" [] true p3_to_p2_spec (w4_unint_z3 []));
-vdblp <- cstep "ed_dbl_p1p1" (llvm_verify md "bignum_ed_dbl_p1p1_g6" fe_ovs true dbl_p1p1_spec (w4_unint_z3 e_ops));
-vdbl <- cstep "ed_dbl" (llvm_verify md "bignum_ed_dbl_g6" [vp3p2, vdblp, vtop3] true (op1_spec pt pt {{ edDbl }}) (w4_unint_z3 ["edP3ToP2", "edDblP1P1", "edToP3"]));
+vcached <- cstep "ed_cached" (llvm_verify md "bignum_detail_ed_cached_g13" fe_ovs true cached_spec (w4_unint_z3 e_ops));
+vaddp <- cstep "ed_add_p1p1" (llvm_verify md "bignum_detail_ed_add_p1p1_g13_134" fe_ovs true add_spec (w4_unint_z3 e_ops));
+vtop3 <- cstep "ed_to_p3" (llvm_verify md "bignum_detail_ed_to_p3_g13" fe_ovs true (op1_spec p1p1 pt {{ edToP3 }}) (w4_unint_z3 e_ops));
+vp3p2 <- cstep "ed_p3_to_p2" (llvm_verify md "bignum_detail_ed_p3_to_p2_g13" [] true p3_to_p2_spec (w4_unint_z3 []));
+vdblp <- cstep "ed_dbl_p1p1" (llvm_verify md "bignum_detail_ed_dbl_p1p1_g13" fe_ovs true dbl_p1p1_spec (w4_unint_z3 e_ops));
+vdbl <- cstep "ed_dbl" (llvm_verify md "bignum_detail_ed_dbl_g13" [vp3p2, vdblp, vtop3] true (op1_spec pt pt {{ edDbl }}) (w4_unint_z3 ["edP3ToP2", "edDblP1P1", "edToP3"]));
 vneg <- cstep "ed_neg" (llvm_verify md "bignum_ed_neg_g6" [dfneg] true (op1_spec pt pt {{ edNegL }}) (w4_unint_z3 ["feNeg"]));
 
 let decode_v_spec = do {
@@ -116,24 +116,24 @@ let decode_v_spec = do {
 };
 vdec <- cstep "ed_decode" (llvm_verify md "bignum_ed_decode_g6" [dffrom, dfto, dfsq, dfsub, dfmul, dfadd, dfpow, dfeq, dfneg, dfodd, dmemcmp] true decode_v_spec (w4_unint_z3 dec_un));
 
-/* -- ed_odd_multiples, ed_small_order, ed25519_public_key ----------------------------- */
+/* -- ed_odd_multiples, ed_small_order, ed25519_verifying_key ----------------------------- */
 
 let tab_val t = llvm_struct_value [llvm_array_value (map (\i -> ext_val {{ t @ i }}) (eval_list {{ [0 .. 7] : [8][8] }}))];
 let odd_spec = do {
     (soft, tab, bn, bn128) <- frame_pre;
     (x, xp) <- ext_in_t pt "p";
-    out <- llvm_alloc_aligned 1 (llvm_alias "struct.a8_bignum_EdCached_g6");
+    out <- llvm_alloc_aligned 1 (llvm_alias "struct.a8_bignum_detail_EdCached_g13");
     llvm_execute_func [xp, out];
     frame_post soft tab bn bn128;
     llvm_points_to out (tab_val {{ oddMultiplesL x }});
 };
-vodd <- cstep "ed_odd_multiples" (llvm_verify md "bignum_ed_odd_multiples_g6" [vcached, vdbl, vaddp, vtop3] true odd_spec (w4_unint_z3 ["edCached", "edDbl", "edAddP1P1", "edToP3"]));
+vodd <- cstep "ed_odd_multiples" (llvm_verify md "bignum_detail_ed_odd_multiples_g13" [vcached, vdbl, vaddp, vtop3] true odd_spec (w4_unint_z3 ["edCached", "edDbl", "edAddP1P1", "edToP3"]));
 let small_spec = do {
     (x, xp) <- ext_in_t pt "p";
     llvm_execute_func [xp];
     llvm_return (llvm_term {{ if smallOrderL x then 1 else 0 : [8] }});
 };
-vsmall <- cstep "ed_small_order" (llvm_verify md "bignum_ed_small_order_g6" [vdbl, dfto, dfeq, dmemcmp] true small_spec (w4_unint_z3 ["edDbl", "feToBytes", "feEq"]));
+vsmall <- cstep "ed_small_order" (llvm_verify md "bignum_detail_ed_small_order_g13" [vdbl, dfto, dfeq, dmemcmp] true small_spec (w4_unint_z3 ["edDbl", "feToBytes", "feEq"]));
 let pk_t = llvm_alias "struct.bignum_Ed25519PublicKey_g6";
 let key_post out pk = do {
     let k = {{ publicKeyL pk }};
@@ -151,8 +151,10 @@ let public_key_spec = do {
     llvm_execute_func [pkp, llvm_term {{ 32 : [64] }}, out];
     frame_post soft tab bn bn128;
     key_post out pk;
+    // goose-crypto 1.0 also returns whether the key decoded: its ok.
+    llvm_return (llvm_term {{ if (publicKeyL pk).2 then 1 else 0 : [8] }});
 };
-vpk <- cstep "ed25519_public_key" (llvm_verify md "bignum_ed25519_public_key_g6" [vdec, vneg, vodd, vsmall] true public_key_spec
+vpk <- cstep "ed25519_verifying_key" (llvm_verify md "bignum_ed25519_verifying_key_g6" [vdec, vneg, vodd, vsmall] true public_key_spec
     (w4_unint_z3 ["edDecodeL", "edNegL", "oddMultiplesL", "smallOrderL", "edCached"]));
 
 /* -- ed25519_verify's refusals ----------------------------------------------------- */
@@ -180,7 +182,7 @@ let ct_lt_spec = do {
     llvm_execute_func [ap, n8, bp, n8];
     llvm_return (llvm_term {{ ctLt a b }});
 };
-vlel <- cstep "le_limbs" (llvm_verify md "bignum_le_limbs_g6" [] true le_limbs_spec (w4_unint_z3 []));
+vlel <- cstep "le_limbs" (llvm_verify md "bignum_detail_le_limbs_g13" [] true le_limbs_spec (w4_unint_z3 []));
 vctlt <- cstep "ct_lt" (llvm_verify md "bignum_ct_lt_g6" [] true ct_lt_spec (w4_unint_z3 []));
 
 // ed25519_verify(pk, msg, sig) with a 32-byte key and an n-byte message:
@@ -243,4 +245,4 @@ let refused_at n = step (str_concat "the refusals are RFC 8032's, message bytes:
   }) {{ \pk (msg : [n][8]) sig -> refusedRfc pk msg sig }};
 for [1, 32] (\n -> refused_at n);
 
-print "Proved: the C of ed25519_public_key computes publicKeyL (Ed25519Verify.cry); ed25519_verify and ed25519_verify_strict return false for a signature not of 64 bytes, and for one whose R does not decode, whose S is not below L, or under a key that does not decode, each of which RFC 8032 §5.1.7 refuses, and ed25519_verify_strict for a key or an R of small order too; given mulInt and memcmp (ASSUMED)";
+print "Proved: the C of ed25519_verifying_key computes publicKeyL (Ed25519Verify.cry); ed25519_verify and ed25519_verify_strict return false for a signature not of 64 bytes, and for one whose R does not decode, whose S is not below L, or under a key that does not decode, each of which RFC 8032 §5.1.7 refuses, and ed25519_verify_strict for a key or an R of small order too; given mulInt and memcmp (ASSUMED)";

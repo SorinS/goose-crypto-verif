@@ -136,7 +136,7 @@ let iter_cut_spec = do {
     llvm_points_to tp (llvm_term {{ (split (join acc) ^ loopU ist ost u it iter) # drop`{32} t0 }});
     globals_post soft;
 };
-let iter_cut = "__cutpoint__iter256#bignum_pbkdf2_iter_sha256_g6";
+let iter_cut = "__cutpoint__iter256#bignum_detail_pbkdf2_iter_sha256_g13";
 // The induction hypothesis: the cut's specification, assumed for the
 // loop's recursive call while a pass is proved (partial correctness).
 iter_ih <- llvm_unsafe_assume_spec m iter_cut iter_cut_spec;
@@ -163,7 +163,7 @@ let iter_spec = do {
     llvm_points_to tp (llvm_term {{ (take`{32} t0 ^ loopU ist ost (take`{32} u0) 1 iter) # drop`{32} t0 }});
     globals_post soft;
 };
-iter256 <- cstep "pbkdf2_iter_sha256" (llvm_verify m "bignum_pbkdf2_iter_sha256_g6" (concat sha_blocks [cut]) true iter_spec iter_tac);
+iter256 <- cstep "pbkdf2_iter_sha256" (llvm_verify m "bignum_detail_pbkdf2_iter_sha256_g13" (concat sha_blocks [cut]) true iter_spec iter_tac);
 
 /* -- pbkdf2(256, ...) ---------------------------------------------------------------- */
 

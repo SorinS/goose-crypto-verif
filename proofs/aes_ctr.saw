@@ -59,7 +59,7 @@ let ctr_spec nr n = do {
     llvm_points_to dp (llvm_term {{ (ctrXor`{nr, n} (take`{nr + 1} (split sk : [15]Planes)) iv data False).0 }});
 };
 
-ctr_add <- step "aes_ctr_add, 128 bits" (llvm_verify m "bignum_aes_ctr_add_g6" [] true ctr_add_spec z3_);
+ctr_add <- step "aes_ctr_add, 128 bits" (llvm_verify m "bignum_detail_aes_ctr_add_g13" [] true ctr_add_spec z3_);
 let cz3 = w4_unint_z3 ["encrypt4", "bitslice", "unbitslice"];
 for [10, 14] (\nr -> for lens (\n -> do {
     let l = show (eval_int {{ `nr * 1000 + `n : [64] }});

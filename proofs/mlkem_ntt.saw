@@ -392,13 +392,13 @@ let ntt_inv_spec = do {
     zetas_post;
 };
 
-mont_ov <- llvm_verify m "bignum_mlkem_mont_g6" [] true mont_spec (w4_unint_z3 []);
-barrett_ov <- llvm_verify m "bignum_mlkem_barrett_g6" [] true barrett_spec (w4_unint_z3 []);
-fqmul_ov <- llvm_verify m "bignum_mlkem_fqmul_g6" [mont_ov] true fqmul_spec (w4_unint_z3 ["montBV"]);
+mont_ov <- llvm_verify m "bignum_detail_mlkem_mont_g13" [] true mont_spec (w4_unint_z3 []);
+barrett_ov <- llvm_verify m "bignum_detail_mlkem_barrett_g13" [] true barrett_spec (w4_unint_z3 []);
+fqmul_ov <- llvm_verify m "bignum_detail_mlkem_fqmul_g13" [mont_ov] true fqmul_spec (w4_unint_z3 ["montBV"]);
 fwd_ovs <- for [(128, 1), (64, 2), (32, 4), (16, 8), (8, 16), (4, 32), (2, 64)] (\(len, k) ->
-    llvm_verify m "bignum_mlkem_ntt_layer_g6" [fqmul_ov] true (layer_spec len k) (w4_unint_z3 ["fqmulBV"]));
+    llvm_verify m "bignum_detail_mlkem_ntt_layer_g13" [fqmul_ov] true (layer_spec len k) (w4_unint_z3 ["fqmulBV"]));
 inv_ovs <- for [(2, 127), (4, 63), (8, 31), (16, 15), (32, 7), (64, 3), (128, 1)] (\(len, k) ->
-    llvm_verify m "bignum_mlkem_ntt_inv_layer_g6" [fqmul_ov, barrett_ov] true (inv_layer_spec len k)
+    llvm_verify m "bignum_detail_mlkem_ntt_inv_layer_g13" [fqmul_ov, barrett_ov] true (inv_layer_spec len k)
         (w4_unint_z3 ["fqmulBV", "barrettBV"]));
 llvm_verify m "ntt_g" (concat fwd_ovs [barrett_ov]) true ntt_spec (w4_unint_z3 ["nttLayerBV", "barrettBV"]);
 llvm_verify m "ntt_inv_g" (concat inv_ovs [fqmul_ov]) true ntt_inv_spec (w4_unint_z3 ["invLayerBV", "fqmulBV"]);

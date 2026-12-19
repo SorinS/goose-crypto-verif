@@ -6,7 +6,7 @@
 // instructions runs. Built at goose's -O0 (GOOSE_FLAGS="--no-inline-fns
 // -O0") so that every function stays a function for the proofs' overrides.
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.9";
+import crypto from "SorinS/goose-crypto@v1.0.0";
 import crypto.bignum;
 import crypto.bignum.aes;
 import crypto.bignum.gcm;
@@ -40,18 +40,18 @@ export "verif_aes_cbc_decrypt" fn cbc_decrypt(k: const bignum::Aes&, iv: const u
 
 // GCM's set-up: the key schedule and the hash key's powers.
 export "verif_gcm_init" fn gcm_init(key: const u8[:], g: bignum::AesGcm&) {
-    g = bignum::gcm_init(key);
+    g = bignum::aes_gcm_init(key);
 }
 
 // GCM encryption: data encrypted in place, the tag out.
 export "verif_gcm_encrypt" fn gcm_encrypt(g: const bignum::AesGcm&, nonce: const u8[:], aad: const u8[:], data: u8[:], tag: u8[16]&) {
-    tag = bignum::gcm_encrypt(g, nonce, aad, data);
+    tag = bignum::aes_gcm_encrypt(g, nonce, aad, data);
 }
 
 // GCM decryption: data decrypted in place when the tag matches (true),
 // zeroed when it does not (false).
 export "verif_gcm_decrypt" fn gcm_decrypt(g: const bignum::AesGcm&, nonce: const u8[:], aad: const u8[:], data: u8[:], tag: const u8[:]) -> bool {
-    return bignum::gcm_decrypt(g, nonce, aad, data, tag);
+    return bignum::aes_gcm_decrypt(g, nonce, aad, data, tag);
 }
 
 // The one-shot forms TLS calls: the ciphertext and the tag into out

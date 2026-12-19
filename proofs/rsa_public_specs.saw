@@ -65,7 +65,7 @@ let dest n = do {
     return (dst, buf, rl);
 };
 
-// rsa_public_op_ct(key, x) for a 256-byte x at gs_sp = sp: stacks sp ..
+// rsa_public_op(key, x) for a 256-byte x at gs_sp = sp: stacks sp ..
 // sp + 3 (c, r2n, m and mont_r2's scratch; the dispatcher's); the result
 // on gs_dst, its own allocation (dsti < 0) or stack dsti of the same array.
 let public_op_spec_at on_stack dsti sp cached below = do {

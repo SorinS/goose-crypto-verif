@@ -58,8 +58,8 @@ let limbs8_in name = do {
 
 // The u64[9] load64 and store64 of fmul_at, as p521_field.saw proves the
 // harness's.
-ld97 <- cstep "load64 (fmul_at's)" (llvm_verify m521 "bignum_load64_g6_106" [] true load_spec (w4_unint_z3 []));
-st101 <- cstep "store64 (fmul_at's)" (llvm_verify m521 "bignum_store64_g6_113" [] true store_spec (w4_unint_z3 []));
+ld97 <- cstep "load64 (fmul_at's)" (llvm_verify m521 "bignum_detail_load64_g13_106" [] true load_spec (w4_unint_z3 []));
+st101 <- cstep "store64 (fmul_at's)" (llvm_verify m521 "bignum_detail_store64_g13_113" [] true store_spec (w4_unint_z3 []));
 
 // ct_lt, ct_eq, ct_is_zero on eighteen limbs.
 let ct2_spec name f = do {
@@ -86,8 +86,8 @@ let fop_spec f = do {
     llvm_execute_func [out, c, ap, llvm_term {{ 18 : [64] }}, bp, llvm_term {{ 18 : [64] }}];
     llvm_points_to out (l18_val {{ f a b }});
 };
-fmul <- cstep "fmul" (llvm_verify m521 "bignum_fmul_g6_83" [fxmont, ld97, st101] true (fop_spec {{ fmulC }}) (do { unfolding ["fmulC"]; w4_unint_z3 ["p521Mul", "store64"]; }));
-fadd8 <- cstep "fadd" (llvm_verify m521 "bignum_fadd_g6_117" [barrier] true (fop_spec {{ faddC }}) (w4_unint_bitwuzla []));
+fmul <- cstep "fmul" (llvm_verify m521 "bignum_detail_fmul_g13_83" [fxmont, ld97, st101] true (fop_spec {{ fmulC }}) (do { unfolding ["fmulC"]; w4_unint_z3 ["p521Mul", "store64"]; }));
+fadd8 <- cstep "fadd" (llvm_verify m521 "bignum_detail_fadd_g13_117" [barrier] true (fop_spec {{ faddC }}) (w4_unint_bitwuzla []));
 
 /* -- ecdh_shared_into --------------------------------------------------------------- */
 

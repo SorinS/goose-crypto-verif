@@ -63,7 +63,7 @@ lfb <- cstep "limbs_from_be, 256 bytes" (llvm_verify m "bignum_limbs_from_be_g6_
 ctl <- cstep "ct_lt, 64 limbs" (llvm_verify m "bignum_ct_lt_g6" [] true ct_lt_spec (w4_unint_z3 []));
 
 enc <- cstep "pkcs1_encode, SHA-256, 256 bytes, at gs_sp 0"
-    (llvm_verify m "bignum_pkcs1_encode_g6_273" [] true (encode_spec 0) (w4_unint_z3 []));
+    (llvm_verify m "bignum_detail_pkcs1_encode_g13_273" [] true (encode_spec 0) (w4_unint_z3 []));
 pc4 <- private_checked_c 4;
 sg <- cstep "rsa_sign_pkcs1_digest, RSA-2048, e = 65537, SHA-256"
     (llvm_verify m "bignum_rsa_sign_pkcs1_digest_g6" [enc, pc4, barrier, mmv, lfb, ctl, sz] false sign_spec

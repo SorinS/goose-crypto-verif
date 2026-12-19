@@ -31,14 +31,14 @@ me <- llvm_load_module "../build/ed25519.bc";
 let ec_tac = w4_unint_z3 ["mulWide", "addCarry", "feMac", "reduceWide", "carryLimbs", "mul128"];
 emw <- cstep "cpu::mul_wide" (llvm_verify me "cpu_mul_wide_g3" [] true mul_wide_spec (w4_unint_z3 []));
 eac <- cstep "cpu::add_carry" (llvm_verify me "cpu_add_carry_g3" [] true add_carry_spec (w4_unint_z3 []));
-emac <- cstep "fe_mac" (llvm_verify me "bignum_fe_mac_g6" [emw, eac] true mac_spec (w4_unint_z3 ["mulWide", "addCarry"]));
-ered <- cstep "fe_reduce_wide" (llvm_verify me "bignum_fe_reduce_wide_g6" [eac] true reduce_spec (w4_unint_z3 ["addCarry"]));
-efmul <- cstep "fe_mul" (llvm_verify me "bignum_fe_mul_g6" [emw, emac, ered] true (fe2_spec {{ feMul }}) ec_tac);
-efsq <- cstep "fe_sq" (llvm_verify me "bignum_fe_sq_g6" [emw, emac, ered] true (fe1_spec {{ feSq }}) ec_tac);
-efadd <- cstep "fe_add" (llvm_verify me "bignum_fe_add_g6" [] true (fe2_spec {{ feAdd }}) ec_tac);
-ecl <- cstep "fe_carry_limbs" (llvm_verify me "bignum_fe_carry_limbs_g6" [] true carry_limbs_spec (w4_unint_z3 []));
-efsub <- cstep "fe_sub" (llvm_verify me "bignum_fe_sub_g6" [ecl] true (fe2_spec {{ feSub }}) ec_tac);
-efsubl <- cstep "fe_sub_lazy" (llvm_verify me "bignum_fe_sub_lazy_g6" [] true (fe2_spec {{ feSubLazy }}) ec_tac);
+emac <- cstep "fe_mac" (llvm_verify me "bignum_detail_fe_mac_g13" [emw, eac] true mac_spec (w4_unint_z3 ["mulWide", "addCarry"]));
+ered <- cstep "fe_reduce_wide" (llvm_verify me "bignum_detail_fe_reduce_wide_g13" [eac] true reduce_spec (w4_unint_z3 ["addCarry"]));
+efmul <- cstep "fe_mul" (llvm_verify me "bignum_detail_fe_mul_g13" [emw, emac, ered] true (fe2_spec {{ feMul }}) ec_tac);
+efsq <- cstep "fe_sq" (llvm_verify me "bignum_detail_fe_sq_g13" [emw, emac, ered] true (fe1_spec {{ feSq }}) ec_tac);
+efadd <- cstep "fe_add" (llvm_verify me "bignum_detail_fe_add_g13" [] true (fe2_spec {{ feAdd }}) ec_tac);
+ecl <- cstep "fe_carry_limbs" (llvm_verify me "bignum_detail_fe_carry_limbs_g13" [] true carry_limbs_spec (w4_unint_z3 []));
+efsub <- cstep "fe_sub" (llvm_verify me "bignum_detail_fe_sub_g13" [ecl] true (fe2_spec {{ feSub }}) ec_tac);
+efsubl <- cstep "fe_sub_lazy" (llvm_verify me "bignum_detail_fe_sub_lazy_g13" [] true (fe2_spec {{ feSubLazy }}) ec_tac);
 
 // ED_D2, field 31 of goose's struct of globals, which the program's
 // start-up fills: assumed to hold edD2 (part 2 shows it is 2 d), and
@@ -63,7 +63,7 @@ let p2_in name = do {
     a <- llvm_fresh_var (str_concat name "0") (llvm_array 5 i64);
     b <- llvm_fresh_var (str_concat name "1") (llvm_array 5 i64);
     c <- llvm_fresh_var (str_concat name "2") (llvm_array 5 i64);
-    p <- llvm_alloc_readonly_aligned 1 (ext_t "struct.bignum_EdP2_g6");
+    p <- llvm_alloc_readonly_aligned 1 (ext_t "struct.bignum_detail_EdP2_g13");
     llvm_points_to p (llvm_struct_value [fe_val a, fe_val b, fe_val c]);
     return ({{ (a, b, c) }}, p);
 };
@@ -86,33 +86,33 @@ let ed2_spec in1 in2 out_t f d2 = do {
 let cached_spec = do {
     d2_pre;
     (x, xp) <- ext_in pt "p";
-    out <- llvm_alloc_aligned 1 (ext_t "struct.bignum_EdCached_g6");
+    out <- llvm_alloc_aligned 1 (ext_t "struct.bignum_detail_EdCached_g13");
     llvm_execute_func [out, xp];
     d2_post;
     llvm_points_to out (ext_val {{ edCached x }});
 };
 let p3_to_p2_spec = do {
     (x, xp) <- ext_in pt "p";
-    out <- llvm_alloc_aligned 1 (ext_t "struct.bignum_EdP2_g6");
+    out <- llvm_alloc_aligned 1 (ext_t "struct.bignum_detail_EdP2_g13");
     llvm_execute_func [out, xp];
     let r = {{ edP3ToP2 x }};
     llvm_points_to out (llvm_struct_value [fe_val {{ r.0 }}, fe_val {{ r.1 }}, fe_val {{ r.2 }}]);
 };
 let dbl_p1p1_spec = do {
     (x, xp) <- p2_in "p";
-    out <- llvm_alloc_aligned 1 (ext_t "struct.bignum_EdP1P1_g6");
+    out <- llvm_alloc_aligned 1 (ext_t "struct.bignum_detail_EdP1P1_g13");
     llvm_execute_func [out, xp];
     llvm_points_to out (ext_val {{ edDblP1P1 x }});
 };
 let e_ops = ["feAdd", "feSq", "feSubLazy", "feSub", "feMul"];
 let fe_ovs = [efmul, efsq, efadd, efsub, efsubl];
-ecached <- cstep "ed_cached" (llvm_verify me "bignum_ed_cached_g6_2" fe_ovs true cached_spec (w4_unint_z3 e_ops));
-eaddp <- cstep "ed_add_p1p1" (llvm_verify me "bignum_ed_add_p1p1_g6_13" fe_ovs true (ed2_spec pt "struct.bignum_EdCached_g6" "struct.bignum_EdP1P1_g6" {{ edAddP1P1 }} false) (w4_unint_z3 e_ops));
-etop3 <- cstep "ed_to_p3" (llvm_verify me "bignum_ed_to_p3_g6" fe_ovs true (ed1_spec "struct.bignum_EdP1P1_g6" pt {{ edToP3 }}) (w4_unint_z3 e_ops));
+ecached <- cstep "ed_cached" (llvm_verify me "bignum_detail_ed_cached_g13_2" fe_ovs true cached_spec (w4_unint_z3 e_ops));
+eaddp <- cstep "ed_add_p1p1" (llvm_verify me "bignum_detail_ed_add_p1p1_g13_13" fe_ovs true (ed2_spec pt "struct.bignum_detail_EdCached_g13" "struct.bignum_detail_EdP1P1_g13" {{ edAddP1P1 }} false) (w4_unint_z3 e_ops));
+etop3 <- cstep "ed_to_p3" (llvm_verify me "bignum_detail_ed_to_p3_g13" fe_ovs true (ed1_spec "struct.bignum_detail_EdP1P1_g13" pt {{ edToP3 }}) (w4_unint_z3 e_ops));
 eadd <- cstep "ed_add" (llvm_verify me "bignum_ed_add_g6" [ecached, eaddp, etop3] true (ed2_spec pt pt pt {{ edAdd }} true) (w4_unint_z3 ["edCached", "edAddP1P1", "edToP3"]));
-ep3p2 <- cstep "ed_p3_to_p2" (llvm_verify me "bignum_ed_p3_to_p2_g6_17" [] true p3_to_p2_spec (w4_unint_z3 []));
-edblp <- cstep "ed_dbl_p1p1" (llvm_verify me "bignum_ed_dbl_p1p1_g6" fe_ovs true dbl_p1p1_spec (w4_unint_z3 e_ops));
-edbl <- cstep "ed_dbl" (llvm_verify me "bignum_ed_dbl_g6" [ep3p2, edblp, etop3] true (ed1_spec pt pt {{ edDbl }}) (w4_unint_z3 ["edP3ToP2", "edDblP1P1", "edToP3"]));
+ep3p2 <- cstep "ed_p3_to_p2" (llvm_verify me "bignum_detail_ed_p3_to_p2_g13_17" [] true p3_to_p2_spec (w4_unint_z3 []));
+edblp <- cstep "ed_dbl_p1p1" (llvm_verify me "bignum_detail_ed_dbl_p1p1_g13" fe_ovs true dbl_p1p1_spec (w4_unint_z3 e_ops));
+edbl <- cstep "ed_dbl" (llvm_verify me "bignum_detail_ed_dbl_g13" [ep3p2, edblp, etop3] true (ed1_spec pt pt {{ edDbl }}) (w4_unint_z3 ["edP3ToP2", "edDblP1P1", "edToP3"]));
 
 // The mixed addition and subtraction (an EdNiels second point), the
 // subtraction of a cached point, ed_madd over them, ed_to_p2.
@@ -120,7 +120,7 @@ let niels_in name = do {
     a <- llvm_fresh_var (str_concat name "0") (llvm_array 5 i64);
     b <- llvm_fresh_var (str_concat name "1") (llvm_array 5 i64);
     c <- llvm_fresh_var (str_concat name "2") (llvm_array 5 i64);
-    p <- llvm_alloc_readonly_aligned 1 (ext_t "struct.bignum_EdNiels_g6");
+    p <- llvm_alloc_readonly_aligned 1 (ext_t "struct.bignum_detail_EdNiels_g13");
     llvm_points_to p (llvm_struct_value [fe_val a, fe_val b, fe_val c]);
     return ({{ (a, b, c) }}, p);
 };
@@ -132,17 +132,17 @@ let mix_spec out_t f = do {
     llvm_points_to out (ext_val {{ f x y }});
 };
 let to_p2_spec = do {
-    (x, xp) <- ext_in "struct.bignum_EdP1P1_g6" "p";
-    out <- llvm_alloc_aligned 1 (ext_t "struct.bignum_EdP2_g6");
+    (x, xp) <- ext_in "struct.bignum_detail_EdP1P1_g13" "p";
+    out <- llvm_alloc_aligned 1 (ext_t "struct.bignum_detail_EdP2_g13");
     llvm_execute_func [out, xp];
     let r = {{ edToP2 x }};
     llvm_points_to out (llvm_struct_value [fe_val {{ r.0 }}, fe_val {{ r.1 }}, fe_val {{ r.2 }}]);
 };
-emaddp <- cstep "ed_madd_p1p1" (llvm_verify me "bignum_ed_madd_p1p1_g6_24" fe_ovs true (mix_spec "struct.bignum_EdP1P1_g6" {{ edMaddP1P1 }}) (w4_unint_z3 e_ops));
-emsubp <- cstep "ed_msub_p1p1" (llvm_verify me "bignum_ed_msub_p1p1_g6" fe_ovs true (mix_spec "struct.bignum_EdP1P1_g6" {{ edMsubP1P1 }}) (w4_unint_z3 e_ops));
-esubp <- cstep "ed_sub_p1p1" (llvm_verify me "bignum_ed_sub_p1p1_g6" fe_ovs true (ed2_spec pt "struct.bignum_EdCached_g6" "struct.bignum_EdP1P1_g6" {{ edSubP1P1 }} false) (w4_unint_z3 e_ops));
-emadd <- cstep "ed_madd" (llvm_verify me "bignum_ed_madd_g6" [emaddp, etop3] true (mix_spec pt {{ edMadd }}) (w4_unint_z3 ["edMaddP1P1", "edToP3"]));
-etop2 <- cstep "ed_to_p2" (llvm_verify me "bignum_ed_to_p2_g6" fe_ovs true to_p2_spec (w4_unint_z3 e_ops));
+emaddp <- cstep "ed_madd_p1p1" (llvm_verify me "bignum_detail_ed_madd_p1p1_g13_24" fe_ovs true (mix_spec "struct.bignum_detail_EdP1P1_g13" {{ edMaddP1P1 }}) (w4_unint_z3 e_ops));
+emsubp <- cstep "ed_msub_p1p1" (llvm_verify me "bignum_detail_ed_msub_p1p1_g13" fe_ovs true (mix_spec "struct.bignum_detail_EdP1P1_g13" {{ edMsubP1P1 }}) (w4_unint_z3 e_ops));
+esubp <- cstep "ed_sub_p1p1" (llvm_verify me "bignum_detail_ed_sub_p1p1_g13" fe_ovs true (ed2_spec pt "struct.bignum_detail_EdCached_g13" "struct.bignum_detail_EdP1P1_g13" {{ edSubP1P1 }} false) (w4_unint_z3 e_ops));
+emadd <- cstep "ed_madd" (llvm_verify me "bignum_detail_ed_madd_g13" [emaddp, etop3] true (mix_spec pt {{ edMadd }}) (w4_unint_z3 ["edMaddP1P1", "edToP3"]));
+etop2 <- cstep "ed_to_p2" (llvm_verify me "bignum_detail_ed_to_p2_g13" fe_ovs true to_p2_spec (w4_unint_z3 e_ops));
 
 /* -- part 2: in Z p -------------------------------------------------------------------------- */
 

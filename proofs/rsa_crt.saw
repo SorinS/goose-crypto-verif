@@ -18,10 +18,10 @@ include "rsa_crt_defs.saw";
 // part 1: the kernel mont_modexp64 at 16 64-bit limbs with a 32-limb
 // exponent (dp, dq at the primes' width), its C over mont_mul64 and
 // mont_sqr64, whose C is proved here too; then the rest.
-(cs16, mm16) <- mont64_c 16 "bignum_mont_mul64_g6_23" "bignum_cond_sub64_g6_24";
-sq16 <- mont_sqr64_c 16 "bignum_mont_sqr64_g6_63" cs16;
+(cs16, mm16) <- mont64_c 16 "bignum_detail_mont_mul64_g13_23" "bignum_detail_cond_sub64_g13_24";
+sq16 <- mont_sqr64_c 16 "bignum_detail_mont_sqr64_g13_63" cs16;
 kernel <- cstep "mont_modexp64, limbs: 16, exponent limbs: 32"
-    (llvm_verify m "bignum_mont_modexp64_g6_60" [barrier, mm16, sq16] true (modexp64_spec 16 32) (w4_unint_z3 ["montMul64", "montSqr64"]));
+    (llvm_verify m "bignum_detail_mont_modexp64_g13_60" [barrier, mm16, sq16] true (modexp64_spec 16 32) (w4_unint_z3 ["montMul64", "montSqr64"]));
 crt_c_ok <- crt_c kernel;
 
 // part 2, cited: mont_mul's value (proofs/mont32.saw), the kernel's

@@ -13,11 +13,11 @@
 
 include "mont_common.saw";
 
-(cs4, mm4) <- width 4 "bignum_mont_mul64_g6_1" "bignum_cond_sub64_g6_6";
-(cs6, mm6) <- width 6 "bignum_mont_mul64_g6_10" "bignum_cond_sub64_g6_11";
-sq6 <- width_sqr 6 "bignum_mont_sqr64_g6_22" cs6;
-(cs9, mm9) <- width 9 "bignum_mont_mul64_g6_124" "bignum_cond_sub64_g6_125";
-sq9 <- width_sqr 9 "bignum_mont_sqr64_g6_127" cs9;
+(cs4, mm4) <- width 4 "bignum_detail_mont_mul64_g13_1" "bignum_detail_cond_sub64_g13_6";
+(cs6, mm6) <- width 6 "bignum_detail_mont_mul64_g13_10" "bignum_detail_cond_sub64_g13_11";
+sq6 <- width_sqr 6 "bignum_detail_mont_sqr64_g13_22" cs6;
+(cs9, mm9) <- width 9 "bignum_detail_mont_mul64_g13_124" "bignum_detail_cond_sub64_g13_125";
+sq9 <- width_sqr 9 "bignum_detail_mont_sqr64_g13_127" cs9;
 (mmw4, mmm4) <- mont_proofs 4;
 (mmw6, mmm6) <- mont_proofs 6;
 (sqw6, sqm6) <- sqr_proofs 6;

@@ -5,8 +5,8 @@
 # name.
 #
 # fx_mul2_jac_vartime's loop over the 522 positions (for t21 ...).
-bignum_fx_mul2_jac_vartime_g6_324 163 mul2
+bignum_detail_fx_mul2_jac_vartime_g13_324 163 mul2
 # ec_wnaf_vartime's scan of the scalar (for (;;), its exit test first).
-bignum_ec_wnaf_vartime_g6_326 55 wnaf
+bignum_detail_ec_wnaf_vartime_g13_326 55 wnaf
 # ecdsa_sign_digest_into's retry loop (loop { ... }), at its head.
 bignum_ecdsa_sign_digest_into_g6 735 sign

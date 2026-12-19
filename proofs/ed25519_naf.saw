@@ -62,7 +62,7 @@ let naf_cut_spec w p = do {
     llvm_execute_func (concat [out, a5, a6, wp, a8, a9, xp, a11, a12, a13, a14, widthp, a16, nafp, cp, pp] (concat rest [a27, a28, a29, a30, a31]));
     llvm_points_to out (llvm_struct_value [llvm_term {{ (nafSt x `w 256).2 }}]);
 };
-let naf_cut = "__cutpoint__naf#bignum_ed_naf_vartime_g6_141";
+let naf_cut = "__cutpoint__naf#bignum_detail_ed_naf_vartime_g13_141";
 
 // nafSt at j + 1 is the step from nafSt at j: a rewrite rule for each j
 // below 256, the index a literal as the goals have it.
@@ -125,7 +125,7 @@ let naf_spec w = do {
     llvm_points_to out (llvm_struct_value [llvm_term {{ nafL k `w }}]);
 };
 let naf_whole w cuts = cstep (str_concat "ed_naf_vartime, w = " (show w))
-    (llvm_verify md "bignum_ed_naf_vartime_g6_141" [head cuts] true (naf_spec w)
+    (llvm_verify md "bignum_detail_ed_naf_vartime_g13_141" [head cuts] true (naf_spec w)
         (do { unfolding ["nafAt", "nafL", "nafSt", "nafSts", "nafLimbs"]; w4_unint_z3 ["nafStep"]; }));
 cuts5 <- naf_cuts 5;
 naf5 <- naf_whole 5 cuts5;

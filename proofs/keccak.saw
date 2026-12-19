@@ -78,9 +78,9 @@ let f2_spec = do {
 };
 
 print "-- keccak_round";
-round_ov <- time (llvm_verify m "bignum_keccak_round_g6" [] true round_spec (w4_unint_z3 []));
+round_ov <- time (llvm_verify m "bignum_detail_keccak_round_g13" [] true round_spec (w4_unint_z3 []));
 print "-- keccak_xor_f, nothing absorbed";
-xor_f0_ov <- time (llvm_verify m "bignum_keccak_xor_f_g6" [round_ov] true xor_f0_spec (w4_unint_z3 ["roundImpl"]));
+xor_f0_ov <- time (llvm_verify m "bignum_detail_keccak_xor_f_g13" [round_ov] true xor_f0_spec (w4_unint_z3 ["roundImpl"]));
 print "-- keccak_f2";
-f2_ov <- time (llvm_verify m "bignum_keccak_f2_g6" [round_ov] true f2_spec (w4_unint_z3 ["roundImpl"]));
+f2_ov <- time (llvm_verify m "bignum_detail_keccak_f2_g13" [round_ov] true f2_spec (w4_unint_z3 ["roundImpl"]));
 print "Proved: keccak_xor_f (keccak_f) and keccak_f2 are FIPS 202's Keccak-f[1600]";

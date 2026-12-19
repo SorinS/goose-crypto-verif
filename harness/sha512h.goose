@@ -1,12 +1,12 @@
 // SHA-512, SHA-384, SHA-512/224, SHA-512/256 and HMAC-SHA-512 and
 // HMAC-SHA-384 whole (FIPS 180-4, RFC 2104), exported for SAW:
-// goose-crypto's streaming hasher (sha512_update, sha512_pad,
-// sha512_final) and hmac(512 or 384, ...), over the compression the
+// goose-crypto's streaming hasher (sha512_update, sha512_pad, and the
+// finals of each length) and hmac_sha512_3, over the compression the
 // dispatcher sha512_blocks picks. Built at goose's -O0 (GOOSE_FLAGS=
 // "--no-inline-fns -O0") so that every function stays a function for the
 // proofs' overrides.
 import std;
-import crypto from "SorinS/goose-crypto@v0.9.9";
+import crypto from "SorinS/goose-crypto@v1.0.0";
 import crypto.bignum;
 import crypto.bignum.sha512;
 import crypto.bignum.hmac;
@@ -32,7 +32,7 @@ export "verif_sha512_256" fn sha512_256(data: const u8[:], out: u8[32]&) {
 export "verif_sha512_224" fn sha512_224(data: const u8[:], out: u8[28]&) {
     var s = bignum::sha512_224_init();
     bignum::sha512_update(s, data);
-    let t = bignum::sha512_final(s);
+    let t = bignum::sha512_224_final(s);     // sha512_final takes only sha512_init's (1.0)
     for i in 28 { out[i] = t[i]; }
 }
 

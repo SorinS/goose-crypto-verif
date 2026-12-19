@@ -6,7 +6,7 @@
 //   1. the C computes specs/PKCS1.cry's forms: pkcs1_encode is §9.2's
 //      EMSA-PKCS1-v1_5 encoding for SHA-256 (emsaPkcs1) at 256 bytes;
 //      rsa_verify_pkcs1_digest is pkcs1VerifyC, over the raw public
-//      operation (rsa_public_op_ct, its C proved again here at the stacks
+//      operation (rsa_public_op, its C proved again here at the stacks
 //      verify calls it with, over the dispatcher and kernel proved here
 //      too) and ct_eq_bytes;
 //   2. pkcs1VerifyC is RFC 8017 §8.2.2's RSASSA-PKCS1-V1_5-VERIFY with H
@@ -48,17 +48,17 @@ let verify_spec = do {
     stacks_at_post 0 5 st;
 };
 
-mm32 <- mont_mul64_c 32 "bignum_mont_mul64_g6_33" "bignum_cond_sub64_g6_34";
+mm32 <- mont_mul64_c 32 "bignum_detail_mont_mul64_g13_33" "bignum_detail_cond_sub64_g13_34";
 kp32 <- cstep "mont_modexp_public64, limbs: 32, e = 65537"
-    (llvm_verify m "bignum_mont_modexp_public64_g6_101" [mm32] true (modexp_pub64_spec 32 1 e65537) (w4_unint_z3 ["montMul64"]));
+    (llvm_verify m "bignum_detail_mont_modexp_public64_g13_101" [mm32] true (modexp_pub64_spec 32 1 e65537) (w4_unint_z3 ["montMul64"]));
 dp64 <- cstep "mont_modexp_public, limbs: 64, e = 65537, at gs_sp 4"
-    (llvm_verify m "bignum_mont_modexp_public_g6_94" [kp32] true (modexp_public_spec 32 1 e65537 4) (w4_unint_z3 ["modExpPub64"]));
-pub_ok <- cstep "rsa_public_op_ct, r2 cached, x below n, result on stack 0, at gs_sp 1"
-    (llvm_verify m "bignum_rsa_public_op_ct_g6_115" [dp64, barrier] true (public_op_spec_at true 0 1 true true) (w4_unint_z3 ["modExpPub64"]));
-pub_no <- cstep "rsa_public_op_ct, r2 cached, x not below n, result on stack 0, at gs_sp 1"
-    (llvm_verify m "bignum_rsa_public_op_ct_g6_115" [dp64, barrier] true (public_op_spec_at true 0 1 true false) (w4_unint_z3 ["modExpPub64"]));
+    (llvm_verify m "bignum_detail_mont_modexp_public_g13_94" [kp32] true (modexp_public_spec 32 1 e65537 4) (w4_unint_z3 ["modExpPub64"]));
+pub_ok <- cstep "rsa_public_op, r2 cached, x below n, result on stack 0, at gs_sp 1"
+    (llvm_verify m "bignum_rsa_public_op_g6_115" [dp64, barrier] true (public_op_spec_at true 0 1 true true) (w4_unint_z3 ["modExpPub64"]));
+pub_no <- cstep "rsa_public_op, r2 cached, x not below n, result on stack 0, at gs_sp 1"
+    (llvm_verify m "bignum_rsa_public_op_g6_115" [dp64, barrier] true (public_op_spec_at true 0 1 true false) (w4_unint_z3 ["modExpPub64"]));
 enc <- cstep "pkcs1_encode, SHA-256, 256 bytes, at gs_sp 2"
-    (llvm_verify m "bignum_pkcs1_encode_g6_273" [] true (encode_spec 2) (w4_unint_z3 []));
+    (llvm_verify m "bignum_detail_pkcs1_encode_g13_273" [] true (encode_spec 2) (w4_unint_z3 []));
 ver <- cstep "rsa_verify_pkcs1_digest, RSA-2048, e = 65537, SHA-256"
     (llvm_verify m "bignum_rsa_verify_pkcs1_digest_g6" [pub_ok, pub_no, enc, barrier] true verify_spec
         (w4_unint_z3 ["rsaPublicC", "emsaPkcs1"]));

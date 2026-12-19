@@ -5,4 +5,4 @@
 #
 # pbkdf2_iter_sha1's loop over PBKDF2's iterations 2 to iter (for it in
 # 1..iter): one HMAC of U from the keyed states a pass.
-bignum_pbkdf2_iter_sha1_g6 121 iter160
+bignum_detail_pbkdf2_iter_sha1_g13 121 iter160

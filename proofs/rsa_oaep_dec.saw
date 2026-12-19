@@ -105,7 +105,7 @@ let lhash_spec dsti sp = do {
     globals_post soft;
 };
 
-// rsa_decrypt_oaep(key, ct, "", 256, 0) at gs_sp 0 for a ciphertext below n
+// rsa_decrypt_oaep(key, ct, 256, "", 0) at gs_sp 0 for a ciphertext below n
 // whose private-operation result is oaepEmC msg seed and passes its check:
 // true and msg on gs_dst. Stacks 0 (EM), 1 (the masks' blocks, then lHash;
 // the private operation's c), 2 .. 22.
@@ -128,7 +128,7 @@ let dec_spec mlen = do {
     buf <- llvm_alloc (llvm_array 256 i8);
     llvm_points_to (llvm_elem dst 0) (llvm_elem buf 0);
     rl <- llvm_alloc_aligned 1 i64;
-    llvm_execute_func [kp, ctp, len 256, lp, len 0, llvm_term {{ 256 : [64] }}, llvm_term {{ 0 : [64] }}, dst, rl, llvm_term {{ 0 : [64] }}];
+    llvm_execute_func [kp, ctp, len 256, llvm_term {{ 256 : [64] }}, lp, len 0, llvm_term {{ 0 : [64] }}, dst, rl, llvm_term {{ 0 : [64] }}];
     if eval_bool {{ `mlen == (0 : [64]) }} then return () else
         llvm_points_to_at_type (llvm_elem buf 0) (llvm_array mlen i8) (llvm_term msg);
     llvm_points_to (llvm_elem dst 0) (llvm_elem buf mlen);

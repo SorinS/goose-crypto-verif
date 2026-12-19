@@ -29,10 +29,10 @@ import "../specs/FFDH.cry";
 
 /* -- part 1: the C ------------------------------------------------------------------- */
 
-(cs32, mm32) <- mont64_c 32 "bignum_mont_mul64_g6_33" "bignum_cond_sub64_g6_34";
-sq32 <- mont_sqr64_c 32 "bignum_mont_sqr64_g6_75" cs32;
+(cs32, mm32) <- mont64_c 32 "bignum_detail_mont_mul64_g13_33" "bignum_detail_cond_sub64_g13_34";
+sq32 <- mont_sqr64_c 32 "bignum_detail_mont_sqr64_g13_75" cs32;
 kx32_8 <- cstep "mont_modexp64, limbs: 32, exponent limbs: 8"
-    (llvm_verify m "bignum_mont_modexp64_g6_72" [barrier, mm32, sq32] true (modexp64_spec 32 8) (w4_unint_z3 ["montMul64", "montSqr64"]));
+    (llvm_verify m "bignum_detail_mont_modexp64_g13_72" [barrier, mm32, sq32] true (modexp64_spec 32 8) (w4_unint_z3 ["montMul64", "montSqr64"]));
 d64_8 <- cstep "mont_modexp, limbs: 64, exponent limbs: 8, at gs_sp 5"
     (llvm_verify m "bignum_mont_modexp_g6_50" [kx32_8] true (modexp_spec 32 8 5) (w4_unint_z3 ["modExp64"]));
 r2_64 <- cite_spec "bignum_mont_r2_g6_1" (r2_spec 32 4);   // proofs/mont_r2.saw

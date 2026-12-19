@@ -64,7 +64,7 @@ let ec_bit_spec = do {
     llvm_execute_func [sp, llvm_term {{ 12 : [64] }}, llvm_term i];
     llvm_return (llvm_term {{ ecBit s i }});
 };
-ecbit <- cstep "ec_bit" (llvm_verify m384 "bignum_ec_bit_g6_261" [] true ec_bit_spec (w4_unint_z3 []));
+ecbit <- cstep "ec_bit" (llvm_verify m384 "bignum_detail_ec_bit_g13_261" [] true ec_bit_spec (w4_unint_z3 []));
 
 /* -- ec_wnaf_vartime, a position at a time -------------------------------------------- */
 
@@ -101,7 +101,7 @@ let wnaf_cut_spec i = do {
     llvm_execute_func (concat [s6, s7, s8, s9, bitsp, nafs, ss, s13, widthp, cp, ip] (concat rest [s25, s26, s27, s28]));
     llvm_points_to nafp (llvm_term {{ (wnafSt s 385).2 }});
 };
-let wnaf_cut = "__cutpoint__wnaf#bignum_ec_wnaf_vartime_g6_296";
+let wnaf_cut = "__cutpoint__wnaf#bignum_detail_ec_wnaf_vartime_g13_296";
 
 // wnafSt at j + 1 is the step from wnafSt at j (past 385, the same
 // state): a rewrite rule for each j, the index a literal as the goals
@@ -146,7 +146,7 @@ let wnaf_spec = do {
     llvm_execute_func [nafp, llvm_term {{ 577 : [64] }}, sp, llvm_term {{ 12 : [64] }}, llvm_term {{ 384 : [64] }}];
     llvm_points_to nafp (llvm_term {{ (wnafSt s 385).2 }});
 };
-wnaf <- cstep "ec_wnaf_vartime" (llvm_verify m384 "bignum_ec_wnaf_vartime_g6_296" [ecbit, head wnaf_cuts] true wnaf_spec
+wnaf <- cstep "ec_wnaf_vartime" (llvm_verify m384 "bignum_detail_ec_wnaf_vartime_g13_296" [ecbit, head wnaf_cuts] true wnaf_spec
     (do { unfolding ["wnafAt", "wnafSt", "wnafSts"]; w4_unint_z3 ["wnafStep"]; }));
 
 // The digits are in range, a position at a time at the Cryptol level:
@@ -201,7 +201,7 @@ let mul2_cut_spec k = do {
     (u1, u1p) <- u32s_in "u1";
     llvm_points_to u1s (llvm_packed_struct_value [u1p, llvm_term {{ 12 : [64] }}]);
     s17 <- scratch sl32_t; s18 <- scratch fpoint_t; s19 <- scratch fpoint_t;
-    s20 <- scratch (llvm_alias "struct.a8_bignum_FPoint_g6_a6_u64"); s21 <- scratch fpoint_t;
+    s20 <- scratch (llvm_alias "struct.a8_bignum_detail_FPoint_g13_a6_u64"); s21 <- scratch fpoint_t;
     oddw <- llvm_fresh_var "odd" (llvm_array 144 i64);             // %22 odd_g
     oddp <- llvm_alloc_readonly_aligned 1 (llvm_array 144 i64);
     llvm_points_to oddp (llvm_term oddw);
@@ -234,7 +234,7 @@ let mul2_cut_spec k = do {
     llvm_execute_func (concat [out, kp, tabpp, s11, s12, s13, s14, s15, u1s, s17, s18, s19, s20, s21, oddp, s23, s24, s25, s26, s27, s28, s29, s30, nafp, s32, s33, dp, accp, s36, pp, t20p] (concat ss (concat [tp] ss2)));
     llvm_points_to out (pt_val {{ mul2P one (ptsOf tabw) u1 (ptsOfN oddw) naf }});
 };
-let mul2_cut = "__cutpoint__mul2#bignum_fx_mul2_jac_vartime_g6_294";
+let mul2_cut = "__cutpoint__mul2#bignum_detail_fx_mul2_jac_vartime_g13_294";
 
 // Entry k + 1 of the accumulators is mul2Step of entry k: for every k
 // (mul2Rec at the head's p), with mul2Step opaque; then at each k, in the
@@ -290,7 +290,7 @@ let mul2_spec = do {
     llvm_execute_func [out, kk, tabp, u1p, llvm_term {{ 12 : [64] }}, qp, u2p, llvm_term {{ 12 : [64] }}];
     llvm_points_to out (pt_val {{ mul2P one (ptsOf tabw) u1 (mul2Odd one (toJacL q)) (wnafSt u2 385).2 }});
 };
-mul2 <- cstep "fx_mul2_jac_vartime" (llvm_verify m384 "bignum_fx_mul2_jac_vartime_g6_294" [tojac, jdbl, jaddv, wnaf, jinf, mul2_first] true mul2_spec
+mul2 <- cstep "fx_mul2_jac_vartime" (llvm_verify m384 "bignum_detail_fx_mul2_jac_vartime_g13_294" [tojac, jdbl, jaddv, wnaf, jinf, mul2_first] true mul2_spec
     (do { simplify (cryptol_ss ()); simplify (addsimps [wnaf_range_rw] empty_ss); unfolding ["accsP", "mul2AccsG", "mul2Odd"]; w4_unint_z3 ["jdblL", "jaddVL", "toJacL", "jinfL", "mul2P", "mul2Step", "wnafSt", "fromJacL"]; }));
 
 print "Proved: on P-384, the C of ec_wnaf_vartime computes wnafL (the scan by its states), whose digits are 0 or odd in [-15, 15], and fx_mul2_jac_vartime computes P384Mul2.cry's mul2P over the odd multiples of q and that NAF, each loop a pass at a time; given mulInt and ct_barrier_u32";

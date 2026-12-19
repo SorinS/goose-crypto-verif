@@ -19,7 +19,7 @@ let cite file goal = prove_print (admit file) goal;
 
 /* -- the point formulas and ed_bnaf ------------------------------------------------------ */
 
-sfsubl <- cstep "fe_sub_lazy" (llvm_verify md "bignum_fe_sub_lazy_g6" [] true (fe2_spec {{ feSubLazy }}) ec_tac);
+sfsubl <- cstep "fe_sub_lazy" (llvm_verify md "bignum_detail_fe_sub_lazy_g13" [] true (fe2_spec {{ feSubLazy }}) ec_tac);
 let ext_t name = llvm_alias name;
 let ext_in_t sname name = do {
     a <- llvm_fresh_var (str_concat name "0") (llvm_array 5 i64);
@@ -49,10 +49,10 @@ let three_inout sname name = do {
 };
 let three_val r = llvm_struct_value [fe_val {{ r.0 }}, fe_val {{ r.1 }}, fe_val {{ r.2 }}];
 let pt = "struct.bignum_EdPoint_g6";
-let p1p1 = "struct.bignum_EdP1P1_g6";
-let cch = "struct.bignum_EdCached_g6";
-let nls = "struct.bignum_EdNiels_g6";
-let p2t = "struct.bignum_EdP2_g6";
+let p1p1 = "struct.bignum_detail_EdP1P1_g13";
+let cch = "struct.bignum_detail_EdCached_g13";
+let nls = "struct.bignum_detail_EdNiels_g13";
+let p2t = "struct.bignum_detail_EdP2_g13";
 let op1_spec in_t out_t f = do {
     (x, xp) <- ext_in_t in_t "p";
     out <- s1 (ext_t out_t);
@@ -87,13 +87,13 @@ let to_p2_spec = do {
 };
 let e_ops = ["feAdd", "feSq", "feSubLazy", "feSub", "feMul"];
 let fe_ovs = [dfmul, dfsq, dfadd, dfsub, sfsubl];
-stop3 <- cstep "ed_to_p3" (llvm_verify md "bignum_ed_to_p3_g6" fe_ovs true (op1_spec p1p1 pt {{ edToP3 }}) (w4_unint_z3 e_ops));
-stop2 <- cstep "ed_to_p2" (llvm_verify md "bignum_ed_to_p2_g6" fe_ovs true to_p2_spec (w4_unint_z3 e_ops));
-sdblp <- cstep "ed_dbl_p1p1" (llvm_verify md "bignum_ed_dbl_p1p1_g6" fe_ovs true dbl_p1p1_spec (w4_unint_z3 e_ops));
-saddp <- cstep "ed_add_p1p1" (llvm_verify md "bignum_ed_add_p1p1_g6_134" fe_ovs true (cadd_spec {{ edAddP1P1 }}) (w4_unint_z3 e_ops));
-ssubp <- cstep "ed_sub_p1p1" (llvm_verify md "bignum_ed_sub_p1p1_g6_144" fe_ovs true (cadd_spec {{ edSubP1P1 }}) (w4_unint_z3 e_ops));
-smaddp <- cstep "ed_madd_p1p1" (llvm_verify md "bignum_ed_madd_p1p1_g6_92" fe_ovs true (mix_spec {{ edMaddP1P1 }}) (w4_unint_z3 e_ops));
-smsubp <- cstep "ed_msub_p1p1" (llvm_verify md "bignum_ed_msub_p1p1_g6" fe_ovs true (mix_spec {{ edMsubP1P1 }}) (w4_unint_z3 e_ops));
+stop3 <- cstep "ed_to_p3" (llvm_verify md "bignum_detail_ed_to_p3_g13" fe_ovs true (op1_spec p1p1 pt {{ edToP3 }}) (w4_unint_z3 e_ops));
+stop2 <- cstep "ed_to_p2" (llvm_verify md "bignum_detail_ed_to_p2_g13" fe_ovs true to_p2_spec (w4_unint_z3 e_ops));
+sdblp <- cstep "ed_dbl_p1p1" (llvm_verify md "bignum_detail_ed_dbl_p1p1_g13" fe_ovs true dbl_p1p1_spec (w4_unint_z3 e_ops));
+saddp <- cstep "ed_add_p1p1" (llvm_verify md "bignum_detail_ed_add_p1p1_g13_134" fe_ovs true (cadd_spec {{ edAddP1P1 }}) (w4_unint_z3 e_ops));
+ssubp <- cstep "ed_sub_p1p1" (llvm_verify md "bignum_detail_ed_sub_p1p1_g13_144" fe_ovs true (cadd_spec {{ edSubP1P1 }}) (w4_unint_z3 e_ops));
+smaddp <- cstep "ed_madd_p1p1" (llvm_verify md "bignum_detail_ed_madd_p1p1_g13_92" fe_ovs true (mix_spec {{ edMaddP1P1 }}) (w4_unint_z3 e_ops));
+smsubp <- cstep "ed_msub_p1p1" (llvm_verify md "bignum_detail_ed_msub_p1p1_g13" fe_ovs true (mix_spec {{ edMsubP1P1 }}) (w4_unint_z3 e_ops));
 
 // ed_bnaf(j) for j below 64: entry j of ED_BNAF as EdNiels.
 let bnaf_spec = do {
@@ -106,7 +106,7 @@ let bnaf_spec = do {
     frame_post soft tab bn bn128;
     llvm_points_to out (three_val {{ bnafEntry bn j }});
 };
-sbnaf <- cstep "ed_bnaf" (llvm_verify md "bignum_ed_bnaf_g6" [] true bnaf_spec (w4_unint_z3 []));
+sbnaf <- cstep "ed_bnaf" (llvm_verify md "bignum_detail_ed_bnaf_g13" [] true bnaf_spec (w4_unint_z3 []));
 
 /* -- the main loop, a position at a time --------------------------------------------------- */
 
@@ -120,7 +120,7 @@ let tab_in = do {
         return ({{ (a, b, c, d) }}, llvm_struct_value [fe_val a, fe_val b, fe_val c, fe_val d]);
     });
     let t = term_apply {{ \(e0 : Ext) e1 e2 e3 e4 e5 e6 e7 -> [e0, e1, e2, e3, e4, e5, e6, e7] }} (map (\(tm, sv) -> tm) es);
-    p <- llvm_alloc_readonly_aligned 1 (llvm_alias "struct.a8_bignum_EdCached_g6");
+    p <- llvm_alloc_readonly_aligned 1 (llvm_alias "struct.a8_bignum_detail_EdCached_g13");
     llvm_points_to p (llvm_struct_value [llvm_array_value (map (\(tm, sv) -> sv) es)]);
     return (t, p);
 };
@@ -155,14 +155,14 @@ let dm_cut_spec skip p = do {
     a21 <- s1 (ext_t pt); a22 <- s1 (ext_t pt); a23 <- s1 (ext_t p2t);
     a24 <- s1 fe_t; a25 <- s1 fe_t; a26 <- s1 fe_t;
     (r, rp) <- if skip then (do { q <- s1 (ext_t p2t); return ({{ p2Id }}, q); }) else three_inout p2t "r";   // %27 r
-    rest <- for [(llvm_alias "struct.bignum_EdP1P1_g6"), (llvm_alias "struct.bignum_EdP1P1_g6"), i64, i64, (llvm_alias "struct.bignum_EdPoint_g6"), (llvm_alias "struct.bignum_EdPoint_g6"), i64, (llvm_alias "struct.bignum_EdP1P1_g6"), (llvm_alias "struct.bignum_EdPoint_g6"), (llvm_alias "struct.bignum_EdPoint_g6"), i64, i64, (llvm_alias "struct.bignum_EdP1P1_g6"), (llvm_alias "struct.bignum_EdPoint_g6"), (llvm_alias "struct.bignum_EdPoint_g6"), (llvm_alias "struct.bignum_EdNiels_g6"), (llvm_alias "struct.bignum_EdNiels_g6"), (llvm_alias "struct.bignum_EdP1P1_g6"), (llvm_alias "struct.bignum_EdPoint_g6"), (llvm_alias "struct.bignum_EdPoint_g6"), (llvm_alias "struct.bignum_EdNiels_g6"), i64, (llvm_alias "struct.bignum_EdNiels_g6"), (llvm_alias "struct.bignum_EdP1P1_g6"), (llvm_alias "struct.bignum_EdPoint_g6"), (llvm_alias "struct.bignum_EdPoint_g6"), (llvm_alias "struct.bignum_EdP2_g6"), (llvm_alias "struct.bignum_EdPoint_g6"), (llvm_alias "struct.bignum_EdPoint_g6"), (llvm_alias "struct.bignum_EdPoint_g6"), (llvm_alias "struct.a256_i8"), (llvm_alias "struct.a256_i8"), (llvm_alias "struct.bignum_EdPoint_g6"), (llvm_alias "struct.bignum_Fe_g6"), (llvm_alias "struct.bignum_Fe_g6"), (llvm_alias "struct.bignum_Fe_g6"), (llvm_alias "struct.bignum_EdP1P1_g6"), (llvm_alias "struct.bignum_EdPoint_g6"), (llvm_alias "struct.bignum_EdP1P1_g6"), (llvm_alias "struct.bignum_EdPoint_g6"), (llvm_alias "struct.bignum_EdP1P1_g6"), (llvm_alias "struct.bignum_EdPoint_g6"), (llvm_alias "struct.bignum_EdNiels_g6"), (llvm_alias "struct.bignum_EdP1P1_g6"), (llvm_alias "struct.bignum_EdPoint_g6"), (llvm_alias "struct.bignum_EdNiels_g6"), (llvm_alias "struct.bignum_EdP1P1_g6"), (llvm_alias "struct.bignum_EdPoint_g6"), (llvm_alias "struct.bignum_EdP2_g6"), (llvm_alias "struct.bignum_EdPoint_g6")] s1;                                        // %28 .. %77
+    rest <- for [(llvm_alias "struct.bignum_detail_EdP1P1_g13"), (llvm_alias "struct.bignum_detail_EdP1P1_g13"), i64, i64, (llvm_alias "struct.bignum_EdPoint_g6"), (llvm_alias "struct.bignum_EdPoint_g6"), i64, (llvm_alias "struct.bignum_detail_EdP1P1_g13"), (llvm_alias "struct.bignum_EdPoint_g6"), (llvm_alias "struct.bignum_EdPoint_g6"), i64, i64, (llvm_alias "struct.bignum_detail_EdP1P1_g13"), (llvm_alias "struct.bignum_EdPoint_g6"), (llvm_alias "struct.bignum_EdPoint_g6"), (llvm_alias "struct.bignum_detail_EdNiels_g13"), (llvm_alias "struct.bignum_detail_EdNiels_g13"), (llvm_alias "struct.bignum_detail_EdP1P1_g13"), (llvm_alias "struct.bignum_EdPoint_g6"), (llvm_alias "struct.bignum_EdPoint_g6"), (llvm_alias "struct.bignum_detail_EdNiels_g13"), i64, (llvm_alias "struct.bignum_detail_EdNiels_g13"), (llvm_alias "struct.bignum_detail_EdP1P1_g13"), (llvm_alias "struct.bignum_EdPoint_g6"), (llvm_alias "struct.bignum_EdPoint_g6"), (llvm_alias "struct.bignum_detail_EdP2_g13"), (llvm_alias "struct.bignum_EdPoint_g6"), (llvm_alias "struct.bignum_EdPoint_g6"), (llvm_alias "struct.bignum_EdPoint_g6"), (llvm_alias "struct.a256_i8"), (llvm_alias "struct.a256_i8"), (llvm_alias "struct.bignum_EdPoint_g6"), (llvm_alias "struct.bignum_detail_Fe_g13"), (llvm_alias "struct.bignum_detail_Fe_g13"), (llvm_alias "struct.bignum_detail_Fe_g13"), (llvm_alias "struct.bignum_detail_EdP1P1_g13"), (llvm_alias "struct.bignum_EdPoint_g6"), (llvm_alias "struct.bignum_detail_EdP1P1_g13"), (llvm_alias "struct.bignum_EdPoint_g6"), (llvm_alias "struct.bignum_detail_EdP1P1_g13"), (llvm_alias "struct.bignum_EdPoint_g6"), (llvm_alias "struct.bignum_detail_EdNiels_g13"), (llvm_alias "struct.bignum_detail_EdP1P1_g13"), (llvm_alias "struct.bignum_EdPoint_g6"), (llvm_alias "struct.bignum_detail_EdNiels_g13"), (llvm_alias "struct.bignum_detail_EdP1P1_g13"), (llvm_alias "struct.bignum_EdPoint_g6"), (llvm_alias "struct.bignum_detail_EdP2_g13"), (llvm_alias "struct.bignum_EdPoint_g6")] s1;                                        // %28 .. %77
     llvm_precond {{ digitsOK kn sn }};
     llvm_execute_func (concat [out, a8, a9, tabpp, a11, a12, gspp, a14, a15, knp, a17, snp, a19, ip, a21, a22, a23, a24, a25, a26, rp] rest);
     frame_post soft tab bn bn128;
     llvm_points_to out (ext_val (if skip then {{ skipFrom t bn kn sn p }} else {{ strausFrom t bn kn sn p r }}));
 };
-let dm_loop = "__cutpoint__dmloop#bignum_ed_double_mul_tab_vartime_g6";
-let dm_skip = "__cutpoint__dmskip#bignum_ed_double_mul_tab_vartime_g6";
+let dm_loop = "__cutpoint__dmloop#bignum_detail_ed_double_mul_tab_vartime_g13";
+let dm_skip = "__cutpoint__dmskip#bignum_detail_ed_double_mul_tab_vartime_g13";
 let norm t = rewrite (cryptol_ss ()) t;
 let pos p = norm {{ `p : [64] }};
 

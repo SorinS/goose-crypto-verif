@@ -54,8 +54,8 @@ let p521_curve_ecdsa = do {
 
 // mont_mul64 and mont_sqr64 at nine limbs, fx_mont and fx_sqr at u64[9]
 // with the special flag clear.
-mm9 <- cstep "mont_mul64, limbs: 9" (llvm_verify m521 "bignum_mont_mul64_g6_111" [mw9, ac9, cs9] true (mont_mul_spec 9) (c_tac []));
-sq9 <- cstep "mont_sqr64, limbs: 9" (llvm_verify m521 "bignum_mont_sqr64_g6_145" [mw9, ac9, cs9] true (mont_sqr_spec 9) (c_tac []));
+mm9 <- cstep "mont_mul64, limbs: 9" (llvm_verify m521 "bignum_detail_mont_mul64_g13_111" [mw9, ac9, cs9] true (mont_mul_spec 9) (c_tac []));
+sq9 <- cstep "mont_sqr64, limbs: 9" (llvm_verify m521 "bignum_detail_mont_sqr64_g13_145" [mw9, ac9, cs9] true (mont_sqr_spec 9) (c_tac []));
 let fx_mont0_spec = do {
     rp <- llvm_alloc_aligned 1 (limbs_t 9);
     (a, ap) <- limbs_in 9 "a";
@@ -74,8 +74,8 @@ let fx_sqr0_spec = do {
     llvm_points_to rp (limbs_val {{ montSqr64 a mm m0i }});
 };
 let m_tac = c_tac ["montMul64", "montSqr64"];
-fxmont0 <- cstep "fx_mont at u64[9], special clear" (llvm_verify m521 "bignum_fx_mont_g6_107" [mm9] true fx_mont0_spec m_tac);
-fxsqr0 <- cstep "fx_sqr at u64[9], special clear" (llvm_verify m521 "bignum_fx_sqr_g6_144" [sq9] true fx_sqr0_spec m_tac);
+fxmont0 <- cstep "fx_mont at u64[9], special clear" (llvm_verify m521 "bignum_detail_fx_mont_g13_107" [mm9] true fx_mont0_spec m_tac);
+fxsqr0 <- cstep "fx_sqr at u64[9], special clear" (llvm_verify m521 "bignum_detail_fx_sqr_g13_144" [sq9] true fx_sqr0_spec m_tac);
 
 // limbs_from_be(dst, s) with 18 limbs and the 64-byte digest.
 let from_be64_spec = do {
@@ -112,7 +112,7 @@ let pow0_spec = do {
     llvm_execute_func [out, xp, ep, llvm_term {{ 18 : [64] }}, mp, llvm_term m0i, r2p, llvm_term {{ 0 : [8] }}];
     llvm_points_to out (limbs_val {{ nPow x nm2C r2 (load64 nC) m0i }});
 };
-fpow_n <- cstep "fx_pow at u64[9], e = n - 2, the flag clear" (llvm_verify m521 "bignum_fx_pow_g6_160" [fxmont0, fxsqr0] true pow0_spec m_tac);
+fpow_n <- cstep "fx_pow at u64[9], e = n - 2, the flag clear" (llvm_verify m521 "bignum_detail_fx_pow_g13_160" [fxmont0, fxsqr0] true pow0_spec m_tac);
 
 /* -- fx_mul2_jac_vartime, cited ------------------------------------------------------ */
 
@@ -129,7 +129,7 @@ let mul2_spec = do {
     llvm_execute_func [out, kk, tabp, u1p, llvm_term {{ 18 : [64] }}, qp, u2p, llvm_term {{ 18 : [64] }}];
     llvm_points_to out (pt_val {{ mul2P one (ptsOf tabw) u1 (mul2Odd one (toJacL q)) (wnafSt u2 522).2 }});
 };
-mul2 <- cite_spec "bignum_fx_mul2_jac_vartime_g6_324" mul2_spec;
+mul2 <- cite_spec "bignum_detail_fx_mul2_jac_vartime_g13_324" mul2_spec;
 
 /* -- ecdsa_verify_digest ------------------------------------------------------------ */
 

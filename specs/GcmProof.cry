@@ -72,7 +72,7 @@ hornerP : {m} (fin m) => ([64], [64]) -> ([64], [64]) -> [m][16][8] -> ([64], [6
 hornerP y h bs = ys ! 0
   where ys = [y] # [ dotP (s.0 ^ ldBe64 (take b), s.1 ^ ldBe64 (drop b)) h | s <- ys | b <- bs ]
 
-// ghash4 against gcm_init's powers, and ghash1 against H, are Horner's rule.
+// ghash4 against aes_gcm_init's powers, and ghash1 against H, are Horner's rule.
 ghash4L : ([64], [64]) -> [64] -> [64] -> [64][8] -> Bit
 ghash4L y h1 h0 d = ghash4 y (gcmPowers h1 h0) d == hornerP y (h1, h0) (split d : [4][16][8])
 
@@ -99,7 +99,7 @@ aes128 key = A::encrypt (join key)
 aes256 : [32][8] -> [128] -> [128]
 aes256 key = A256::encrypt (join key)
 
-// gcm_encrypt and gcm_decrypt (12-byte nonce, 16-byte tag) on gcm_init's
+// aes_gcm_encrypt and aes_gcm_decrypt (12-byte nonce, 16-byte tag) on aes_gcm_init's
 // state are GcmCopy's GCM_AE and GCM_AD over AES.
 gcmEnc128L : {a, n} (fin a, width a <= 60, 8 * a <= 2^^64 - 1, fin n, width n <= 60, 8 * n <= 2^^39 - 256) =>
              [16][8] -> [12][8] -> [a][8] -> [n][8] -> Bit
@@ -172,7 +172,7 @@ horner4L x0 b1 b2 b3 h = dot (dot (dot (dot x0 h ^ b1) h ^ b2) h ^ b3) h ==
         h3 = dot h2 h
         h4 = dot h3 h
 
-// gcm_init's powers are H, H H, (H H) H, ((H H) H) H on the operands.
+// aes_gcm_init's powers are H, H H, (H H) H, ((H H) H) H on the operands.
 powersL : [64] -> [64] -> Bit
 powersL h1 h0 = gcmPowers h1 h0 == join [ powerOps p.0 p.1 | p <- [hh, p2, p3, p4] ]
   where hh = (h1, h0)

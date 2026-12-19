@@ -1,4 +1,4 @@
-// ML-KEM's top level in C: goose-crypto's mlkem_keys_from_seed_into,
+// ML-KEM's top level in C: goose-crypto's mlkem_key_from_seed_into,
 // mlkem_encaps_with_into and mlkem_decaps_dk_into compute
 // specs/MLKEMKEM.cry's keysFromSeedBV, encapsBV and decapsBV, for
 // ML-KEM-512, -768 and -1024, on inputs they accept: an encapsulation key
@@ -215,7 +215,7 @@ let shake_spec n = do {
     tables_post;
 };
 
-decode12_ov <- cite_spec "bignum_mlkem_decode12_g6" decode12_spec;
+decode12_ov <- cite_spec "bignum_detail_mlkem_decode12_g13" decode12_spec;
 g33_ov <- cite_spec "bignum_sha3_g6_6" (sha3_spec 512 33 64 {{ sha3_512L`{33} }});
 g64_ov <- cite_spec "bignum_sha3_g6_6" (sha3_spec 512 64 64 {{ sha3_512L`{64} }});
 h_ovs <- for [800, 1184, 1568] (\n -> cite_spec "bignum_sha3_g6_6" (sha3_spec 256 n 32 {{ sha3_256L`{n} }}));
@@ -351,13 +351,13 @@ let kem_un = ["kpkeKeyGenWithBV", "kpkeEncryptBV", "kpkeDecryptBV", "matrixBV", 
 let kem k eta1 du dv = do {
     print (str_concat "== k = " (show k));
     ek_ok_ov <- step "mlkem_ek_ok" (llvm_verify m "bignum_mlkem_ek_ok_g6" [decode12_ov] true (ek_ok_spec k) (w4_unint_z3 ["P::decodeBV"]));
-    mat_ov <- cite_spec "bignum_mlkem_matrix_g6_22" (matrix_spec k 0);
-    kg_ov <- cite_spec "bignum_kpke_keygen_with_g6" (keygen_with_spec k eta1);
-    enc_ovs <- for [("bignum_kpke_encrypt_g6_61", 4, 1), ("bignum_kpke_encrypt_g6_80", 7, 6)] (\(f, sp, di) -> cite_spec f (encrypt_spec k eta1 du dv sp di));
-    dec_ov <- cite_spec "bignum_kpke_decrypt_g6" (decrypt_spec k du dv);
+    mat_ov <- cite_spec "bignum_detail_mlkem_matrix_g13_22" (matrix_spec k 0);
+    kg_ov <- cite_spec "bignum_detail_kpke_keygen_with_g13" (keygen_with_spec k eta1);
+    enc_ovs <- for [("bignum_detail_kpke_encrypt_g13_61", 4, 1), ("bignum_detail_kpke_encrypt_g13_80", 7, 6)] (\(f, sp, di) -> cite_spec f (encrypt_spec k eta1 du dv sp di));
+    dec_ov <- cite_spec "bignum_detail_kpke_decrypt_g13" (decrypt_spec k du dv);
     let ovs = concat [ek_ok_ov, mat_ov, kg_ov, dec_ov, g33_ov, g64_ov, barrier_ov, memeq_ov]
               (concat enc_ovs (concat h_ovs (concat j_ovs zeroize_ovs)));
-    step "keys_from_seed" (llvm_verify m "bignum_mlkem_keys_from_seed_into_g6" ovs true (keys_spec k eta1) (w4_unint_z3 kem_un));
+    step "keys_from_seed" (llvm_verify m "bignum_mlkem_key_from_seed_into_g6" ovs true (keys_spec k eta1) (w4_unint_z3 kem_un));
     step "encaps_with" (llvm_verify m "bignum_mlkem_encaps_with_into_g6" ovs true (encaps_spec k eta1 du dv) (w4_unint_z3 kem_un));
     step "decaps_dk" (llvm_verify m "bignum_mlkem_decaps_dk_into_g6" ovs true (decaps_spec k eta1 du dv) (w4_unint_z3 kem_un));
     step "encaps_with, refused" (llvm_verify m "bignum_mlkem_encaps_with_into_g6" ovs true (encaps_refuse_spec k du dv) (w4_unint_z3 kem_un));

@@ -118,7 +118,7 @@ ghashUpdate y hp data = ys1 ! 0
     padded = split (rest # zero) : [(n % 64) /^ 16][16][8]
     ys1 = [ys4 ! 0] # [ ghash1 s hp b | s <- ys1 | b <- padded ]
 
-/* -- the powers of H (gcm_init) --------------------------------------------- */
+/* -- the powers of H (aes_gcm_init) --------------------------------------------- */
 
 // hp for H = h1:h0: H, H H, (H H) H, ((H H) H) H, each by ghash_mul.
 gcmPowers : [64] -> [64] -> [24][64]
@@ -127,7 +127,7 @@ gcmPowers h1 h0 = join [ powerOps a b | (a, b) <- ps ]
     p0 = powerOps h1 h0
     ps = [(h1, h0)] # [ ghashMul s p0 | s <- take`{3} ps ]
 
-// gcm_init's powers: H the encryption of the zero block.
+// aes_gcm_init's powers: H the encryption of the zero block.
 gcmInitHp : {nr} (fin nr, nr >= 2, nr <= 14) => [nr + 1]Planes -> [24][64]
 gcmInitHp sk = gcmPowers (ldBe64 (take h)) (ldBe64 (drop h))
   where h = encryptBlockSk sk zero
@@ -180,7 +180,7 @@ gcmFinish : {nr} (fin nr, nr >= 2, nr <= 14) => [nr + 1]Planes -> [24][64] -> [1
 gcmFinish sk hp j0 (y1, y0) aadLen ctLen = (split h1 # split h0) ^ encryptBlockSk sk j0
   where (h1, h0) = ghashMul (y1 ^ aadLen * 8, y0 ^ ctLen * 8) (power hp 0)
 
-// gcm_encrypt on a 12-byte nonce: the ciphertext and the tag.
+// aes_gcm_encrypt on a 12-byte nonce: the ciphertext and the tag.
 gcmEncryptC : {nr, a, n} (fin nr, nr >= 2, nr <= 14, fin a, width a <= 60, fin n, width n <= 60) =>
               [nr + 1]Planes -> [24][64] -> [12][8] -> [a][8] -> [n][8] -> ([n][8], [16][8])
 gcmEncryptC sk hp nonce aad data = (ct, gcmFinish sk hp j0 y2 `a `n)
@@ -190,7 +190,7 @@ gcmEncryptC sk hp nonce aad data = (ct, gcmFinish sk hp j0 y2 `a `n)
     ct = (ctrXor`{nr, n} sk (inc32 j0) data True).0
     y2 = ghashUpdate y1 hp ct
 
-// gcm_decrypt on a 12-byte nonce and a 16-byte tag: true and the plaintext
+// aes_gcm_decrypt on a 12-byte nonce and a 16-byte tag: true and the plaintext
 // when the tag is the ciphertext's, else false and zeros.
 gcmDecryptC : {nr, a, n} (fin nr, nr >= 2, nr <= 14, fin a, width a <= 60, fin n, width n <= 60) =>
               [nr + 1]Planes -> [24][64] -> [12][8] -> [a][8] -> [n][8] -> [16][8] -> (Bit, [n][8])

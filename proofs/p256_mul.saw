@@ -84,9 +84,9 @@ let fis_zero_spec = do {
     llvm_execute_func [ap];
     llvm_return (llvm_term {{ isZeroL a }});
 };
-fsel <- cstep "fx_sel" (llvm_verify m "bignum_fx_sel_g6_228" [] true fsel_spec (w4_unint_z3 []));
-fselect <- cstep "fx_select" (llvm_verify m "bignum_fx_select_g6_227" [fsel] true fselect_spec (w4_unint_z3 ["selL"]));
-fiszero <- cstep "fx_is_zero" (llvm_verify m "bignum_fx_is_zero_g6_224" [barrier] true fis_zero_spec (w4_unint_z3 []));
+fsel <- cstep "fx_sel" (llvm_verify m "bignum_detail_fx_sel_g13_228" [] true fsel_spec (w4_unint_z3 []));
+fselect <- cstep "fx_select" (llvm_verify m "bignum_detail_fx_select_g13_227" [fsel] true fselect_spec (w4_unint_z3 ["selL"]));
+fiszero <- cstep "fx_is_zero" (llvm_verify m "bignum_detail_fx_is_zero_g13_224" [barrier] true fis_zero_spec (w4_unint_z3 []));
 
 // fx_jinf(k): (one : one : 0).
 let jinf_spec = do {
@@ -94,7 +94,7 @@ let jinf_spec = do {
     llvm_execute_func [out, k];
     llvm_points_to out (pt_val {{ jinfL one }});
 };
-jinf <- cstep "fx_jinf" (llvm_verify m "bignum_fx_jinf_g6_252" [] true jinf_spec (w4_unint_z3 []));
+jinf <- cstep "fx_jinf" (llvm_verify m "bignum_detail_fx_jinf_g13_252" [] true jinf_spec (w4_unint_z3 []));
 
 // ec_booth(s, w), ec_booth6(s, w) for eight limbs and the windows the
 // loops pass: the sign returned, the digit through the second result.
@@ -107,8 +107,8 @@ let booth_spec f wmax = do {
     llvm_points_to r1 (llvm_term {{ (f s w).1 }});
     llvm_return (llvm_term {{ (f s w).0 }});
 };
-booth <- cstep "ec_booth" (llvm_verify m "bignum_ec_booth_g6_279" [] true (booth_spec {{ boothL }} {{ 51 : [64] }}) (w4_unint_z3 []));
-booth6 <- cstep "ec_booth6" (llvm_verify m "bignum_ec_booth6_g6" [] true (booth_spec {{ booth6L }} {{ 42 : [64] }}) (w4_unint_z3 []));
+booth <- cstep "ec_booth" (llvm_verify m "bignum_detail_ec_booth_g13_279" [] true (booth_spec {{ boothL }} {{ 51 : [64] }}) (w4_unint_z3 []));
+booth6 <- cstep "ec_booth6" (llvm_verify m "bignum_detail_ec_booth6_g13" [] true (booth_spec {{ booth6L }} {{ 42 : [64] }}) (w4_unint_z3 []));
 
 // ct_cond_sub(r, 0, m) on eight limbs: r - m when r >= m.
 let cond_sub_n_spec = do {
@@ -132,7 +132,7 @@ let mul_jac_spec = do {
     llvm_points_to out (pt_val {{ mulJacL one s p }});
 };
 let mul_unint = ["jdblL", "jaddL", "jaddCompleteL", "jmaddL", "toJacL", "fromJacL", "selL", "fSub", "boothL", "booth6L", "condSubN", "ctEq", "ctIsZero", "maskL"];
-muljac <- cstep "fx_mul_jac" (llvm_verify m "bignum_fx_mul_jac_g6_251" [tojac, jinf, jdbl, jadd, jcomp, booth, cteq, mask, fselect, fsel, fxs, fromjac] true mul_jac_spec (w4_unint_z3 mul_unint));
+muljac <- cstep "fx_mul_jac" (llvm_verify m "bignum_detail_fx_mul_jac_g13_251" [tojac, jinf, jdbl, jadd, jcomp, booth, cteq, mask, fselect, fsel, fxs, fromjac] true mul_jac_spec (w4_unint_z3 mul_unint));
 
 /* -- fx_mul_base_p256 --------------------------------------------------------------- */
 
@@ -144,7 +144,7 @@ muljac <- cstep "fx_mul_jac" (llvm_verify m "bignum_fx_mul_jac_g6_251" [tojac, j
 let mul_base_spec = do {
     llvm_alloc_global "gs_globals_main";
     tbl <- llvm_fresh_var "tbl" (llvm_array 11008 i64);
-    llvm_points_to (llvm_field (llvm_global "gs_globals_main") "bignum_P256_G_TABLE_g6") (llvm_struct_value [llvm_term tbl]);
+    llvm_points_to (llvm_field (llvm_global "gs_globals_main") "bignum_detail_P256_G_TABLE_g13") (llvm_struct_value [llvm_term tbl]);
     out <- llvm_alloc_aligned 1 fpoint_t;
     (k, one) <- k_curve bits_256;
     (n, np) <- u32s_in "n";
@@ -153,7 +153,7 @@ let mul_base_spec = do {
     llvm_execute_func [out, k, np, llvm_term {{ 8 : [64] }}, sp, llvm_term {{ 8 : [64] }}, llvm_term gsp];
     llvm_points_to out (pt_val {{ mulBaseL tbl one n s }});
 };
-mulbase <- cstep "fx_mul_base_p256" (llvm_verify m "bignum_fx_mul_base_p256_g6_307" [csubn, jinf, booth6, cteq, mask, iszero, fsel, fselect, fxs, jmadd, fromjac] true mul_base_spec (w4_unint_z3 mul_unint));
+mulbase <- cstep "fx_mul_base_p256" (llvm_verify m "bignum_detail_fx_mul_base_p256_g13_307" [csubn, jinf, booth6, cteq, mask, iszero, fsel, fselect, fxs, jmadd, fromjac] true mul_base_spec (w4_unint_z3 mul_unint));
 
 /* -- fx_mul2_jac_vartime's additions -------------------------------------------------- */
 
@@ -166,9 +166,9 @@ let pt2_one_spec f = do {
     llvm_points_to out (pt_val {{ f one p q }});
 };
 let v_unint = ["fMul", "fSqr", "fAdd", "fSub", "isZeroL", "jdblL", "jaddHrL", "jmaddHrL"];
-jaddv <- cstep "fx_jadd_vartime" (llvm_verify m "bignum_fx_jadd_vartime_g6_319" (concat [fiszero, jdbl, jinf, jhr] fops) true (pt2_one_spec {{ jaddVL }}) (w4_unint_z3 v_unint));
-jmaddv <- cstep "fx_jmadd_vartime" (llvm_verify m "bignum_fx_jmadd_vartime_g6_322" (concat [fiszero, jdbl, jinf, jmhr] fops) true (pt2_one_spec {{ jmaddVL }}) (w4_unint_z3 v_unint));
-fneg <- cstep "fx_neg" (llvm_verify m "bignum_fx_neg_g6_323" [fxs] true (pt1_spec {{ negL }}) (w4_unint_z3 ["fSub"]));
+jaddv <- cstep "fx_jadd_vartime" (llvm_verify m "bignum_detail_fx_jadd_vartime_g13_319" (concat [fiszero, jdbl, jinf, jhr] fops) true (pt2_one_spec {{ jaddVL }}) (w4_unint_z3 v_unint));
+jmaddv <- cstep "fx_jmadd_vartime" (llvm_verify m "bignum_detail_fx_jmadd_vartime_g13_322" (concat [fiszero, jdbl, jinf, jmhr] fops) true (pt2_one_spec {{ jmaddVL }}) (w4_unint_z3 v_unint));
+fneg <- cstep "fx_neg" (llvm_verify m "bignum_detail_fx_neg_g13_323" [fxs] true (pt1_spec {{ negL }}) (w4_unint_z3 ["fSub"]));
 // comb_digit(s, j, 64) for the columns 0 .. 63: four bits, below 16.
 let comb_spec = do {
     (s, sp) <- u32s_in "s";
@@ -178,7 +178,7 @@ let comb_spec = do {
     llvm_return (llvm_term {{ combL s j }});
     llvm_postcond {{ combL s j < 16 }};
 };
-comb <- cstep "comb_digit" (llvm_verify m "bignum_comb_digit_g6_321" [] true comb_spec (w4_unint_z3 []));
+comb <- cstep "comb_digit" (llvm_verify m "bignum_detail_comb_digit_g13_321" [] true comb_spec (w4_unint_z3 []));
 
 /* -- the recodings ------------------------------------------------------------------ */
 

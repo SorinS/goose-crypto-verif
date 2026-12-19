@@ -95,7 +95,7 @@ let no_avx2_spec n = do {
 let blocks_spec n = do {
     llvm_alloc_global "gs_globals_main";
     soft <- llvm_fresh_var "soft" i8;
-    let sw = llvm_field (llvm_global "gs_globals_main") "bignum_sha1_soft_only_g6";
+    let sw = llvm_field (llvm_global "gs_globals_main") "bignum_detail_sha1_soft_only_g13";
     llvm_points_to sw (llvm_term soft);
     st <- llvm_fresh_var "st" (llvm_array 5 i32);
     st_p <- llvm_alloc_aligned 1 (llvm_array 5 i32);
@@ -111,7 +111,7 @@ let blocks_spec n = do {
 
 // goose's software-only switch for SHA-1 (either value), which every spec
 // keeps.
-let sw = llvm_field (llvm_global "gs_globals_main") "bignum_sha1_soft_only_g6";
+let sw = llvm_field (llvm_global "gs_globals_main") "bignum_detail_sha1_soft_only_g13";
 let globals_pre = do {
     llvm_alloc_global "gs_globals_main";
     soft <- llvm_fresh_var "soft" i8;
@@ -139,16 +139,16 @@ let stacks_post n stks bufs = do {
     return ();
 };
 let parts = ["chE", "parE", "majE", "rot30", "schedImpl"];
-ch    <- llvm_verify m "bignum_sha1_ch_g6" [] true (round_spec {{ chE }}) (w4_unint_z3 []);
-par   <- llvm_verify m "bignum_sha1_par_g6" [] true (round_spec {{ parE }}) (w4_unint_z3 []);
-maj   <- llvm_verify m "bignum_sha1_maj_g6" [] true (round_spec {{ majE }}) (w4_unint_z3 []);
-sched <- llvm_verify m "bignum_sha1_sched_g6" [] true sched_spec (w4_unint_z3 []);
+ch    <- llvm_verify m "bignum_detail_sha1_ch_g13" [] true (round_spec {{ chE }}) (w4_unint_z3 []);
+par   <- llvm_verify m "bignum_detail_sha1_par_g13" [] true (round_spec {{ parE }}) (w4_unint_z3 []);
+maj   <- llvm_verify m "bignum_detail_sha1_maj_g13" [] true (round_spec {{ majE }}) (w4_unint_z3 []);
+sched <- llvm_verify m "bignum_detail_sha1_sched_g13" [] true sched_spec (w4_unint_z3 []);
 no_sha <- llvm_unsafe_assume_spec m "cpu_hardware_sha1_g3" no_sha_spec;
 no_avx2 <- for [1, 2, 3] (\n -> llvm_unsafe_assume_spec m "cpu_sha1_blocks_avx2_g3_86" (no_avx2_spec n));
 // The two instances of sha1_blocks (goose makes one per caller's slice
 // type).
 sha_blocks <- cstep "sha1_blocks, 1 to 3 blocks" (for [(1, "80"), (2, "80"), (3, "80"), (1, "94"), (2, "94"), (3, "94")] (\(n, f) ->
-    llvm_verify m (str_concat "bignum_sha1_blocks_g6_" f) (concat [ch, par, maj, sched, no_sha] no_avx2) true (blocks_spec n) (w4_unint_z3 parts)));
+    llvm_verify m (str_concat "bignum_detail_sha1_blocks_g13_" f) (concat [ch, par, maj, sched, no_sha] no_avx2) true (blocks_spec n) (w4_unint_z3 parts)));
 
 /* -- loopU unfolded once -------------------------------------------------------------- */
 
@@ -252,7 +252,7 @@ let iter_cut_spec = do {
     llvm_points_to tp (llvm_term {{ (split (join acc) ^ loopU ist ost u it iter) # drop`{20} t0 }});
     globals_post soft;
 };
-let iter_cut = "__cutpoint__iter160#bignum_pbkdf2_iter_sha1_g6";
+let iter_cut = "__cutpoint__iter160#bignum_detail_pbkdf2_iter_sha1_g13";
 iter_ih <- llvm_unsafe_assume_spec m iter_cut iter_cut_spec;
 let iter_tac = do {
     simplify (addsimps [unfold_1, unfold_s] empty_ss);
@@ -277,7 +277,7 @@ let iter_spec = do {
     llvm_points_to tp (llvm_term {{ (take`{20} t0 ^ loopU ist ost (take`{20} u0) 1 iter) # drop`{20} t0 }});
     globals_post soft;
 };
-iter160 <- cstep "pbkdf2_iter_sha1" (llvm_verify m "bignum_pbkdf2_iter_sha1_g6" (concat sha_blocks [cut]) true iter_spec iter_tac);
+iter160 <- cstep "pbkdf2_iter_sha1" (llvm_verify m "bignum_detail_pbkdf2_iter_sha1_g13" (concat sha_blocks [cut]) true iter_spec iter_tac);
 
 /* -- pbkdf2(160, ...) ---------------------------------------------------------------- */
 

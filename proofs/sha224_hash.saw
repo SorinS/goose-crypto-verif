@@ -47,7 +47,7 @@ let hmac_spec k n long = do {
 };
 
 let un = ["compressImpl"];
-blocks_ovs <- sha256_blocks_ovs "bignum_sha256_blocks1_g6_16" "cpu_sha256_blocks_avx2_g3_12" "bignum_sha256_blocks_g6_5" [1, 2];
+blocks_ovs <- sha256_blocks_ovs "bignum_detail_sha256_blocks1_g13_16" "cpu_sha256_blocks_avx2_g3_12" "bignum_detail_sha256_blocks_g13_5" [1, 2];
 // SHA-256's lengths (both padding cases, one to three blocks). The empty
 // message is a constant: SAW evaluates its compression, so the goal does
 // too.

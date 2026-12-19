@@ -78,19 +78,19 @@ let rot_value = llvm_struct_value [ llvm_term {{ 6 : [32] }}, llvm_term {{ 11 : 
                                     llvm_term {{ 2 : [32] }}, llvm_term {{ 13 : [32] }}, llvm_term {{ 22 : [32] }} ];
 let globals_pre = do {
     llvm_alloc_global "gs_globals_main";
-    llvm_points_to (llvm_field (glob "bignum_SHA256_K_g6") "e") (llvm_term {{ K }});
-    llvm_points_to (glob "bignum_SHA256_ROT_MEM_g6") rot_value;
+    llvm_points_to (llvm_field (glob "bignum_detail_SHA256_K_g13") "e") (llvm_term {{ K }});
+    llvm_points_to (glob "bignum_detail_SHA256_ROT_MEM_g13") rot_value;
     soft <- llvm_fresh_var "soft" i8;
-    llvm_points_to (glob "bignum_sha256_soft_only_g6") (llvm_term soft);
+    llvm_points_to (glob "bignum_detail_sha256_soft_only_g13") (llvm_term soft);
     tbl <- llvm_fresh_var "tbl" (llvm_array 11008 i64);
-    llvm_points_to (glob "bignum_P256_G_TABLE_g6") (llvm_struct_value [llvm_term tbl]);
+    llvm_points_to (glob "bignum_detail_P256_G_TABLE_g13") (llvm_struct_value [llvm_term tbl]);
     return (soft, tbl);
 };
 let globals_post (soft, tbl) = do {
-    llvm_points_to (llvm_field (glob "bignum_SHA256_K_g6") "e") (llvm_term {{ K }});
-    llvm_points_to (glob "bignum_SHA256_ROT_MEM_g6") rot_value;
-    llvm_points_to (glob "bignum_sha256_soft_only_g6") (llvm_term soft);
-    llvm_points_to (glob "bignum_P256_G_TABLE_g6") (llvm_struct_value [llvm_term tbl]);
+    llvm_points_to (llvm_field (glob "bignum_detail_SHA256_K_g13") "e") (llvm_term {{ K }});
+    llvm_points_to (glob "bignum_detail_SHA256_ROT_MEM_g13") rot_value;
+    llvm_points_to (glob "bignum_detail_sha256_soft_only_g13") (llvm_term soft);
+    llvm_points_to (glob "bignum_detail_P256_G_TABLE_g13") (llvm_struct_value [llvm_term tbl]);
 };
 
 let NSTK = 8;
@@ -142,7 +142,7 @@ let word name = do {
 
 // The rotation counts, a ShaRot passed by pointer (a copy, on arm64).
 let rot = do {
-    p <- llvm_alloc_readonly_aligned 1 (llvm_alias "struct.bignum_ShaRot_g6");
+    p <- llvm_alloc_readonly_aligned 1 (llvm_alias "struct.bignum_detail_ShaRot_g13");
     llvm_points_to p (llvm_struct_value [ llvm_term {{ 6 : [32] }}, llvm_term {{ 11 : [32] }}
                                         , llvm_term {{ 25 : [32] }}, llvm_term {{ 2 : [32] }}
                                         , llvm_term {{ 13 : [32] }}, llvm_term {{ 22 : [32] }} ]);
@@ -278,7 +278,7 @@ let blocks1_spec n mem = do {
     st_p <- llvm_alloc_aligned 1 (llvm_array 8 i32);
     llvm_points_to st_p (llvm_term st);
     (data, data_p) <- array_in "data" (eval_int {{ `n * 64 : [64] }}) i8;
-    rp <- if mem then return (glob "bignum_SHA256_ROT_MEM_g6") else rot;
+    rp <- if mem then return (glob "bignum_detail_SHA256_ROT_MEM_g13") else rot;
     llvm_execute_func [st_p, data_p, llvm_term {{ `n * 64 : [64] }}, rp];
     llvm_points_to st_p (llvm_term {{ compressBlocksImpl`{n} st (split data) }});
     globals_post soft;
@@ -322,17 +322,17 @@ let blocks_spec n = do {
 /* -- SHA-256 and hmac ------------------------------------------------------------- */
 
 let un = ["compressImpl"];
-round   <- step "sha256_round" (llvm_verify m "bignum_sha256_round_g6" [] true round_spec (w4_unint_z3 []));
-eight8  <- step "sha256_8" (llvm_verify m "bignum_sha256_8_g6" [round] true eight_spec (w4_unint_z3 ["newA", "newE"]));
-sixt    <- step "sha256_16" (llvm_verify m "bignum_sha256_16_g6" [eight8] true sixteen_spec (w4_unint_z3 ["eight"]));
-sched   <- step "sha256_sched" (llvm_verify m "bignum_sha256_sched_g6" [] true sched_spec (w4_unint_z3 []));
+round   <- step "sha256_round" (llvm_verify m "bignum_detail_sha256_round_g13" [] true round_spec (w4_unint_z3 []));
+eight8  <- step "sha256_8" (llvm_verify m "bignum_detail_sha256_8_g13" [round] true eight_spec (w4_unint_z3 ["newA", "newE"]));
+sixt    <- step "sha256_16" (llvm_verify m "bignum_detail_sha256_16_g13" [eight8] true sixteen_spec (w4_unint_z3 ["eight"]));
+sched   <- step "sha256_sched" (llvm_verify m "bignum_detail_sha256_sched_g13" [] true sched_spec (w4_unint_z3 []));
 b1_ovs <- step "sha256_blocks1" (for [(1, false), (2, false), (1, true), (2, true)] (\(n, mem) ->
-    llvm_verify m "bignum_sha256_blocks1_g6_924" [sixt, sched] true (blocks1_spec n mem) (w4_unint_z3 ["sixteen", "schedImpl"])));
+    llvm_verify m "bignum_detail_sha256_blocks1_g13_924" [sixt, sched] true (blocks1_spec n mem) (w4_unint_z3 ["sixteen", "schedImpl"])));
 no_sha <- llvm_unsafe_assume_spec m "cpu_hardware_sha256_g3" no_sha_spec;
 no_avx2 <- for [1, 2] (\n -> llvm_unsafe_assume_spec m "cpu_sha256_blocks_avx2_g3_920" (no_avx2_spec n));
-rot_counts <- llvm_unsafe_assume_spec m "bignum_sha_rot_counts_g6" rot_counts_spec;
+rot_counts <- llvm_unsafe_assume_spec m "bignum_detail_sha_rot_counts_g13" rot_counts_spec;
 blocks_ovs <- step "sha256_blocks" (for [1, 2] (\n ->
-    llvm_verify m "bignum_sha256_blocks_g6_913" (concat [no_sha, rot_counts] (concat no_avx2 b1_ovs)) true (blocks_spec n) (w4_unint_z3 un)));
+    llvm_verify m "bignum_detail_sha256_blocks_g13_913" (concat [no_sha, rot_counts] (concat no_avx2 b1_ovs)) true (blocks_spec n) (w4_unint_z3 un)));
 hmacs <- for [(4, 5, 97), (5, 6, 32), (5, 6, 33), (6, 7, 32)] (\(dsti, sp, n) ->
     step (str_concat "hmac, dst, sp, message bytes: " (show (eval_int {{ (`dsti : [32]) * 10000 + `sp * 1000 + `n }})))
         (llvm_verify m "bignum_hmac_g6" blocks_ovs true (hmac_spec dsti sp n) (w4_unint_z3 un)));
@@ -354,7 +354,7 @@ let mul_base_g_spec = do {
     llvm_points_to out (pt_val {{ mulBaseL tbl one n s }});
     globals_post g;
 };
-mulbase_g <- step "fx_mul_base_p256, the globals kept" (llvm_verify m "bignum_fx_mul_base_p256_g6_307" [csubn, jinf, booth6, cteq, mask, iszero, fsel, fselect, fxs, jmadd, fromjac] true mul_base_g_spec (w4_unint_z3 mul_unint));
+mulbase_g <- step "fx_mul_base_p256, the globals kept" (llvm_verify m "bignum_detail_fx_mul_base_p256_g13_307" [csubn, jinf, booth6, cteq, mask, iszero, fsel, fselect, fxs, jmadd, fromjac] true mul_base_g_spec (w4_unint_z3 mul_unint));
 
 // ec_mul_base(c, k) on P-256's curve: mulBaseC (k G from the table), with
 // fx_curve, fx_mul_base_table, fx_store run here. The point's three
@@ -387,7 +387,7 @@ let nadd_spec = do {
     llvm_execute_func [out, c, ap, llvm_term {{ 8 : [64] }}, bp, llvm_term {{ 8 : [64] }}];
     llvm_points_to out (l18_val {{ naddC a b }});
 };
-nadd <- step "nadd" (llvm_verify m "bignum_nadd_g6" [barrier] true nadd_spec (w4_unint_bitwuzla []));
+nadd <- step "nadd" (llvm_verify m "bignum_detail_nadd_g13" [barrier] true nadd_spec (w4_unint_bitwuzla []));
 
 
 /* -- the retry loop, cut at its head ------------------------------------------------ */

@@ -1,19 +1,19 @@
 // AES-GCM in C (SP 800-38D; goose-crypto's bignum/gcm.goose over the
 // bitsliced AES): GHASH's pieces (bmul64, rev64, ghash_acc, ghash_reduce,
 // ghash_mul, ghash_set_power, ghash_update), the counter mode GCM runs on
-// (aes_ctr_xor with GCM's inc32), gcm_init, and gcm_encrypt and
-// gcm_decrypt on 12-byte nonces and 16-byte tags, for AES-128 and AES-256,
+// (aes_ctr_xor with GCM's inc32), aes_gcm_init, and aes_gcm_encrypt and
+// aes_gcm_decrypt on 12-byte nonces and 16-byte tags, for AES-128 and AES-256,
 // at the lengths below, compute specs/GcmImpl.cry's forms, which
 // proofs/gcm_fips.saw proves to be SP 800-38D's GCM-AE and GCM-AD.
 //
-// The CPU's carry-less multiply query (cpu::hardware_clmul, in gcm_init)
+// The CPU's carry-less multiply query (cpu::hardware_clmul, in aes_gcm_init)
 // is ASSUMED to answer false, as aes_init's AES query is (proofs/aes.saw,
 // included: its AES overrides are used here); the one-pass kernel
 // cpu::gcm_blocks and GHASH on PMULL/PCLMULQDQ are tested, not proved
 // (gcm_bulk returns 0 without them, which is proved). ct_barrier_u32 (an
 // empty inline asm in the tag comparison) is ASSUMED to return its input,
-// as elsewhere. gcm_encrypt's and gcm_decrypt's GCM state is any whose hw
-// fields are 0, which gcm_init makes.
+// as elsewhere. aes_gcm_encrypt's and aes_gcm_decrypt's GCM state is any whose hw
+// fields are 0, which aes_gcm_init makes.
 //
 // Build: GOOSE_FLAGS="--no-inline-fns -O0" scripts/bitcode.sh aes
 
@@ -113,16 +113,16 @@ let update_spec n = do {
 };
 
 let gz3 = w4_unint_z3 ["bmul64", "rev64", "ghashAcc", "ghashReduce", "ghashMul", "powerOps"];
-bmul64 <- gstep "bmul64" (llvm_verify m "bignum_bmul64_g6" [] true bmul64_spec z3_);
-rev64 <- gstep "rev64" (llvm_verify m "bignum_rev64_g6" [] true rev64_spec z3_);
-acc <- gstep "ghash_acc" (llvm_verify m "bignum_ghash_acc_g6_121" [bmul64, rev64] true acc_spec (w4_unint_z3 ["bmul64", "rev64"]));
-reduce <- gstep "ghash_reduce" (llvm_verify m "bignum_ghash_reduce_g6" [rev64] true reduce_spec (w4_unint_z3 ["rev64"]));
-mul <- gstep "ghash_mul" (llvm_verify m "bignum_ghash_mul_g6_120" [acc, reduce] true mul_spec (w4_unint_z3 ["ghashAcc", "ghashReduce"]));
-set_power <- gstep "ghash_set_power" (llvm_verify m "bignum_ghash_set_power_g6" [rev64] true set_power_spec (w4_unint_z3 ["rev64"]));
+bmul64 <- gstep "bmul64" (llvm_verify m "bignum_detail_bmul64_g13" [] true bmul64_spec z3_);
+rev64 <- gstep "rev64" (llvm_verify m "bignum_detail_rev64_g13" [] true rev64_spec z3_);
+acc <- gstep "ghash_acc" (llvm_verify m "bignum_detail_ghash_acc_g13_121" [bmul64, rev64] true acc_spec (w4_unint_z3 ["bmul64", "rev64"]));
+reduce <- gstep "ghash_reduce" (llvm_verify m "bignum_detail_ghash_reduce_g13" [rev64] true reduce_spec (w4_unint_z3 ["rev64"]));
+mul <- gstep "ghash_mul" (llvm_verify m "bignum_detail_ghash_mul_g13_120" [acc, reduce] true mul_spec (w4_unint_z3 ["ghashAcc", "ghashReduce"]));
+set_power <- gstep "ghash_set_power" (llvm_verify m "bignum_detail_ghash_set_power_g13" [rev64] true set_power_spec (w4_unint_z3 ["rev64"]));
 
 // (gcm_ovs, per number of rounds: gcm_mul_h, gcm_finish, gcm_ghash at
-// aad_lens and data_lens, aes_ctr_xor at data_lens, gcm_encrypt and
-// gcm_decrypt at gcm_lens; gcm_inits, gcm_init for 16- and 32-byte keys:
+// aad_lens and data_lens, aes_ctr_xor at data_lens, aes_gcm_encrypt and
+// aes_gcm_decrypt at gcm_lens; gcm_inits, aes_gcm_init for 16- and 32-byte keys:
 // proofs/gcm_nonce.saw and proofs/gcm_seal.saw use them.)
 // The lengths: TLS records' additional data (none, and TLS 1.2's 13 bytes)
 // and plaintexts around the block and four-block boundaries.
@@ -131,7 +131,7 @@ let data_lens = [0, 1, 16, 17, 64, 65, 128, 129];
 let gcm_lens = [(0, 0), (13, 0), (0, 1), (13, 1), (13, 16), (13, 17), (0, 64), (13, 64), (13, 65), (13, 128), (13, 129)];
 
 updates <- for [0, 13, 1, 16, 17, 64, 65, 128, 129] (\n ->
-    gstep (str_concat "ghash_update, bytes: " (show n)) (llvm_verify m "bignum_ghash_update_g6_134" [acc, reduce, mul] true (update_spec n) gz3));
+    gstep (str_concat "ghash_update, bytes: " (show n)) (llvm_verify m "bignum_detail_ghash_update_g13_134" [acc, reduce, mul] true (update_spec n) gz3));
 
 /* -- the counter mode ------------------------------------------------------------- */
 
@@ -164,8 +164,8 @@ let ctr_xor_spec nr n low32 = do {
     llvm_points_to cbp (llvm_term {{ r.1 }});
 };
 
-inc <- gstep "ctr_increment, low 32 bits" (llvm_verify m "bignum_ctr_increment_g6" [] true inc_spec z3_);
-ctr_add32 <- gstep "aes_ctr_add, low 32 bits" (llvm_verify m "bignum_aes_ctr_add_g6" [] true (ctr_add_spec true) z3_);
+inc <- gstep "ctr_increment, low 32 bits" (llvm_verify m "bignum_detail_ctr_increment_g13" [] true inc_spec z3_);
+ctr_add32 <- gstep "aes_ctr_add, low 32 bits" (llvm_verify m "bignum_detail_aes_ctr_add_g13" [] true (ctr_add_spec true) z3_);
 let ovs_at nr = nth aes_ovs (eval_int {{ (`nr - 10) / 2 : [64] }});
 let enc4_at nr = nth (ovs_at nr) 3;
 let encb_at nr = nth (ovs_at nr) 5;
@@ -236,11 +236,11 @@ let finish_spec nr = do {
 };
 
 // goose's globals, as aes.saw keeps them (GCM_MAX is the one
-// gcm_encrypt and gcm_decrypt read).
+// aes_gcm_encrypt and aes_gcm_decrypt read).
 let gcm_globals = globals_pre;
 let gcm_globals_post = globals_post;
 
-// gcm_encrypt(g, nonce, 12, aad, a, data, n): data encrypted, the tag
+// aes_gcm_encrypt(g, nonce, 12, aad, a, data, n): data encrypted, the tag
 // returned.
 let encrypt_spec nr a n = do {
     gcm_globals;
@@ -254,7 +254,7 @@ let encrypt_spec nr a n = do {
     gcm_globals_post;
     ret16 {{ r.1 }};
 };
-// gcm_decrypt(g, nonce, 12, aad, a, data, n, tag, 16): true and data
+// aes_gcm_decrypt(g, nonce, 12, aad, a, data, n, tag, 16): true and data
 // decrypted when the tag matches; false and data zeroed when not.
 let decrypt_spec nr a n = do {
     gcm_globals;
@@ -280,23 +280,23 @@ barrier <- llvm_unsafe_assume_spec m "bignum_ct_barrier_u32_g6" barrier_spec;
 let ghz3 = w4_unint_z3 ["ghashUpdate", "ghashMul", "encryptBlockSk", "encrypt4", "bitslice", "unbitslice"];
 gcm_ovs <- for [10, 14] (\nr -> do {
     print (str_concat "== rounds: " (show nr));
-    j0 <- gstep "gcm_j0" (llvm_verify m "bignum_gcm_j0_g6_127" [] true (j0_spec nr) z3_);
+    j0 <- gstep "gcm_j0" (llvm_verify m "bignum_detail_gcm_j0_g13_127" [] true (j0_spec nr) z3_);
     ghashes <- for (concat aad_lens data_lens) (\n ->
-        gstep (str_concat "gcm_ghash, bytes: " (show n)) (llvm_verify m "bignum_gcm_ghash_g6_128" updates true (ghash_spec nr n) gz3));
-    mul_h <- gstep "gcm_mul_h" (llvm_verify m "bignum_gcm_mul_h_g6_137" [mul] true (mul_h_spec nr) gz3);
-    finish <- gstep "gcm_finish" (llvm_verify m "bignum_gcm_finish_g6_143" [mul_h, encb_at nr] true (finish_spec nr) ghz3);
+        gstep (str_concat "gcm_ghash, bytes: " (show n)) (llvm_verify m "bignum_detail_gcm_ghash_g13_128" updates true (ghash_spec nr n) gz3));
+    mul_h <- gstep "gcm_mul_h" (llvm_verify m "bignum_detail_gcm_mul_h_g13_137" [mul] true (mul_h_spec nr) gz3);
+    finish <- gstep "gcm_finish" (llvm_verify m "bignum_detail_gcm_finish_g13_143" [mul_h, encb_at nr] true (finish_spec nr) ghz3);
     let ctrs = nth ctr32 (eval_int {{ (`nr - 10) / 4 : [64] }});
     encs <- for gcm_lens (\(a, n) ->
-        gstep (str_concat "gcm_encrypt, aad and data bytes: " (show (eval_int {{ `a * 1000 + `n : [64] }})))
-          (llvm_verify m "bignum_gcm_encrypt_g6_125" (concat [j0, inc, mul_h, finish] (concat ghashes ctrs)) true (encrypt_spec nr a n) ghz3));
+        gstep (str_concat "aes_gcm_encrypt, aad and data bytes: " (show (eval_int {{ `a * 1000 + `n : [64] }})))
+          (llvm_verify m "bignum_aes_gcm_encrypt_g6_125" (concat [j0, inc, mul_h, finish] (concat ghashes ctrs)) true (encrypt_spec nr a n) ghz3));
     decs <- for gcm_lens (\(a, n) ->
-        gstep (str_concat "gcm_decrypt, aad and data bytes: " (show (eval_int {{ `a * 1000 + `n : [64] }})))
-          (llvm_verify m "bignum_gcm_decrypt_g6_146" (concat [j0, inc, mul_h, finish, barrier] (concat ghashes ctrs)) true (decrypt_spec nr a n) ghz3));
+        gstep (str_concat "aes_gcm_decrypt, aad and data bytes: " (show (eval_int {{ `a * 1000 + `n : [64] }})))
+          (llvm_verify m "bignum_aes_gcm_decrypt_g6_146" (concat [j0, inc, mul_h, finish, barrier] (concat ghashes ctrs)) true (decrypt_spec nr a n) ghz3));
     return (mul_h, finish, ghashes, ctrs, encs, decs);
 });
 
-// gcm_init(key, len, out) for 16- and 32-byte keys: out.aes as aes_init
-// makes it, out.hp gcm_init's powers of H, out.hw 0. cpu::hardware_clmul()
+// aes_gcm_init(key, len, out) for 16- and 32-byte keys: out.aes as aes_init
+// makes it, out.hp aes_gcm_init's powers of H, out.hw 0. cpu::hardware_clmul()
 // ASSUMED false.
 let init_gcm_spec nk = do {
     globals_pre;
@@ -317,7 +317,7 @@ let init_gcm_spec nk = do {
 };
 no_clmul <- llvm_unsafe_assume_spec m "cpu_hardware_clmul_g3" no_aes_spec;
 gcm_inits <- for [(4, 10), (8, 14)] (\(nk, nr) ->
-    gstep (str_concat "gcm_init, key words: " (show nk))
-      (llvm_verify m "bignum_gcm_init_g6" [nth init_ovs (eval_int {{ (`nk - 4) / 2 : [64] }}), encb_at nr, no_clmul, set_power, mul] true (init_gcm_spec nk)
+    gstep (str_concat "aes_gcm_init, key words: " (show nk))
+      (llvm_verify m "bignum_aes_gcm_init_g6" [nth init_ovs (eval_int {{ (`nk - 4) / 2 : [64] }}), encb_at nr, no_clmul, set_power, mul] true (init_gcm_spec nk)
          (w4_unint_z3 ["keySchedule", "encryptBlockSk", "ghashMul", "powerOps"])));
-print "Proved: GHASH's pieces, ghash_update, aes_ctr_xor (inc32), gcm_init, gcm_encrypt and gcm_decrypt compute GcmImpl.cry's forms at the lengths above";
+print "Proved: GHASH's pieces, ghash_update, aes_ctr_xor (inc32), aes_gcm_init, aes_gcm_encrypt and aes_gcm_decrypt compute GcmImpl.cry's forms at the lengths above";

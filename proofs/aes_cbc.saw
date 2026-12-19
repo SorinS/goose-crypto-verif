@@ -58,14 +58,14 @@ let az3 = w4_unint_z3 ["encrypt4", "decrypt4", "bitslice", "unbitslice"];
 let mz3 = w4_unint_z3 ["encrypt4", "decrypt4", "bitslice", "unbitslice", "encryptWords", "decryptN"];
 for [10, 14] (\nr -> do {
     let ovs = nth aes_ovs (eval_int {{ (`nr - 10) / 2 : [64] }});
-    words <- step "aes_encrypt_words" (llvm_verify m "bignum_aes_encrypt_words_g6" [nth ovs 3, bitslice, unbitslice] true (words_spec nr) az3);
+    words <- step "aes_encrypt_words" (llvm_verify m "bignum_detail_aes_encrypt_words_g13" [nth ovs 3, bitslice, unbitslice] true (words_spec nr) az3);
     dec_ns <- for [1, 2, 3, 4] (\n ->
-        step (str_concat "aes_decrypt_n, blocks: " (show n)) (llvm_verify m "bignum_aes_decrypt_n_g6" [nth ovs 4, bitslice, unbitslice] true (dec_n_spec nr n) az3));
+        step (str_concat "aes_decrypt_n, blocks: " (show n)) (llvm_verify m "bignum_detail_aes_decrypt_n_g13" [nth ovs 4, bitslice, unbitslice] true (dec_n_spec nr n) az3));
     for blocks (\mb -> do {
         let l = show (eval_int {{ `nr * 1000 + `mb : [64] }});
-        e <- step (str_concat "cbc_encrypt_impl, rounds and blocks: " l) (llvm_verify m "bignum_cbc_encrypt_impl_g6" [words] true (cbc_spec nr mb {{ cbcEncC`{nr, mb} }}) mz3);
+        e <- step (str_concat "cbc_encrypt_impl, rounds and blocks: " l) (llvm_verify m "bignum_detail_cbc_encrypt_impl_g13" [words] true (cbc_spec nr mb {{ cbcEncC`{nr, mb} }}) mz3);
         step (str_concat "cbc_encrypt, rounds and blocks: " l) (llvm_verify m "bignum_cbc_encrypt_g6" [e] true (cbc_spec nr mb {{ cbcEncC`{nr, mb} }}) (w4_unint_z3 ["cbcEncC"]));
-        d <- step (str_concat "cbc_decrypt_impl, rounds and blocks: " l) (llvm_verify m "bignum_cbc_decrypt_impl_g6" dec_ns true (cbc_spec nr mb {{ cbcDecC`{nr, mb} }}) az3);
+        d <- step (str_concat "cbc_decrypt_impl, rounds and blocks: " l) (llvm_verify m "bignum_detail_cbc_decrypt_impl_g13" dec_ns true (cbc_spec nr mb {{ cbcDecC`{nr, mb} }}) az3);
         step (str_concat "cbc_decrypt, rounds and blocks: " l) (llvm_verify m "bignum_cbc_decrypt_g6" [d] true (cbc_spec nr mb {{ cbcDecC`{nr, mb} }}) (w4_unint_z3 ["cbcDecC"]));
         return ();
     });

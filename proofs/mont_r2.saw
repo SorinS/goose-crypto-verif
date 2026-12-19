@@ -22,14 +22,14 @@ include "rsa_common.saw";
 
 // The C at n = 2N 32-bit limbs; mont_r2 at each gs_sp its callers give it
 // (the spec pins the data stack's index): 0 for itself, 2 from r2_of under
-// rsa_public_op_ct and rsa_crt, 4 from ffdh_modexp.
+// rsa_public_op and rsa_crt, 4 from ffdh_modexp.
 let r2_c n mm_name cs_name sq_name sps = do {
     let n2 = eval_int {{ 2 * `n : [64] }};
     mm <- mont_mul64_c n mm_name cs_name;
     cs <- cstep (str_concat "ct_cond_sub, limbs: " (show n2))
         (llvm_verify m "bignum_ct_cond_sub_g6_3" [barrier] true (ct_cond_sub_spec n2) (w4_unint_z3 []));
     md <- cstep (str_concat "ct_mod_double, limbs: " (show n2))
-        (llvm_verify m "bignum_ct_mod_double_g6_2" [cs] true (ct_mod_double_spec n2) (w4_unint_z3 ["ctCondSub"]));
+        (llvm_verify m "bignum_detail_ct_mod_double_g13_2" [cs] true (ct_mod_double_spec n2) (w4_unint_z3 ["ctCondSub"]));
     let s = eval_int {{ (r2Exps`{n2}).1 }};
     sq <- cstep (str_concat "mont_square64, limbs: " (show n))
         (llvm_verify m sq_name [mm] true (square64_spec n s) (w4_unint_z3 ["montMul64"]));
@@ -38,9 +38,9 @@ let r2_c n mm_name cs_name sq_name sps = do {
     return (cs, md, mm, sq, r2s);
 };
 
-c8 <- r2_c 8 "bignum_mont_mul64_g6_12" "bignum_cond_sub64_g6_17" "bignum_mont_square64_g6_9" [0];
-c16 <- r2_c 16 "bignum_mont_mul64_g6_23" "bignum_cond_sub64_g6_24" "bignum_mont_square64_g6_21" [0, 2];
-c32 <- r2_c 32 "bignum_mont_mul64_g6_33" "bignum_cond_sub64_g6_34" "bignum_mont_square64_g6_31" [0, 2, 4];
+c8 <- r2_c 8 "bignum_detail_mont_mul64_g13_12" "bignum_detail_cond_sub64_g13_17" "bignum_detail_mont_square64_g13_9" [0];
+c16 <- r2_c 16 "bignum_detail_mont_mul64_g13_23" "bignum_detail_cond_sub64_g13_24" "bignum_detail_mont_square64_g13_21" [0, 2];
+c32 <- r2_c 32 "bignum_detail_mont_mul64_g13_33" "bignum_detail_cond_sub64_g13_34" "bignum_detail_mont_square64_g13_31" [0, 2, 4];
 
 /* -- part 2: what the forms compute ---------------------------------------------------- */
 
