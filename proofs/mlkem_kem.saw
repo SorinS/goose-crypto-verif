@@ -255,6 +255,8 @@ let ek_ok_spec k = do {
 
 /* -- the top level, for one parameter set ------------------------------------------- */
 
+// mlkem_key_from_seed_into(k, seed, dk_out, ek_out): 1.0's order, the
+// decapsulation key's buffer first.
 let keys_spec k eta1 = do {
     tables_pre;
     (stks, bufs) <- stacks_at 0 10 16384;
@@ -263,8 +265,8 @@ let keys_spec k eta1 = do {
     let ndk = eval_int {{ 768 * `k + 96 : [64] }};
     pek <- array_out nek i8;
     pdk <- array_out ndk i8;
-    llvm_execute_func [llvm_term {{ `k : [64] }}, ps, llvm_term {{ 64 : [64] }}, pek, llvm_term {{ `nek : [64] }},
-                       pdk, llvm_term {{ `ndk : [64] }}, llvm_term {{ 0 : [64] }}];
+    llvm_execute_func [llvm_term {{ `k : [64] }}, ps, llvm_term {{ 64 : [64] }}, pdk, llvm_term {{ `ndk : [64] }},
+                       pek, llvm_term {{ `nek : [64] }}, llvm_term {{ 0 : [64] }}];
     let r = {{ keysFromSeedBV`{k, eta1} seed }};
     llvm_points_to pek (llvm_term {{ r.0 }});
     llvm_points_to pdk (llvm_term {{ r.1 }});

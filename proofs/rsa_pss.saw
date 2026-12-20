@@ -34,7 +34,8 @@ pub_no <- cite_spec "bignum_rsa_public_op_g6_115" (public_op_spec_at true 0 1 tr
 pubw <- cstep "rsa_public_op_vartime, at gs_sp 1, result on stack 0" (for [true, false] (\b ->
     llvm_verify m "bignum_rsa_public_op_vartime_g6" [pub_ok, pub_no] true (public_op_spec_at true 0 1 true b) (w4_unint_z3 ["rsaPublicC"])));
 
-// rsa_verify_pss_digest(key, digest, sig, 32, 256) at gs_sp = 0: stacks 0
+// rsa_verify_pss_digest(key, digest, sig, 256, 32) at gs_sp = 0 (1.0's order: the hash, then
+// the salt length): stacks 0
 // (m), 1 (DB; the public operation's 1 .. 4), 2 (the mask's blocks, then
 // H'), 3 (M'), 4.
 let verify_spec = do {
@@ -43,7 +44,7 @@ let verify_spec = do {
     (n, r2, kp) <- pub_key true;
     (h, hp) <- slice_in 32 i8 "digest";
     (s, sp_) <- slice_in 256 i8 "sig";
-    llvm_execute_func [kp, hp, len 32, sp_, len 256, llvm_term {{ 32 : [64] }}, llvm_term {{ 256 : [64] }}, llvm_term {{ 0 : [64] }}];
+    llvm_execute_func [kp, hp, len 32, sp_, len 256, llvm_term {{ 256 : [64] }}, llvm_term {{ 32 : [64] }}, llvm_term {{ 0 : [64] }}];
     llvm_return (llvm_term {{ if pssVerifyC n [65537] r2 s h then 1 else 0 : [8] }});
     stacks_at_post 0 5 st;
     globals_post soft;
